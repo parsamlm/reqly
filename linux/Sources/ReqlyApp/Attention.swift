@@ -201,8 +201,10 @@ extension App {
     }
 
     /// Shows what needs you, in the live window, presented first: the request, or the question.
-    func show(_ attention: Attention) {
-        guard let window = presentLive() else { return }
+    /// `fromDesktop` for the notification's action, which keeps the desktop's token: see
+    /// ``presentLive(fromDesktop:)``.
+    func show(_ attention: Attention, fromDesktop: Bool = false) {
+        guard let window = presentLive(fromDesktop: fromDesktop) else { return }
         switch attention.subject {
         case .paused(let id, _, _): window.showPaused(id)
         case .deviceWaiting: window.reviewWaitingDevice()
@@ -271,15 +273,15 @@ extension App {
         addAction("show-paused", "t") { [weak self] parameter in
             let id = ExchangeID(rawValue: UInt64(g_variant_get_uint64(parameter)))
             guard let self, let held = model.paused.first(where: { $0.id == id }) else {
-                self?.presentLive()
+                self?.presentLive(fromDesktop: true)
                 return
             }
-            show(Attention(paused: held.id, held.edit))
+            show(Attention(paused: held.id, held.edit), fromDesktop: true)
         }
         addAction("review-device", "s") { [weak self] parameter in
             let id = string(g_variant_get_string(parameter, nil)) ?? ""
             guard let self else { return }
-            show(Attention(deviceWaiting: id, address: model.waitingDevice?.address ?? ""))
+            show(Attention(deviceWaiting: id, address: model.waitingDevice?.address ?? ""), fromDesktop: true)
         }
     }
 }

@@ -218,7 +218,9 @@ extension SelfCheck {
     /// Show Live Traffic, clicked in the file window's main menu, which F10 opens, brings the live
     /// window, which shows behind it, to the front, with a token asked for first, as GNOME's
     /// Wayland wants: here on the X screen, where GTK and GLib must take the calls without a word,
-    /// though only Wayland's display keeps the token. The file's window comes back to the front.
+    /// though only Wayland's display keeps the token. The file's window comes back to the front. A
+    /// notification's action, run as the desktop runs it, brings the live window forward with the
+    /// desktop's own token, which GtkApplication gives the display: none is asked for.
     private func checkLiveTrafficInFront(_ window: MainWindow, from file: MainWindow) async throws {
         gtk_window_present(cast(file.window))
         try await until("the file's window in front") { gtk_window_is_active(cast(file.window)) != 0 }
@@ -247,6 +249,19 @@ extension SelfCheck {
         try require(ActivationToken.asked == asked + 1, "\(ActivationToken.asked - asked) tokens were asked for, not 1")
         try require(menu.map { gtk_widget_get_mapped($0) == 0 } ?? true, "the main menu still shows")
         note("Show Live Traffic in the file's main menu: the live window came to the front, with a token")
+        gtk_window_present(cast(file.window))
+        try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
+        await settle()
+
+        // A paused request's notification, clicked once its request has gone on.
+        let beforeNotification = ActivationToken.asked
+        g_action_group_activate_action(cast(app.application), "show-paused", g_variant_new_uint64(.max))
+        try await until("the notification's action to bring the live window to the front") {
+            gtk_window_is_active(cast(window.window)) != 0
+        }
+        let asks = ActivationToken.asked - beforeNotification
+        try require(asks == 0, "the notification's action asked for \(asks) tokens, not the desktop's")
+        note("a notification's action, the file's window in front: the live window came to the front, no token asked")
         gtk_window_present(cast(file.window))
         try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
         await settle()
