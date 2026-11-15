@@ -47,6 +47,14 @@ extension SettingsDialog {
             guard let self else { return }
             let check = checks.next()
             let value = Int(adw_spin_row_get_value(cast(port)))
+            // A port no reverse proxy has, as the live session last said, is saved at once; for
+            // another, the session's own check says why Reqly can't use it.
+            let isTaken = model.connections?.reverseProxies.contains { $0.proxy.localPort == value } ?? false
+            guard isTaken else {
+                save { $0.proxyPort = value }
+                showPort(port, problem: nil)
+                return
+            }
             checkPort(String(value)) { [weak self] usable, problem in
                 guard checks.value == check else { return }
                 if usable != nil {
