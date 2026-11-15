@@ -47,11 +47,10 @@ final class ProtobufPage {
         adw_preferences_page_set_icon_name(cast(page), Icons.protobuf)
 
         filesGroup = SettingsSubpage.group(".proto Files")
-        addFilesButton = HTTPSWidgets.suffixButton("Add Files…")
-        addFolderButton = HTTPSWidgets.suffixButton("Add Folder…")
-        for button in [addFilesButton, addFolderButton] {
-            gtk_widget_add_css_class(button, "flat")
-        }
+        // Icons, named and with tooltips, as Connections' Add buttons are, so the group's title
+        // fits beside them in a narrow Settings with large text.
+        addFilesButton = SettingsLists.headerButton("Add Files…")
+        addFolderButton = SettingsLists.headerButton("Add Folder…", icon: Icons.newFolder)
         let buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)!
         gtk_box_append(cast(buttons), addFilesButton)
         gtk_box_append(cast(buttons), addFolderButton)
