@@ -67,8 +67,8 @@ extension SelfCheck {
     }
 
     private func tidyBreakpoints() async {
-        for composer in secondaries(BreakpointComposer.self) {
-            gtk_window_destroy(cast(composer.window))
+        if let session = model.session {
+            await session.setSearch("")
         }
         for file in app.fileWindows {
             app.closeWindow(file)
@@ -161,7 +161,7 @@ extension SelfCheck {
 
         // The composer's response shows the same request, held, in an editor of its own.
         let composer = BreakpointComposer(app: app)
-        app.addSecondary(composer)
+        defer { composer.close() }
         gtk_window_present(cast(composer.window))
         composer.details.show(id)
         try await until("the composer's editor") { composer.details.pausedEditor is PausedEditor }
@@ -222,8 +222,7 @@ extension SelfCheck {
             "the edited request was answered \(done.status ?? 0), “\(body.prefix(40))”")
         let edits = try await session.details(id).appliedRules.filter { $0.kind == .breakpoint }
         try require(!edits.isEmpty, "Overview doesn't say what the breakpoint changed")
-        gtk_window_destroy(cast(composer.window))
-        try await until("the composer to close") { self.secondaries(BreakpointComposer.self).isEmpty }
+        composer.close()
         note(
             "held: GET /held/composed in both editors; X-Added added in one, X-Before removed, both shown in the "
                 + "other; ftp:// refused in both; Ctrl+Return sent it on to /text, which answered; Overview: "
@@ -383,15 +382,14 @@ extension SelfCheck {
         await settle()
         try require(window.details.shown == held1.id, "the second held request took the first's place")
         let composer = BreakpointComposer(app: app)
-        app.addSecondary(composer)
+        defer { composer.close() }
         gtk_window_present(cast(composer.window))
         await settle(composer.window)
         try FakeInput.press("Control_L", "Alt_L", "Return", in: composer.window)
         try await until("Ctrl+Alt+Return to let both go") { self.model.paused.isEmpty }
         let answers = [try await first.value.status, try await second.value.status]
         try require(answers == [200, 200], "the apps got \(answers)")
-        gtk_window_destroy(cast(composer.window))
-        try await until("the composer to close") { self.secondaries(BreakpointComposer.self).isEmpty }
+        composer.close()
         gtk_window_present(cast(window.window))
         await settle()
         note(
@@ -509,16 +507,23 @@ extension SelfCheck {
 
 /// A window that shows a request in the live session in a details pane of its own, as part A's
 /// composer shows the response to what it sent, for the breakpoints part until the composer is
-/// here.
+/// here. Over the live window. It holds its GtkWindow, as the app's windows do, so its pane's
+/// widgets stay while it's here, and closes as a file's window does: its pane hears nothing more,
+/// then the window goes, and GTK frees it once this object goes.
 @MainActor
-final class BreakpointComposer: SecondaryWindow {
+final class BreakpointComposer {
     let window: Widget
     let details: DetailsPane
+    private var isClosed = false
 
     init(app: App) {
         window = adw_window_new()
+        g_object_ref(raw(window))
         gtk_window_set_application(
             cast(window), app.application.withMemoryRebound(to: GtkApplication.self, capacity: 1) { $0 })
+        if let live = app.liveWindow?.window {
+            gtk_window_set_transient_for(cast(window), cast(live))
+        }
         gtk_window_set_title(cast(window), "Composer")
         gtk_window_set_default_size(cast(window), 900, 700)
         details = DetailsPane(model: app.model.live)
@@ -526,5 +531,16 @@ final class BreakpointComposer: SecondaryWindow {
         adw_toast_overlay_set_child(cast(overlay), details.widget)
         adw_window_set_content(cast(window), overlay)
         connect(window, "notify::focus-widget") { [weak self] in self?.details.focusMoved() }
+    }
+
+    func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        details.windowClosed()
+        gtk_window_destroy(cast(window))
+    }
+
+    isolated deinit {
+        g_object_unref(raw(window))
     }
 }

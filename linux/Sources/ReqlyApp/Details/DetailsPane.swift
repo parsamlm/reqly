@@ -159,6 +159,8 @@ final class DetailsPane {
     /// nothing else has for a while.
     private var lastRead = 0
     private var liveTimer: UInt32?
+    /// Whether its window has closed: it reads nothing more.
+    private var isClosed = false
     /// The page a live request changed on while the keyboard's focus was in it, which is built
     /// again once the focus leaves it.
     private var waiting: Page?
@@ -328,10 +330,15 @@ final class DetailsPane {
         stopHearing()
     }
 
-    /// Its window has closed: it hears its session and HTTPS no more, as its widgets go with the
-    /// window.
+    /// Its window has closed: it hears its session and HTTPS no more, nor reads the request again,
+    /// as its widgets go with the window.
     func windowClosed() {
         stopHearing()
+        isClosed = true
+        if let liveTimer {
+            g_source_remove(liveTimer)
+            self.liveTimer = nil
+        }
     }
 
     /// Stops hearing the session's events and changes, and HTTPS's.
@@ -469,7 +476,7 @@ final class DetailsPane {
     /// Reads the request's row, and its details when anything but its pin, color or comment has
     /// changed since, then shows them.
     private func read() {
-        guard let id = shown, let session = model.session else { return }
+        guard let id = shown, let session = model.session, !isClosed else { return }
         guard !isReading else {
             readsAgain = true
             return
@@ -488,7 +495,7 @@ final class DetailsPane {
             }
             guard let self else { return }
             isReading = false
-            if generation == self.generation, let summary {
+            if generation == self.generation, let summary, !isClosed {
                 apply(summary, read)
             }
             if readsAgain || generation != self.generation {
@@ -631,8 +638,14 @@ final class DetailsPane {
             }
             g_object_unref(raw(view.widget))
         }
-        // Once the page is laid out again.
+        // Once the page is laid out again: held till then, as the pane's window may go first.
+        g_object_ref(raw(adjustment))
+        g_object_ref(raw(box))
         idle {
+            defer {
+                g_object_unref(raw(adjustment))
+                g_object_unref(raw(box))
+            }
             gtk_adjustment_set_value(adjustment, scrolled)
             if let place {
                 let focusables = Self.focusables(in: box)
