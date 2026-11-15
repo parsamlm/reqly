@@ -134,8 +134,8 @@ extension SelfCheck {
 
             opening.times = try await checkProtobufPage(folder: folder, path: folderPath, view: view)
 
-            // The folder removed: by number again, in both windows.
-            await model.removeProtobufSource(folderPath)
+            // The folder removed, by its Remove: by number again, in both windows.
+            try require(model.protobuf?.sources.isEmpty == true, "the folder is still on the list")
             for shown in [view, second] {
                 try await until("the body to be read by number again", seconds: 10) {
                     shown.body?.body.protobufType == nil && shown.body?.hasMessageTypes == false
@@ -316,6 +316,24 @@ extension SelfCheck {
             SelfCheck.entries(of: view.typeMenu.menu).contains("weatherly.v1.Forecast")
         }
         try await checkProtobufSettingsOverAnEditor(page)
+
+        // The folder removed by its Remove, which had the keyboard's focus: Add Files… has it now.
+        let remove = try present(page.sourceRows.first?.remove, "the folder's row has gone")
+        gtk_widget_grab_focus(remove)
+        try require(focusIsIn(remove), "Remove didn't take the focus")
+        emit(raw(remove), "clicked")
+        do {
+            try await until("the folder to go, and the focus to go to Add Files…", seconds: 10) {
+                page.sourceRows.isEmpty && model.protobuf?.sources.isEmpty == true && focusIsIn(page.addFilesButton)
+            }
+        } catch {
+            let focus = gtk_widget_get_root(page.page).flatMap { gtk_root_get_focus($0) }
+            let focused = focus.map { "\(typeName(raw($0))) “\(string(gtk_widget_get_tooltip_text($0)) ?? "")”" }
+            throw Failure(
+                "the folder didn't go, or the focus didn't go to Add Files…: \(page.sourceRows.count) rows, "
+                    + "\(model.protobuf?.sources.count ?? -1) sources, the focus on \(focused ?? "nothing")")
+        }
+        note("the folder removed by its Remove, which had the focus: Add Files… has it now")
         try await closeSettingsDialog()
         return opening
     }

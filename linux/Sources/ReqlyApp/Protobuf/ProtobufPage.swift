@@ -127,16 +127,32 @@ final class ProtobufPage {
         showProblems(state)
     }
 
-    /// The sources' rows, made again only when the list changes, and their counts each time.
+    /// The sources' rows, made again only when the list changes, and their counts each time. A
+    /// row's button that had the keyboard's focus has it again in its new row, or once its row
+    /// has gone, as with Remove, the same button in the next row, or the row before, or else Add
+    /// Files….
     private func showSources(_ sources: [ProtobufState.Source]) {
         if sources.map(\.path) != sourceRows.map(\.path) {
-            for entry in sourceRows {
-                adw_preferences_group_remove(cast(filesGroup), entry.row)
-            }
+            let focus = settings.flatMap { gtk_widget_get_root($0.dialog) }.flatMap { gtk_root_get_focus($0) }
+            let focused = sourceRows.enumerated().lazy.compactMap { index, entry in
+                [entry.remove, entry.open].contains(focus) ? (index, entry.path, focus == entry.remove) : nil
+            }.first
+            let old = sourceRows
             sourceRows = sources.map(sourceRow)
             // In the group's list, above the summary's line.
             for entry in sourceRows {
                 adw_preferences_group_add(cast(filesGroup), entry.row)
+            }
+            // The focus moves before its row goes: GTK would move it on by itself a frame later,
+            // and to nothing in a dialog.
+            if let (index, path, isRemove) = focused, let settings {
+                let row =
+                    sourceRows.first { $0.path == path }
+                    ?? (sourceRows.isEmpty ? nil : sourceRows[min(index, sourceRows.count - 1)])
+                refocus(row.map { isRemove ? $0.remove : $0.open } ?? addFilesButton, in: settings.dialog)
+            }
+            for entry in old {
+                adw_preferences_group_remove(cast(filesGroup), entry.row)
             }
         }
         for (source, entry) in zip(sources, sourceRows) {
