@@ -3,7 +3,8 @@ import GtkBinding
 
 /// Settings: an AdwPreferencesDialog whose pages come from the features that own them, General
 /// from capturing (`Capture/GeneralPage.swift`), HTTPS from HTTPS decryption
-/// (`HTTPS/HTTPSPage.swift`) and Connections (`Connections/ConnectionsPage.swift`).
+/// (`HTTPS/HTTPSPage.swift`), Connections (`Connections/ConnectionsPage.swift`) and Protobuf
+/// (`Protobuf/ProtobufPage.swift`).
 ///
 /// The window makes it once and presents it again each time, and each page shows things as they
 /// are then. libadwaita never frees a page that has been in a dialog, so a new dialog each time
@@ -14,8 +15,9 @@ final class SettingsDialog {
     let dialog: Widget
     /// Settings › HTTPS.
     private(set) var httpsPage: HTTPSPage?
-    /// Settings › Connections.
+    /// Settings › Connections and Protobuf.
     private(set) var connectionsPage: ConnectionsPage?
+    private(set) var protobufPage: ProtobufPage?
     /// The pages' titles, in order.
     private(set) var pageTitles: [String] = []
     /// Whether it's open, over the window.
@@ -39,6 +41,9 @@ final class SettingsDialog {
         let connections = ConnectionsPage(settings: self)
         connectionsPage = connections
         add(connections.page)
+        let protobuf = ProtobufPage(settings: self)
+        protobufPage = protobuf
+        add(protobuf.page)
         connect(dialog, "closed") { [weak self] in self?.isShowing = false }
     }
 

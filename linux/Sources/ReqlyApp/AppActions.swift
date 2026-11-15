@@ -28,6 +28,7 @@ extension App {
         }
         add("shortcuts", accelerator: "<Control>question") { [weak self] in self?.inFront { $0.showShortcuts() } }
         add("welcome") { [weak self] in self?.forLive { $0.showWelcome() } }
+        add("protobuf-settings") { [weak self] in self?.forLive { $0.showProtobufSettings() } }
         add("about", waitsForDialogs: false) { [weak self] in self?.inFront { $0.showAbout() } }
         add("quit", accelerator: "<Control>q", waitsForDialogs: false) { [weak self] in self?.quit() }
 
