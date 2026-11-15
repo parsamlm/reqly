@@ -27,24 +27,28 @@ import Testing
         #expect(SessionWords.harName(host: "", at: Self.moment, calendar: Self.utc) == "Reqly 2026-11-14 at 09.41.har")
     }
 
-    /// A name typed without its suffix gets it, unless a file has that name already; the stamp's
-    /// dots aren't a suffix.
+    /// A name typed without its suffix gets it, and says when a file has that name already, which
+    /// GTK's dialog didn't ask about; the stamp's dots aren't a suffix.
     @Test func addsTheSuffixAsTheMacsPanelDoes() {
         let folder = URL(filePath: "/home/you/Documents")
         let none: (URL) -> Bool = { _ in false }
-        #expect(
-            SessionWords.named(folder.appending(path: "Weatherly"), endingIn: ".reqly", exists: none).lastPathComponent
-                == "Weatherly.reqly")
-        #expect(
-            SessionWords.named(folder.appending(path: "Weatherly.REQLY"), endingIn: ".reqly", exists: none)
-                .lastPathComponent == "Weatherly.REQLY")
+        let weatherly = SessionWords.named(folder.appending(path: "Weatherly"), endingIn: ".reqly", exists: none)
+        #expect(weatherly.file.lastPathComponent == "Weatherly.reqly" && !weatherly.isTaken)
+        let typed = SessionWords.named(folder.appending(path: "Weatherly.REQLY"), endingIn: ".reqly") { _ in true }
+        #expect(typed.file.lastPathComponent == "Weatherly.REQLY" && !typed.isTaken)
         #expect(
             SessionWords.named(
                 folder.appending(path: "Reqly Session 2026-11-14 at 09.41"), endingIn: ".reqly", exists: none
-            ).lastPathComponent == "Reqly Session 2026-11-14 at 09.41.reqly")
-        let taken = SessionWords.named(folder.appending(path: "Weatherly"), endingIn: ".har") { _ in true }
-        #expect(taken.lastPathComponent == "Weatherly")
-        #expect(taken.deletingLastPathComponent().path == folder.path)
+            ).file.lastPathComponent == "Reqly Session 2026-11-14 at 09.41.reqly")
+        let taken = SessionWords.named(folder.appending(path: "Weatherly"), endingIn: ".har") {
+            $0.lastPathComponent == "Weatherly.har"
+        }
+        #expect(taken.file.lastPathComponent == "Weatherly.har" && taken.isTaken)
+        #expect(taken.file.deletingLastPathComponent().path == folder.path)
+        #expect(SessionWords.replaceHeading(taken.file) == "Replace “Weatherly.har”?")
+        #expect(
+            SessionWords.replaceBody(taken.file)
+                == "The file already exists in “Documents”. Replacing it will overwrite its contents.")
     }
 
     /// Copy Response Body's hex, for a picture GTK can't read: the first megabyte, as the core

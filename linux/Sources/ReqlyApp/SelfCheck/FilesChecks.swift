@@ -33,6 +33,7 @@ extension SelfCheck {
         let steps: [(String, () async throws -> Void)] = [
             ("requests to save", { try await self.makeRequestsToSave() }),
             ("Save Session…", { try await self.checkSaveSession(window, in: folder) }),
+            ("a name that's taken", { try await self.checkATakenName(window, in: folder) }),
             ("saving over a file", { try await self.checkSavingOverAFile(window) }),
             ("a save that fails", { try await self.checkASaveThatFails(window) }),
             ("Export as HAR… of a request", { try await self.checkExportingARequest(window) }),
@@ -145,6 +146,68 @@ extension SelfCheck {
         app.closeWindow(opened)
         try await until("the saved file's window to close") { self.app.fileWindows.isEmpty }
         note("    it opens with its 62 requests, the Authorization header \(Headers.hiddenValue)")
+    }
+
+    /// "Weatherly" typed again, with Weatherly.reqly there: GTK's dialog asks nothing, as no file
+    /// has the name typed, so Reqly asks, "Replace “Weatherly.reqly”?", in GTK's words, Replace by
+    /// default; Cancel saves nothing, and Replace, after GTK's own file dialog, saves over
+    /// Weatherly.reqly, leaving no file named Weatherly beside it.
+    private func checkATakenName(_ window: MainWindow, in folder: URL) async throws {
+        let saved = folder.appending(path: "Saved")
+        let file = saved.appending(path: "Weatherly.reqly")
+        let older = Data("an older file".utf8)
+        try older.write(to: file)
+        SaveTarget.standIn = { _, _ in saved.appending(path: "Weatherly") }
+        window.saveSessionChosen(hidingSecrets: model.settings.hidesSecretsInSessions)
+        let alert = try await replaceQuestion(over: window.window, for: file)
+        let pictures = try await picturesInBothStyles(of: window.window, settling: window.window, "files-replace")
+        emit(raw(try present(button(saying: "Cancel", under: alert), "the question has no Cancel")), "clicked")
+        try await until("the question to close") { visibleDialog(over: window.window) == nil }
+        SaveTarget.standIn = nil
+        try require(try Data(contentsOf: file) == older, "cancelled, the save changed Weatherly.reqly")
+        var left = try FileManager.default.contentsOfDirectory(atPath: saved.path)
+        try require(left == ["Weatherly.reqly"], "cancelled, beside Weatherly.reqly: \(left)")
+
+        g_action_group_activate_action(cast(window.window), "save-session", nil)
+        let question = try await shownDialog(over: window.window, "AdwAlertDialog")
+        let before = shownWindows()
+        emit(raw(try present(button(saying: "Save…", under: question), "Save Session… has no Save…")), "clicked")
+        let chooser = try await FileChooser.opened(since: before, in: self)
+        try await chooser.save(as: "Weatherly", in: saved, check: self)
+        let replace = try await replaceQuestion(over: window.window, for: file)
+        emit(raw(try present(button(saying: "Replace", under: replace), "the question has no Replace")), "clicked")
+        try await until("the session to save over Weatherly.reqly, and say so", seconds: 10) {
+            (try? FileHandle(forReadingFrom: file).read(upToCount: 6)) == Data("SQLite".utf8)
+                && DetailsBlocks.lastToastWords == SessionWords.saved
+        }
+        left = try FileManager.default.contentsOfDirectory(atPath: saved.path)
+        try require(left == ["Weatherly.reqly"], "replaced, beside Weatherly.reqly: \(left)")
+        note(
+            "Weatherly again, with Weatherly.reqly there: “\(SessionWords.replaceHeading(file))”, "
+                + "“\(SessionWords.replaceBody(file))”; Cancel saved nothing, and Replace, after GTK's dialog, saved "
+                + "over it, nothing else beside it; \(pictures)")
+    }
+
+    /// Reqly's question over `window` whether to replace `file`, once it shows, with Replace its
+    /// default and Cancel its close.
+    private func replaceQuestion(over window: Widget, for file: URL) async throws -> Widget {
+        var found: Widget?
+        try await until("Reqly to ask whether to replace \(file.lastPathComponent)") {
+            found = visibleDialog(over: window).flatMap {
+                typeName(raw($0)) == "AdwAlertDialog"
+                    && string(adw_alert_dialog_get_heading(cast($0))) == SessionWords.replaceHeading(file) ? $0 : nil
+            }
+            return found != nil
+        }
+        let alert = try present(found, "no question")
+        await settle(window)
+        let body = string(adw_alert_dialog_get_body(cast(alert))) ?? ""
+        let byDefault = string(adw_alert_dialog_get_default_response(cast(alert))) ?? ""
+        let onClose = string(adw_alert_dialog_get_close_response(cast(alert))) ?? ""
+        try require(
+            body == SessionWords.replaceBody(file) && byDefault == "replace" && onClose == "cancel",
+            "the question says “\(body)”, \(byDefault) by default, \(onClose) as it closes")
+        return alert
     }
 
     /// A regular expression for a name with the time, as the Mac names files: "<start> 2026-11-14
@@ -280,7 +343,8 @@ extension SelfCheck {
         return try present(log["entries"] as? [[String: Any]], "\(file.lastPathComponent) has no entries")
     }
 
-    /// The list, exported over a file: the bar says how far, "25 of 62 requests" and "50 of 62
+    /// The list, exported over a file, typed without its suffix, after Reqly's question whether to
+    /// replace it, cancelled first: the bar says how far, "25 of 62 requests" and "50 of 62
     /// requests", then "62 of 62 requests" as it ends, and the dialog closes; the file has every
     /// request, its mode kept, and nothing else beside it.
     private func checkExportingTheList(_ window: MainWindow) async throws {
@@ -299,7 +363,19 @@ extension SelfCheck {
             gtk_widget_get_sensitive(dialog.exportButton) != 0 && focused(dialog.exportButton)
         }
         try require(!dialog.isClosed && !dialog.isExporting, "with no file chosen, the dialog closed or exported")
-        SaveTarget.standIn = { _, _ in file }
+        // "All" typed, with All.har there, which GTK's dialog didn't ask about: Reqly asks, and
+        // Cancel leaves the dialog, Export… with the focus, and the old file as it was.
+        let older = try Data(contentsOf: file)
+        SaveTarget.standIn = { _, _ in folder.appending(path: "All") }
+        emit(raw(dialog.exportButton), "clicked")
+        let question = try await replaceQuestion(over: window.window, for: file)
+        emit(raw(try present(button(saying: "Cancel", under: question), "the question has no Cancel")), "clicked")
+        try await until("Export… to come back on, with the focus, once Replace was cancelled") {
+            gtk_widget_get_sensitive(dialog.exportButton) != 0 && focused(dialog.exportButton)
+        }
+        let kept = try Data(contentsOf: file)
+        try require(
+            !dialog.isClosed && !dialog.isExporting && kept == older, "with Replace cancelled, the dialog exported")
         gtk_check_button_set_active(cast(dialog.listCheck), 1)
         try require(dialog.choice == .list && dialog.chosen.count == 62, "the list isn't chosen, with its 62 requests")
         // Heard as the label changes, with the bar's place then, and where the focus is.
@@ -315,6 +391,8 @@ extension SelfCheck {
         }
         defer { g_signal_handler_disconnect(raw(label), handler) }
         emit(raw(dialog.exportButton), "clicked")
+        let replace = try await replaceQuestion(over: window.window, for: file)
+        emit(raw(try present(button(saying: "Replace", under: replace), "the question has no Replace")), "clicked")
         try await until("the export to end, and the dialog to close", seconds: 10) { dialog.isClosed }
         let expected = ["0 of 62 requests", "25 of 62 requests", "50 of 62 requests", "62 of 62 requests"]
         try require(said.all.filter { expected.contains($0) } == expected, "the bar said \(said.all)")
@@ -323,7 +401,8 @@ extension SelfCheck {
         try require(try harEntries(file).count == 62, "the HAR file doesn't have the 62 requests")
         try requireAlone(file, mode: 0o640, startingWith: Data("{".utf8))
         note(
-            "Export as HAR… of the list over a file, once no file was chosen and Export… had the focus again: "
+            "Export as HAR… of the list over a file, once no file was chosen and Export… had the focus again, "
+                + "and once Replace was cancelled, then chosen, for “All” typed: "
                 + "“\(said.all.joined(separator: "”, “"))”, Cancel with the focus; its 62 requests, mode 640, "
                 + "nothing beside it")
     }

@@ -46,15 +46,23 @@ extension MainWindow {
     /// Whether the window's session has requests to save or export.
     private var hasRequests: Bool { max(list.total, sidebar.total) > 0 }
 
-    /// Asks where to save the session, then saves it there.
+    /// Asks where to save the session, then saves it there, once you've said to replace a file of
+    /// that name GTK's dialog didn't ask about.
     private func chooseWhereToSave(hidingSecrets: Bool) async {
         guard
             let chosen = await SaveTarget.ask(
                 title: SessionWords.saveTitle, over: window, name: SessionWords.sessionName(at: Date()),
                 filters: SessionWords.sessionFilters), !isClosed
         else { return }
-        let file = SessionWords.named(chosen, endingIn: ".reqly") { FileManager.default.fileExists(atPath: $0.path) }
-        await saveSession(to: file, hidingSecrets: hidingSecrets)
+        let named = SessionWords.named(chosen, endingIn: ".reqly") { FileManager.default.fileExists(atPath: $0.path) }
+        if named.isTaken {
+            let replaces = await ReplaceQuestion.ask(named.file, over: window)
+            guard replaces, !isClosed else {
+                keepFocusAfterDialog()
+                return
+            }
+        }
+        await saveSession(to: named.file, hidingSecrets: hidingSecrets)
     }
 
     /// Saves the window's session to `file`, as Save Session… does once you've chosen where, and

@@ -35,13 +35,24 @@ enum SessionWords {
     }
 
     /// `file`, with `suffix` added when its name doesn't end in it, such as `.reqly`, as the Mac's
-    /// save panel adds it, unless a file with that name is there already, which GTK's dialog
-    /// didn't ask about: then it's the name you typed. A name's own dots, such as the stamp's
-    /// "09.41", aren't a suffix.
-    static func named(_ file: URL, endingIn suffix: String, exists: (URL) -> Bool) -> URL {
-        guard !file.lastPathComponent.lowercased().hasSuffix(suffix.lowercased()) else { return file }
+    /// save panel adds it; and whether that adds the name of a file that's there already, which
+    /// GTK's dialog didn't ask about, as it asked about the name you typed: Reqly asks then, as the
+    /// Mac's panel does. A name's own dots, such as the stamp's "09.41", aren't a suffix.
+    static func named(_ file: URL, endingIn suffix: String, exists: (URL) -> Bool) -> (file: URL, isTaken: Bool) {
+        guard !file.lastPathComponent.lowercased().hasSuffix(suffix.lowercased()) else { return (file, false) }
         let suffixed = file.deletingLastPathComponent().appending(path: file.lastPathComponent + suffix)
-        return exists(suffixed) ? file : suffixed
+        return (suffixed, exists(suffixed))
+    }
+
+    /// Reqly's question before it saves over a file GTK's dialog didn't ask about: "Replace
+    /// “Weatherly.reqly”?", and, in GTK's own question's words, where it is.
+    static func replaceHeading(_ file: URL) -> String {
+        "Replace “\(file.lastPathComponent)”?"
+    }
+
+    static func replaceBody(_ file: URL) -> String {
+        let folder = file.deletingLastPathComponent().lastPathComponent
+        return "The file already exists in “\(folder)”. Replacing it will overwrite its contents."
     }
 
     /// Copy Response Body's words for a body that's neither text nor a picture GTK can read: its

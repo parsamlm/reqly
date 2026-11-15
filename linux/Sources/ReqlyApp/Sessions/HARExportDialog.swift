@@ -273,18 +273,32 @@ final class HARExportDialog {
         isChoosing = true
         showChoice()
         Task {
-            let chosen = await SaveTarget.ask(
+            var target = await SaveTarget.ask(
                 title: SessionWords.exportTitle, over: window.window, name: name, filters: SessionWords.harFilters)
+            if let chosen = target {
+                let named = SessionWords.named(chosen, endingIn: ".har") {
+                    FileManager.default.fileExists(atPath: $0.path)
+                }
+                target = named.file
+                if named.isTaken, !isClosed {
+                    let replaces = await ReplaceQuestion.ask(named.file, over: window.window)
+                    // The question gives the focus back to what had it before, outside this dialog,
+                    // as Export… had turned insensitive.
+                    if !isClosed, visibleDialog(over: window.window) == dialog {
+                        gtk_widget_grab_focus(cancelButton)
+                    }
+                    if !replaces {
+                        target = nil
+                    }
+                }
+            }
             isChoosing = false
             guard !isClosed else { return }
             showChoice()
-            guard let chosen else {
+            guard let target else {
                 // Export… went insensitive while GTK's dialog asked, which left the focus on nothing.
                 refocus(exportButton, in: dialog)
                 return
-            }
-            let target = SessionWords.named(chosen, endingIn: ".har") {
-                FileManager.default.fileExists(atPath: $0.path)
             }
             start(ids, to: target, includesBodies: includesBodies, hidesSecrets: hides)
         }
@@ -462,6 +476,51 @@ final class SaveSessionQuestion {
 
     isolated deinit {
         g_object_unref(raw(alert))
+    }
+}
+
+/// Reqly's question before it saves over a file that GTK's file dialog didn't ask about, as the
+/// name you typed there gained its suffix: "Replace “Weatherly.reqly”?", with Cancel and Replace,
+/// as GTK's own question has them.
+@MainActor
+enum ReplaceQuestion {
+    /// Asks over `window` whether to replace `file`: whether you chose Replace, once the question
+    /// has closed and given the keyboard's focus back, so what comes next can take it.
+    static func ask(_ file: URL, over window: Widget) async -> Bool {
+        let alert: Widget = cast(
+            adw_alert_dialog_new(SessionWords.replaceHeading(file), SessionWords.replaceBody(file)))
+        adw_alert_dialog_add_response(cast(alert), "cancel", "Cancel")
+        adw_alert_dialog_add_response(cast(alert), "replace", "Replace")
+        adw_alert_dialog_set_response_appearance(cast(alert), "replace", ADW_RESPONSE_DESTRUCTIVE)
+        adw_alert_dialog_set_default_response(cast(alert), "replace")
+        adw_alert_dialog_set_close_response(cast(alert), "cancel")
+        let answer = Answer()
+        return await withCheckedContinuation { done in
+            answer.done = done
+            connect(alert, "response") { (arguments: Arguments) in
+                answer.replaces = arguments.string(1) == "replace"
+            }
+            // libadwaita 1.5 says "closed" just before "response", and later ones after it.
+            connect(alert, "closed") {
+                idle {
+                    answer.give()
+                    return false
+                }
+            }
+            adw_dialog_present(cast(alert), window)
+        }
+    }
+
+    /// The answer: no, unless you chose Replace before the question closed.
+    @MainActor
+    private final class Answer {
+        var replaces = false
+        var done: CheckedContinuation<Bool, Never>?
+
+        func give() {
+            done?.resume(returning: replaces)
+            done = nil
+        }
     }
 }
 
