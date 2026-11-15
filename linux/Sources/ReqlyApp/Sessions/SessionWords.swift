@@ -179,6 +179,15 @@ enum ComposerWords {
         return path.isEmpty ? "New Request" : "\(method) \(path)"
     }
 
+    /// A draft's body as text to edit, or `nil` for one the composer keeps as it came, to send as
+    /// it was: bytes that aren't UTF-8, or text with a NUL character in it, which a GTK text
+    /// buffer can't hold, as it ends the text there. A gRPC body starts with one, so it would show
+    /// empty, and go empty.
+    static func editableText(_ body: Data) -> String? {
+        guard !body.contains(0) else { return nil }
+        return String(data: body, encoding: .utf8)
+    }
+
     /// A body that isn't text: "This body isn't text: 4 bytes. It's sent as it was."
     static func binaryBody(_ count: Int, locale: Locale = .current) -> String {
         "This body isn't text: \(BodyWords.bytes(count, locale: locale)). It's sent as it was."

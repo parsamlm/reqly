@@ -128,4 +128,15 @@ import Testing
         #expect(ComposerWords.binaryBody(1, locale: english) == "This body isn't text: 1 byte. It's sent as it was.")
         #expect(ComposerWords.binaryBody(12871, locale: english).contains("12,871 bytes"))
     }
+
+    /// A body is text to edit when it's UTF-8 without a NUL, which a text buffer would end at: a
+    /// gRPC frame, all ASCII but its NULs, is kept as it came.
+    @Test func editsOnlyTextATextBufferHolds() {
+        #expect(ComposerWords.editableText(Data(#"{"city":"Tehran"}"#.utf8)) == #"{"city":"Tehran"}"#)
+        #expect(ComposerWords.editableText(Data("é\r\n🌧".utf8)) == "é\r\n🌧")
+        #expect(ComposerWords.editableText(Data()) == "")
+        #expect(ComposerWords.editableText(Data([0x00, 0x01, 0xFE, 0xFF])) == nil)
+        #expect(ComposerWords.editableText(Data([0x00, 0x00, 0x00, 0x00, 0x05, 0x0A, 0x03, 0x61, 0x62, 0x63])) == nil)
+        #expect(ComposerWords.editableText(Data("a\u{0}b".utf8)) == nil)
+    }
 }

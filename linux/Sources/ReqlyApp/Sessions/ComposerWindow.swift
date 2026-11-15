@@ -236,9 +236,10 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         Value.bool(true).with { adw_breakpoint_add_setter(collapses, cast(splitView), "collapsed", $0) }
         adw_application_window_add_breakpoint(cast(window), collapses)
 
-        originalText = draft.bodyText ?? ""
+        let text = ComposerWords.editableText(draft.body)
+        originalText = text ?? ""
         originalBody = draft.body
-        binaryBody = draft.bodyText == nil ? draft.body : nil
+        binaryBody = text == nil ? draft.body : nil
         gtk_text_buffer_set_text(bodyBuffer, originalText, -1)
         // What came isn't an edit to undo.
         gtk_text_buffer_set_enable_undo(bodyBuffer, 0)

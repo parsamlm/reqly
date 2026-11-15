@@ -200,6 +200,7 @@ extension SelfCheck {
     }
 
     /// A body that isn't text: what it is, sent as it was; Remove Body leaves an empty one to write.
+    /// A gRPC frame, UTF-8 but with NULs, is kept as it came too, and sent byte for byte.
     private func checkBinaryBody(to server: TestServer) async throws {
         let bytes = Data([0x00, 0x01, 0xFE, 0xFF])
         let composer = try await openComposer(RequestDraft(method: "PUT", url: server.url(.ok), body: bytes))
@@ -220,6 +221,21 @@ extension SelfCheck {
             "Remove Body left \(composer.draft.body.count) bytes")
         try await close(composer)
         self.note("a body that isn't text: “\(note)”, sent as it was; Remove Body leaves it empty")
+
+        // A gRPC frame: UTF-8, but its NULs would end the text in a text buffer, so it's kept.
+        let frame = Data([0x00, 0x00, 0x00, 0x00, 0x05, 0x0A, 0x03, 0x61, 0x62, 0x63])
+        let grpc = try await openComposer(RequestDraft(method: "POST", url: server.url(.ok), body: frame))
+        let said = string(gtk_label_get_text(cast(grpc.binaryNote))) ?? ""
+        try require(
+            said == ComposerWords.binaryBody(frame.count)
+                && string(gtk_stack_get_visible_child_name(cast(grpc.bodyStack))) == "binary",
+            "a gRPC frame shows “\(said)”")
+        emit(raw(grpc.sendButton), "clicked")
+        try await until("the gRPC frame to be sent") { grpc.sent != nil }
+        let sent = try await finishedRequest(try present(grpc.sent, "nothing was sent"))
+        try require(sent.requestBody == frame, "the gRPC frame went as \(Array(sent.requestBody))")
+        try await close(grpc)
+        self.note("a gRPC frame, UTF-8 with NULs: “\(said)”, sent byte for byte")
     }
 
     /// A body with \r\n line ends goes as it came, and edited, with \r\n throughout, though Enter
