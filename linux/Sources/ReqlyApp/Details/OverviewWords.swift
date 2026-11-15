@@ -37,6 +37,8 @@ struct OverviewWords: Hashable {
     var url: String?
     var failure: String?
     var rules: DetailsSection?
+    /// The kind of each of ``rules``' rows, for its icon.
+    var ruleKinds: [RuleKind]
     /// Each script's lines, under the script's name and the part it ran on.
     var scripts: [DetailsRow]
     var sections: [DetailsSection]
@@ -49,7 +51,10 @@ struct OverviewWords: Hashable {
         let exchange = details.exchange
         url = exchange.request.url?.absoluteString
         failure = details.failure
-        let rules = details.appliedRules.map { DetailsRow(name: $0.name, value: $0.detail) }
+        // A section leaves out rows with nothing to say, so the kinds leave out theirs too.
+        let applied = details.appliedRules.filter { !$0.detail.isEmpty }
+        ruleKinds = applied.map(\.kind)
+        let rules = applied.map { DetailsRow(name: $0.name, value: $0.detail) }
         self.rules = rules.isEmpty ? nil : DetailsSection("Rules", count: rules.count, rows: rules)
         scripts = exchange.scriptOutput.map {
             DetailsRow(

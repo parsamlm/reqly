@@ -42,9 +42,9 @@ extension DetailsPane {
             gtk_box_append(cast(box), Self.failure(failure))
         }
         if let rules = words.rules {
+            let rows = zip(rules.rows, words.ruleKinds).map { Self.ruleRow($0, kind: $1) }
             gtk_box_append(
-                cast(box),
-                DetailsBlocks.section(rules.title, count: rules.count, content: [DetailsBlocks.card(rules.rows)]))
+                cast(box), DetailsBlocks.section(rules.title, count: rules.count, content: [DetailsBlocks.card(rows)]))
         }
         if !words.scripts.isEmpty {
             let rows = words.scripts.map { script in
@@ -66,6 +66,24 @@ extension DetailsPane {
             let content = section.rows.isEmpty ? section.note.map(DetailsBlocks.note) : DetailsBlocks.card(section.rows)
             gtk_box_append(cast(box), DetailsBlocks.section(section.title, content: content.map { [$0] } ?? []))
         }
+    }
+
+    /// A rule's row, its name after its kind's icon, the Rules window's, as on the Mac, with
+    /// "<kind>: <name>" as its tooltip. Screen readers skip the icon, as the row's words name the
+    /// rule.
+    static func ruleRow(_ row: DetailsRow, kind: RuleKind) -> Widget {
+        let shown = DetailsBlocks.row(row.name, value: row.value)
+        let tooltip = "\(kind.title): \(row.name)"
+        // The row's name is its grid's first child, which moves over for the icon.
+        if let name = gtk_widget_get_first_child(shown) {
+            gtk_widget_set_tooltip_text(name, tooltip)
+        }
+        gtk_grid_insert_column(cast(shown), 0)
+        let icon = DetailsBlocks.icon(kind.icon)
+        gtk_widget_set_valign(icon, GTK_ALIGN_BASELINE_FILL)
+        gtk_widget_set_tooltip_text(icon, tooltip)
+        gtk_grid_attach(cast(shown), icon, 0, 0, 1, 1)
+        return shown
     }
 
     /// A failure's words, in red, beside a warning.
