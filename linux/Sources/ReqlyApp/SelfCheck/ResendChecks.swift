@@ -128,6 +128,13 @@ extension SelfCheck {
         try await until("the forecast's body to be copied") { self.copiedWords() == text }
         window.run(.copyResponseBody, on: image)
         try await until("the picture to be copied") { self.copiedPictureSize().map { $0 == (16, 12) } ?? false }
+        // A picture GTK can't read: its first megabyte as hex, so the command copies something.
+        let unreadable = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01, 0x02])
+        await window.copies.copy(.image(unreadable))
+        try require(
+            copiedWords() == SessionWords.hex(unreadable) && DetailsBlocks.lastToastWords == "Copied",
+            "a picture GTK can't read copied \(copiedWords() ?? "nothing"), "
+                + "saying \(DetailsBlocks.lastToastWords ?? "nothing")")
         // Protobuf's bytes may read as text; either way, what the core gives is what's copied.
         let copyable = try await session.copyableBody(protobuf.id)
         let (words, kind): (String, String)
@@ -140,7 +147,8 @@ extension SelfCheck {
         try await until("the protobuf body to be copied") { self.copiedWords() == words }
         note(
             "Ctrl+Alt+C: the core's curl command; Shift+Ctrl+C: \(url); Copy Response Body: the JSON as text, "
-                + "the picture, 16 × 12, and the protobuf body as \(kind), as the core gives it")
+                + "the picture, 16 × 12, one GTK can't read as hex, and the protobuf body as \(kind), "
+                + "as the core gives it")
     }
 
     /// From a file's window, with the live window hidden: Resend sends the file's request through

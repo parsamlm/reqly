@@ -44,6 +44,12 @@ enum SessionWords {
         return exists(suffixed) ? file : suffixed
     }
 
+    /// Copy Response Body's words for a body that's neither text nor a picture GTK can read: its
+    /// first megabyte in hex, such as "89 50 4E 47", as the core and the Mac write it.
+    static func hex(_ data: Data) -> String {
+        data.prefix(1 << 20).map { String(format: "%02X", $0) }.joined(separator: " ")
+    }
+
     // MARK: - Save Session
 
     static let saveTitle = "Save Session"

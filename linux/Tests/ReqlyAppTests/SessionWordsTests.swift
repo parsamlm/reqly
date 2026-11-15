@@ -1,4 +1,6 @@
+import CoreInterface
 import Foundation
+import ReqlyModel
 import Testing
 
 @testable import ReqlyApp
@@ -43,6 +45,16 @@ import Testing
         let taken = SessionWords.named(folder.appending(path: "Weatherly"), endingIn: ".har") { _ in true }
         #expect(taken.lastPathComponent == "Weatherly")
         #expect(taken.deletingLastPathComponent().path == folder.path)
+    }
+
+    /// Copy Response Body's hex, for a picture GTK can't read: the first megabyte, as the core
+    /// writes it for a body that's neither text nor a picture.
+    @Test func copiesAnUnreadablePictureAsHex() {
+        #expect(SessionWords.hex(Data([0x89, 0x50, 0x00, 0xFF])) == "89 50 00 FF")
+        #expect(SessionWords.hex(Data()) == "")
+        #expect(SessionWords.hex(Data(repeating: 0xAB, count: (1 << 20) + 3)).count == (1 << 20) * 3 - 1)
+        let bytes = Data([0x00, 0x01, 0xFE, 0x7F])
+        #expect(CopyableBody(bytes, headers: Headers()) == .hex(SessionWords.hex(bytes)))
     }
 
     /// A failed save says the core's reason under its heading, without the heading's words again.

@@ -227,22 +227,31 @@ final class Copies {
     }
 
     /// Puts `body` on the clipboard, as Copy Response Body does: text as text, and a picture as
-    /// one.
+    /// one, read away from the window, as a big one takes a moment; or, when GTK can't read it,
+    /// as for an AVIF or HEIC picture without their loaders, its first megabyte as hex, as the
+    /// Mac copies it, so the command always copies something.
     func copy(_ body: CopyableBody) async {
         guard !isGone() else { return }
-        let clipboard = gtk_widget_get_clipboard(window)
         switch body {
         case .text(let text), .hex(let text):
-            gdk_clipboard_set_text(clipboard, text)
+            gdk_clipboard_set_text(gtk_widget_get_clipboard(window), text)
         case .image(let data):
-            let bytes = data.withUnsafeBytes { g_bytes_new($0.baseAddress, gsize($0.count)) }
-            defer { g_bytes_unref(bytes) }
-            guard let texture = gdk_texture_new_from_bytes(bytes, nil) else {
-                say(BodyWords.unreadablePicture)
+            let read = await Task.detached(priority: .userInitiated) { () -> Unchecked<OpaquePointer?> in
+                let bytes = data.withUnsafeBytes { g_bytes_new($0.baseAddress, gsize($0.count)) }
+                defer { g_bytes_unref(bytes) }
+                return Unchecked(gdk_texture_new_from_bytes(bytes, nil).map { cast($0) })
+            }.value
+            guard !isGone() else {
+                read.value.map { g_object_unref(raw($0)) }
                 return
             }
-            gdk_clipboard_set_texture(clipboard, texture)
-            g_object_unref(raw(texture))
+            let clipboard = gtk_widget_get_clipboard(window)
+            if let texture = read.value {
+                gdk_clipboard_set_texture(clipboard, cast(texture))
+                g_object_unref(raw(texture))
+            } else {
+                gdk_clipboard_set_text(clipboard, SessionWords.hex(data))
+            }
         }
         say("Copied")
     }
