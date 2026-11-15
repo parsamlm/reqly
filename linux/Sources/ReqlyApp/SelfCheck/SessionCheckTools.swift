@@ -281,15 +281,17 @@ struct FileChooser {
         try Self.call("gtk_dialog_response", as: Respond.self)(raw(window), GTK_RESPONSE_CANCEL.rawValue)
     }
 
-    /// Answers as its accept button does, once it has read its folder, and again a second later
-    /// while it still shows, up to ten times.
+    /// Answers as its accept button does, once it has read its folder, and again 3 s later while
+    /// it still shows, up to ten times. GTK 4.14 may still be checking the file it was given a
+    /// second later on a busy computer, as in CI's container beside other builds, and a second
+    /// answer then makes it log a gtk_box_remove critical as the dialog goes.
     private func accept(_ check: SelfCheck) async throws {
         let respond = try Self.call("gtk_dialog_response", as: Respond.self)
         let window = window
         for _ in 0..<10 {
             guard check.shownWindows().contains(window) else { return }
             respond(raw(window), GTK_RESPONSE_ACCEPT.rawValue)
-            let answered = monotonicMicroseconds() + 1_000_000
+            let answered = monotonicMicroseconds() + 3_000_000
             while monotonicMicroseconds() < answered, check.shownWindows().contains(window) {
                 try? await Task.sleep(for: .milliseconds(20))
             }
