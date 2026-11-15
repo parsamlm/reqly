@@ -22,6 +22,11 @@ final class ProtobufPage {
     /// What the files hold, such as "2 message types.", with Reload and a spinner while reading.
     let summary: Widget
     let spinner: Widget
+    /// What shows and hides the spinner, which itself always shows. A GTK 4.14 spinner hidden
+    /// itself, spinning, in a closed Settings, which Reqly keeps, had screen readers that read
+    /// Reqly's windows meanwhile reach into Settings, and GTK complained 8 times as it opened
+    /// again ("gtk_at_context_set_accessible_role: assertion '!self->realized' failed").
+    private let spinnerBox: Widget
     let reloadButton: Widget
     let problemsGroup: Widget
     private(set) var problemRows: [Widget] = []
@@ -66,11 +71,13 @@ final class ProtobufPage {
         spinner = HTTPSWidgets.spinner()
         gtk_widget_set_valign(spinner, GTK_ALIGN_CENTER)
         setAccessibleLabel(spinner, "Reading the files")
-        gtk_widget_set_visible(spinner, 0)
+        spinnerBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)
+        gtk_box_append(cast(spinnerBox), spinner)
+        gtk_widget_set_visible(spinnerBox, 0)
         reloadButton = HTTPSWidgets.suffixButton("Reload")
         gtk_widget_set_tooltip_text(reloadButton, ProtobufWords.reloadTooltip)
         setAccessibleDescription(reloadButton, ProtobufWords.reloadTooltip)
-        for child in [summary, spinner, reloadButton] {
+        for child in [summary, spinnerBox, reloadButton] {
             gtk_box_append(cast(line), child)
         }
         adw_preferences_group_add(cast(filesGroup), line)
@@ -93,17 +100,19 @@ final class ProtobufPage {
             Task { await model.reloadProtobuf() }
         }
         model.observe { [weak self] in self?.show() }
-        show()
+        connect(page, "map") { [weak self] in self?.show() }
     }
 
     // MARK: - Showing
 
     /// Shows the files as the app's model has them: once they've been read at startup, the list,
-    /// what they hold and their problems.
+    /// what they hold and their problems, while the page shows, and again each time it shows, as
+    /// the Connections page does.
     func show() {
+        guard gtk_widget_get_mapped(page) != 0 else { return }
         let state = model.protobuf
         let isReading = model.isReadingProtobuf || state == nil
-        gtk_widget_set_visible(spinner, cBool(isReading))
+        gtk_widget_set_visible(spinnerBox, cBool(isReading))
         let sources = state?.sources ?? []
         gtk_widget_set_sensitive(reloadButton, cBool(!sources.isEmpty && !isReading))
         let text = state?.summary ?? ""

@@ -113,8 +113,11 @@ final class ConnectionsPage {
 
     // MARK: - Showing
 
-    /// Shows the connections as the live session last said, or that they're opening.
+    /// Shows the connections as the live session last said, or that they're opening, while the
+    /// page shows, and again each time it shows, so nothing changes in it while Settings is closed
+    /// or on another page.
     func show() {
+        guard gtk_widget_get_mapped(page) != 0 else { return }
         let state = model.connections
         if let problem = state?.problem {
             banner.show(problem)
@@ -224,6 +227,7 @@ final class ConnectionsPage {
     /// The page shows. While the connections have a problem, they open again; otherwise the
     /// reverse proxies are asked again, as they listen only while Reqly captures.
     private func pageShows() {
+        show()
         guard editor == nil, !isReopening else { return }
         guard model.connections?.problem != nil else {
             model.readConnectionsAgain()
