@@ -1,5 +1,540 @@
+import CGtk
+import CoreInterface
+import Foundation
+import GtkBinding
+import Presentation
+import ReqlyModel
+
 extension SelfCheck {
-    /// The Rules window and each kind's editor, with the rules' answers fetched through Reqly. Empty until they're
-    /// built.
-    static let rulesParts: [Part] = []
+    /// The Rules window and each kind's editor, with the rules' answers fetched through Reqly.
+    static let rulesParts: [Part] = [
+        Part(name: "rules", seconds: 300) { try await $0.checkRules() }
+    ]
+
+    /// The Rules window: its kinds and pages; a kind turned on with no rules opens it, but Slow
+    /// Network; each kind made in its editor, as you'd type it, the match count following, then
+    /// fetched through Reqly: Map Local from a file, Block with a status and by closing, Map
+    /// Remote, Rewrite's status, header and body; Scripts' placeholder; the list's switch,
+    /// Duplicate, Move, a drag, Delete and Undo, with a change made before Undo kept; Enter edits;
+    /// Overview's rules with their icons; a rule from a file window's request; a newer rules file
+    /// and an unreadable one; the window and an editor at 360 px. GTK warns of nothing meanwhile.
+    func checkRules() async throws {
+        try await startWithNoRules()
+        let traffic = try await startTraffic()
+        defer { traffic.server.stop() }
+        do {
+            let steps: [(String, () async throws -> Void)] = [
+                ("the Rules window", { try await self.checkRulesWindow() }),
+                ("a kind with no rules", { try await self.checkKindWithNoRules() }),
+                ("each kind's editor", { try await self.checkEachKind(traffic) }),
+                ("the list of rules", { try await self.checkRuleList(traffic) }),
+                ("Overview's rules", { try await self.checkOverviewsRules(traffic) }),
+                ("a rule from a request", { try await self.checkRulesFromRequests(traffic) }),
+                ("the rules file", { try await self.checkRulesFile() }),
+                ("a narrow Rules window", { try await self.checkNarrowRules() }),
+            ]
+            for (name, step) in steps {
+                try await withoutGTKWarnings(name, step)
+            }
+        } catch {
+            await tidyRules()
+            try? await stopTraffic()
+            throw error
+        }
+        await tidyRules()
+        try await stopTraffic()
+    }
+
+    /// The Rules window closed, the rules emptied and the rules file the run's own again.
+    func tidyRules() async {
+        if let rules = app.rulesWindow {
+            if let editor = rules.editor {
+                adw_dialog_close(cast(editor.dialog))
+            }
+            gtk_window_close(cast(rules.window))
+        }
+        try? await until("the Rules window to close", seconds: 5) { self.app.rulesWindow == nil }
+        guard let session = model.session else { return }
+        _ = await session.openRules(model.folders.rulesFile)
+        await session.setRules(RuleSet())
+        model.rules = await session.rules()
+        await settle()
+    }
+
+    // MARK: - The window
+
+    /// Show Rules opens it: "Rules", the seven kinds in order, Breakpoints chosen, its page with
+    /// the kind's switch and "No rules yet", Add Rule, which Slow Network has none of.
+    private func checkRulesWindow() async throws {
+        activate("show-rules")
+        try await until("Show Rules to open the Rules window") { self.app.rulesWindow != nil }
+        let rules = try present(app.rulesWindow, "there's no Rules window")
+        try await until("the Rules window to show") { gtk_widget_get_mapped(rules.window) != 0 }
+        await settle(rules.window)
+        let title = string(gtk_window_get_title(cast(rules.window))) ?? ""
+        try require(title == "Rules", "the Rules window's title is “\(title)”")
+        try require(
+            gtk_window_get_transient_for(cast(rules.window)) == window.window,
+            "the Rules window isn't over the live window")
+        let kinds = RulesCheckKit.words(in: rules.kindList)
+        try require(kinds == RuleKind.allCases.map(\.title), "the Rules window's kinds are \(kinds)")
+        try require(rules.kind == .breakpoint, "the Rules window opened on \(rules.kind)")
+        let page = try present(rules.pages[.breakpoint], "there's no Breakpoints page")
+        let words = RulesCheckKit.words(in: page.widget)
+        for wanted in [RuleKind.breakpoint.explanation, RuleWords.noRules, RuleWords.footer(.breakpoint)] {
+            try require(words.contains(wanted), "the Breakpoints page doesn't say “\(wanted)”: \(words)")
+        }
+        try require(gtk_widget_get_visible(rules.addButton) != 0, "Breakpoints has no Add Rule")
+        rules.choose(.slowNetwork, showingPage: true)
+        try require(gtk_widget_get_visible(rules.addButton) == 0, "Slow Network has Add Rule")
+        rules.choose(.breakpoint, showingPage: true)
+        await settle(rules.window)
+        try await picturesInBothStyles("rules", of: rules.window, settling: rules.window)
+        note("the Rules window: “\(title)”, over the live window, \(kinds.joined(separator: ", "))")
+    }
+
+    /// Turning on a kind with no rules opens the Rules window on it, from the Rules menu's switch;
+    /// Slow Network doesn't, as it has no rules.
+    private func checkKindWithNoRules() async throws {
+        if let rules = app.rulesWindow {
+            gtk_window_close(cast(rules.window))
+            try await until("the Rules window to close") { self.app.rulesWindow == nil }
+        }
+        activate("map-local")
+        try await until("Map Local to turn on, and the Rules window to open on it") {
+            self.model.rules?.set.kindsOn.contains(.mapLocal) == true && self.app.rulesWindow?.kind == .mapLocal
+        }
+        let rules = try present(app.rulesWindow, "there's no Rules window")
+        await settle(rules.window)
+        let page = try present(rules.pages[.mapLocal], "there's no Map Local page")
+        try require(adw_switch_row_get_active(cast(page.switchRow)) != 0, "Map Local's switch is off on its page")
+        activate("map-local")
+        try await until("Map Local to turn off") { self.model.rules?.set.kindsOn.contains(.mapLocal) == false }
+        try await until("its switch to say so") { adw_switch_row_get_active(cast(page.switchRow)) == 0 }
+        gtk_window_close(cast(rules.window))
+        try await until("the Rules window to close") { self.app.rulesWindow == nil }
+        activate("slow-network")
+        try await until("Slow Network to turn on") { self.model.rules?.set.kindsOn.contains(.slowNetwork) == true }
+        await settle()
+        try require(app.rulesWindow == nil, "turning Slow Network on opened the Rules window")
+        activate("slow-network")
+        try await until("Slow Network to turn off") {
+            self.model.rules?.set.kindsOn.contains(.slowNetwork) == false
+        }
+        note("Map Local, turned on with no rules, opened the Rules window on it; Slow Network didn't")
+    }
+
+    // MARK: - Each kind
+
+    /// A new rule of `kind`'s editor, from Add Rule on its page.
+    func newRuleEditor(_ kind: RuleKind) async throws -> (RulesWindow, RuleEditor) {
+        let rules = try await openRules(on: kind)
+        emit(raw(rules.addButton), "clicked")
+        try await until("\(kind.title)'s editor to open") {
+            rules.editor.map { gtk_widget_get_mapped($0.dialog) != 0 } ?? false
+        }
+        let editor = try present(rules.editor, "there's no editor")
+        await settle(rules.window)
+        let title = string(adw_dialog_get_title(cast(editor.dialog))) ?? ""
+        try require(title == RuleWords.editorTitle(kind, isNew: true), "the editor's title is “\(title)”")
+        return (rules, editor)
+    }
+
+    /// Types the match into `editor`: the test server's host, `path`, any method.
+    func typeMatch(_ editor: RuleEditor, port: Int, path: String) {
+        RulesCheckKit.type("127.0.0.1:\(port)", in: editor.hostRow)
+        RulesCheckKit.type(path, in: editor.pathRow)
+    }
+
+    /// Saves `editor`'s rule with Save, or Ctrl+Return, and waits for it in the rules, its kind on.
+    func save(_ editor: RuleEditor, in rules: RulesWindow, kind: RuleKind, withKeys: Bool = false) async throws
+        -> Rule
+    {
+        try await until("Save to be on") { gtk_widget_get_sensitive(editor.saveButton) != 0 }
+        let before = Set(model.rules?.set.rules.map(\.id) ?? [])
+        if withKeys {
+            try FakeInput.press("Control_L", "Return", in: rules.window)
+        } else {
+            emit(raw(editor.saveButton), "clicked")
+        }
+        try await until("the editor to close, and the rule to be saved, its kind on") {
+            rules.editor == nil && self.model.rules?.set.kindsOn.contains(kind) == true
+                && self.model.rules?.set.rules.contains { !before.contains($0.id) && $0.kind == kind } == true
+        }
+        await settle(rules.window)
+        return try present(
+            model.rules?.set.rules.last { !before.contains($0.id) }, "the new rule isn't in the rules")
+    }
+
+    /// Map Local from a file, Block with a status and by closing, Map Remote and Rewrite, each made
+    /// in its editor and fetched through Reqly; Breakpoint's choices; Scripts' placeholder.
+    private func checkEachKind(_ traffic: Traffic) async throws {
+        let server = traffic.server
+        let client = traffic.client
+        let port = server.port
+        _ = try await client.send(server.url(.json))
+        // Map Local, from a file, with a status of its own; its type from the file's extension.
+        let folder = try scratchFolder("map-local")
+        let file = folder.appending(path: "forecast.json")
+        try Data(#"{"from":"Map Local"}"#.utf8).write(to: file)
+        var (rules, editor) = try await newRuleEditor(.mapLocal)
+        try require(
+            editor.problem == "Choose a file to answer with." && gtk_widget_get_sensitive(editor.saveButton) == 0,
+            "a new Map Local rule's problem is \(editor.problem ?? "none"), and Save is on")
+        typeMatch(editor, port: port, path: "/json")
+        try await until("the match count to follow the typing") {
+            string(gtk_label_get_text(cast(editor.countLabel))) == "Matches 1 request captured so far"
+        }
+        let named = "Named “127.0.0.1:\(port)/json” unless you name it."
+        let matchNote = string(adw_preferences_group_get_description(cast(editor.matchGroup))) ?? ""
+        try require(matchNote.hasSuffix(named), "the match's note says “\(matchNote)”")
+        RulesCheckKit.type("/local", in: editor.pathRow)
+        try await until("the match count to follow the path") {
+            string(gtk_label_get_text(cast(editor.countLabel))) == "Matches no requests captured so far"
+        }
+        RulesCheckKit.type(file.path, in: try present(editor.kindRows["file"], "Map Local has no File"))
+        adw_spin_row_set_value(cast(editor.kindRows["status"]), 201)
+        try await picturesInBothStyles("rule-editor-map-local", of: rules.window, settling: rules.window)
+        let mapLocal = try await save(editor, in: rules, kind: .mapLocal, withKeys: true)
+        let local = try await client.send("http://127.0.0.1:\(port)/local")
+        let localType = HTTPWire.value("Content-Type", in: local.headers) ?? ""
+        try require(
+            local.status == 201 && local.text == #"{"from":"Map Local"}"# && localType.hasPrefix("application/json"),
+            "Map Local answered \(local.status), \(localType), “\(local.text)”")
+        note("Map Local: “\(mapLocal.name)”, Ctrl+Return saved it, and it answered 201 from \(file.lastPathComponent)")
+
+        // Block with a status, and by closing the connection.
+        (rules, editor) = try await newRuleEditor(.block)
+        typeMatch(editor, port: port, path: "/blocked")
+        adw_spin_row_set_value(cast(editor.kindRows["block-status"]), 451)
+        let blocked = try await save(editor, in: rules, kind: .block)
+        let answer = try await client.send("http://127.0.0.1:\(port)/blocked")
+        try require(answer.status == 451, "the Block rule answered \(answer.status)")
+        (rules, editor) = try await newRuleEditor(.block)
+        typeMatch(editor, port: port, path: "/closed")
+        let status = try present(editor.kindRows["block-status"], "Block has no Status")
+        gtk_check_button_set_active(cast(editor.kindRows["closing"]), 1)
+        try await until("the status to turn off") { gtk_widget_get_sensitive(status) == 0 }
+        try await picturesInBothStyles("rule-editor-block", of: rules.window, settling: rules.window)
+        _ = try await save(editor, in: rules, kind: .block)
+        do {
+            let closed = try await client.send("http://127.0.0.1:\(port)/closed")
+            throw Failure("the closing Block rule answered \(closed.status)")
+        } catch is Loopback.Failed {}
+        note("Block: “\(blocked.name)” answered 451, and the closing one closed the connection")
+
+        // Map Remote, to another of the server's paths, the query kept.
+        (rules, editor) = try await newRuleEditor(.mapRemote)
+        typeMatch(editor, port: port, path: "/moved")
+        let destination = try present(editor.kindRows["destination"], "Map Remote has no Send to")
+        RulesCheckKit.type("ftp://elsewhere", in: destination)
+        try await until("Map Remote's problem") {
+            editor.problem == "Enter a URL that starts with http:// or https://."
+                && gtk_widget_get_sensitive(editor.saveButton) == 0
+        }
+        RulesCheckKit.type("http://127.0.0.1:\(port)/json", in: destination)
+        _ = try await save(editor, in: rules, kind: .mapRemote)
+        let moved = try await client.send("http://127.0.0.1:\(port)/moved?days=3")
+        try require(moved.status == 200 && moved.text.contains("Tehran"), "Map Remote answered \(moved.status)")
+        note("Map Remote: ftp:// refused, then /moved answered with /json's forecast")
+
+        // Rewrite: a status, a header and the body, each a change of its own.
+        (rules, editor) = try await newRuleEditor(.rewrite)
+        typeMatch(editor, port: port, path: "/rewritten")
+        let first = try present(editor.changeRowsAt(0), "a new Rewrite rule has no change")
+        adw_combo_row_set_selected(cast(first.rows.change), 5)
+        adw_spin_row_set_value(cast(first.rows.status), 299)
+        let addChange = try present(editor.kindRows["add-change"], "Rewrite has no Add Change")
+        emit(raw(addChange), "clicked")
+        let second = try present(editor.changeRowsAt(1), "Add Change added none")
+        adw_combo_row_set_selected(cast(second.rows.part), 1)
+        RulesCheckKit.type("X-Reqly-Check", in: second.rows.name)
+        RulesCheckKit.type("rewritten", in: second.rows.value)
+        emit(raw(addChange), "clicked")
+        let third = try present(editor.changeRowsAt(2), "Add Change added none")
+        adw_combo_row_set_selected(cast(third.rows.change), 4)
+        adw_combo_row_set_selected(cast(third.rows.part), 1)
+        RulesCheckKit.type("ok", in: third.rows.name)
+        RulesCheckKit.type("rewritten ok", in: third.rows.value)
+        let subtitle = string(adw_expander_row_get_subtitle(cast(second.expander))) ?? ""
+        try require(subtitle == "X-Reqly-Check: rewritten · Response", "the header change's line is “\(subtitle)”")
+        try await picturesInBothStyles("rule-editor-rewrite", of: rules.window, settling: rules.window)
+        let rewrite = try await save(editor, in: rules, kind: .rewrite)
+        let rewritten = try await client.send("http://127.0.0.1:\(port)/rewritten")
+        try require(
+            rewritten.status == 299 && HTTPWire.value("X-Reqly-Check", in: rewritten.headers) == "rewritten"
+                && rewritten.text == "rewritten ok",
+            "Rewrite answered \(rewritten.status), “\(rewritten.text)”")
+        note("Rewrite: “\(rewrite.name)”, \(rewrite.tag), answered 299 with its header and body")
+
+        // A breakpoint's choices, then Escape cancels.
+        (rules, editor) = try await newRuleEditor(.breakpoint)
+        let pause = try present(editor.kindRows["pause"], "a breakpoint has no Pause")
+        try require(adw_combo_row_get_selected(cast(pause)) == 2, "a new breakpoint doesn't pause both")
+        try FakeInput.press("Escape", in: rules.window)
+        try await until("Escape to close the editor") { rules.editor == nil }
+        try require(
+            model.rules?.set.rules.contains { $0.kind == .breakpoint } == false, "Escape saved the breakpoint")
+
+        // Scripts have an editor of their own, which isn't here yet.
+        let scripts = try await openRules(on: .script)
+        emit(raw(scripts.addButton), "clicked")
+        try await until("the script editor's placeholder") { visibleDialog(over: scripts.window) != nil }
+        let placeholder = try present(visibleDialog(over: scripts.window), "no placeholder")
+        let heading = string(adw_alert_dialog_get_heading(cast(placeholder))) ?? ""
+        try require(heading == "The Script Editor Comes Later", "the placeholder says “\(heading)”")
+        await settle(scripts.window)
+        adw_dialog_close(cast(placeholder))
+        try await until("the placeholder to close", seconds: 5) { visibleDialog(over: scripts.window) == nil }
+        note("Breakpoint: Request, Response or Both, Both first; Escape cancelled; Scripts: “\(heading)”")
+    }
+
+    // MARK: - The list
+
+    /// On Block's page: each rule's row; its switch; Duplicate; Move Up; a drag; Delete with Undo,
+    /// a change made before Undo kept; Enter edits; the rows as screen readers have them.
+    private func checkRuleList(_ traffic: Traffic) async throws {
+        let rules = try await openRules(on: .block)
+        let page = try present(rules.pages[.block], "there's no Block page")
+        let port = traffic.server.port
+        try await until("Block's two rules") { page.slots.count == 2 }
+        func names() -> [String] { page.slots.map(\.rule.name) }
+        let blocked = "127.0.0.1:\(port)/blocked"
+        let closed = "127.0.0.1:\(port)/closed"
+        try require(names() == [blocked, closed], "Block's rules are \(names())")
+        let words = RulesCheckKit.words(in: page.slots[0].row)
+        for wanted in [blocked, "Any method · 127.0.0.1:\(port)/blocked", "451"] {
+            try require(words.contains(wanted), "the first rule's row doesn't say “\(wanted)”: \(words)")
+        }
+        try require(
+            RulesCheckKit.words(in: page.slots[1].row).contains("Close"), "the closing rule's tag isn't Close")
+
+        // Its switch turns it off and on.
+        gtk_switch_set_active(cast(page.slots[0].toggle), 0)
+        try await until("the rule to turn off") {
+            self.model.rules?.set.rules.first { $0.name == blocked }?.isOn == false
+        }
+        let off = try await traffic.client.send("http://127.0.0.1:\(port)/blocked")
+        try require(off.status == 200, "the rule that's off still answered \(off.status)")
+        try require(
+            gtk_widget_has_css_class(page.slots[0].row, "off") != 0, "the row of a rule that's off isn't dimmed")
+        gtk_switch_set_active(cast(page.slots[0].toggle), 1)
+        try await until("the rule to turn on") {
+            self.model.rules?.set.rules.first { $0.name == blocked }?.isOn == true
+        }
+
+        // Duplicate, from the row's menu, which Shift+F10 opens.
+        gtk_widget_grab_focus(page.slots[0].row)
+        try FakeInput.press("Shift_L", "F10", in: rules.window)
+        try await until("Shift+F10 to open the row's menu") { page.isMenuOpen }
+        let entries = Self.entries(of: page.menu)
+        try require(
+            entries == ["Edit…", "Duplicate", "Move Up", "Move Down", "Delete"], "the row's menu has \(entries)")
+        g_action_group_activate_action(cast(page.actions), "duplicate", nil)
+        gtk_popover_popdown(cast(page.popover))
+        try await until("Duplicate to add a copy") { names() == [blocked, closed, "\(blocked) copy"] }
+
+        // Move Up, on the copy, which the menu can't move down.
+        gtk_widget_grab_focus(page.slots[2].row)
+        _ = page.openMenuOnFocus()
+        let canMoveDown = g_action_group_get_action_enabled(cast(page.actions), "move-down")
+        try require(canMoveDown == 0, "the last rule can move down")
+        g_action_group_activate_action(cast(page.actions), "move-up", nil)
+        gtk_popover_popdown(cast(page.popover))
+        try await until("Move Up to move the copy") { names() == [blocked, "\(blocked) copy", closed] }
+        try await until("the copy's row to keep the focus") {
+            gtk_root_get_focus(cast(rules.window)).map { $0 == page.slots[1].row } ?? false
+        }
+
+        // A drag: the closing rule, onto the top half of the first row, goes first.
+        await settle(rules.window)
+        try FakeInput.drag(page.slots[2].row, to: page.slots[0].row, at: 0.25)
+        try await until("the drag to move the closing rule first", seconds: 5) {
+            names() == [closed, blocked, "\(blocked) copy"]
+        }
+        note("rows: the switch, Duplicate, Move Up and a drag: \(names())")
+
+        // Delete, with the Delete key, then a change, then Undo, which puts it back where it was.
+        await settle(rules.window)
+        gtk_widget_grab_focus(page.slots[1].row)
+        try FakeInput.press("Delete", in: rules.window)
+        try await until("Delete to delete the rule") { names() == [closed, "\(blocked) copy"] }
+        try await until("the toast to say so") {
+            RulesCheckKit.toastWords(in: rules.window).contains(RuleWords.deleted)
+        }
+        let undo = try present(RulesCheckKit.toastButton("Undo", in: rules.window), "the toast has no Undo")
+        gtk_switch_set_active(cast(page.slots[0].toggle), 0)
+        try await until("the closing rule to turn off") {
+            self.model.rules?.set.rules.first { $0.name == closed }?.isOn == false
+        }
+        emit(raw(undo), "clicked")
+        try await until("Undo to put the rule back where it was") {
+            names() == [closed, blocked, "\(blocked) copy"]
+        }
+        try require(
+            model.rules?.set.rules.first { $0.name == closed }?.isOn == false,
+            "Undo undid the change made after the rule was deleted")
+        note("Delete, a change, then Undo: \(names()), the closing rule still off")
+
+        // Enter edits.
+        await settle(rules.window)
+        gtk_widget_grab_focus(page.slots[1].row)
+        try FakeInput.press("Return", in: rules.window)
+        try await until("Enter to edit the rule") { rules.editor != nil }
+        let editor = try present(rules.editor, "no editor")
+        let title = string(adw_dialog_get_title(cast(editor.dialog))) ?? ""
+        try require(title == "Edit Block Rule", "Enter opened “\(title)”")
+        try require(RulesCheckKit.text(editor.pathRow) == "/blocked", "the editor's path isn't the rule's")
+        await settle(rules.window)
+        emit(raw(editor.cancelButton), "clicked")
+        try await until("Cancel to close the editor") { rules.editor == nil }
+
+        // As screen readers have the rows.
+        _ = try await AccessibilityTree.read(depth: 60, children: 200)
+        let tree = try await AccessibilityTree.read(depth: 60, children: 200)
+        // libadwaita's rows are described by relations, as Orca reads them.
+        let rows = tree.nodes.filter {
+            $0.role == "list item"
+                && $0.relations["described-by"]?.first?.hasPrefix("Any method · 127.0.0.1:\(port)") == true
+        }
+        note(
+            "rule rows, as screen readers have them: "
+                + rows.map { "“\($0.name)”, described by \($0.relations["described-by"] ?? [])" }.joined(
+                    separator: "; "))
+        try require(rows.count >= 3, "screen readers have \(rows.count) rule rows with what they match")
+        let switches = tree.nodes.filter { $0.name == "Use This Rule" }
+        try require(switches.count >= 3, "screen readers have \(switches.count) Use This Rule switches")
+        await settle(rules.window)
+        try await picturesInBothStyles("rules-block", of: rules.window, settling: rules.window)
+    }
+
+    // MARK: - Overview
+
+    /// A request a rule acted on lists it on Overview, after its kind's icon, with "<kind>: <name>"
+    /// as its tooltip.
+    private func checkOverviewsRules(_ traffic: Traffic) async throws {
+        let session = try await session()
+        let port = traffic.server.port
+        let summary = try await newestRequest(session) { $0.path == "/rewritten" && $0.port == port }
+        let details = window.details
+        window.list.select(id: summary.id)
+        details.show(page: .overview)
+        try await until("Overview to show the rewritten request") {
+            details.shown == summary.id && details.isBuilt(.overview)
+        }
+        let box = try present(details.pages[.overview], "Overview has no box")
+        let icons = RulesCheckKit.descendants(of: box).filter {
+            typeName(raw($0)) == "GtkImage" && string(gtk_image_get_icon_name(cast($0))) == RuleKind.rewrite.icon
+        }
+        let icon = try present(icons.first, "Overview's rule has no Rewrite icon")
+        let tooltip = string(gtk_widget_get_tooltip_text(icon)) ?? ""
+        try require(tooltip == "Rewrite: 127.0.0.1:\(port)/rewritten", "the rule's icon says “\(tooltip)”")
+        note("Overview: the Rewrite rule after its icon, “\(tooltip)”")
+        window.list.select(id: nil)
+        await settle()
+    }
+
+    // MARK: - From a request
+
+    /// Add Rule ▸ Map Local… on a live request with a response offers Save the Response as a
+    /// File…; on a file window's request, the editor opens in the live Rules window, its match from
+    /// the request, with nothing to save.
+    private func checkRulesFromRequests(_ traffic: Traffic) async throws {
+        let session = try await session()
+        let summary = try await newestRequest(session) { $0.path == "/json" && $0.port == traffic.server.port }
+        window.run(.addRule(.mapLocal), on: summary)
+        try await until("Add Rule ▸ Map Local… to open its editor") { self.app.rulesWindow?.editor != nil }
+        var rules = try present(app.rulesWindow, "no Rules window")
+        var editor = try present(rules.editor, "no editor")
+        try require(RulesCheckKit.text(editor.pathRow) == "/json", "the rule from the request has no path")
+        let saveResponse = try present(editor.kindRows["save-response"], "Map Local has no Save the Response")
+        try await until("Save the Response as a File… to show") { gtk_widget_get_visible(saveResponse) != 0 }
+        await settle(rules.window)
+        emit(raw(editor.cancelButton), "clicked")
+        try await until("the editor to close") { rules.editor == nil }
+
+        app.open([try Self.macSession()])
+        try await until("Mac 1.0.reqly's window") { self.app.fileWindows.first?.list.total ?? 0 > 0 }
+        let file = try present(app.fileWindows.first, "there's no file window")
+        let fileSession = try present(file.model.session, "the file has no session")
+        let saved = try await newestRequest(fileSession) { $0.kind == .http && $0.status != nil }
+        file.run(.addRule(.mapLocal), on: saved)
+        try await until("the live Rules window's editor") { self.app.rulesWindow?.editor != nil }
+        rules = try present(app.rulesWindow, "no Rules window")
+        editor = try present(rules.editor, "no editor")
+        try require(editor.draft.exchange == nil, "the draft from a file's request kept its exchange")
+        let host = RulesCheckKit.text(editor.hostRow)
+        try require(host.hasPrefix(saved.host), "the rule from the file's request is for \(host), not \(saved.host)")
+        await settle(rules.window)
+        try require(
+            gtk_widget_get_visible(editor.kindRows["save-response"]!) == 0,
+            "a file's request offers Save the Response as a File…")
+        emit(raw(editor.cancelButton), "clicked")
+        try await until("the editor to close") { rules.editor == nil }
+        app.closeWindow(file)
+        try await until("the file's window to close") { self.app.fileWindows.isEmpty }
+        await settle()
+        note(
+            "Add Rule ▸ Map Local…: on a live request, Save the Response as a File…; on Mac 1.0.reqly's, "
+                + "\(host)\(saved.path) in the live Rules window, with nothing to save")
+    }
+
+    // MARK: - The rules file
+
+    /// A newer Reqly's rules file, and one Reqly can't read, each say so in the window's banner.
+    private func checkRulesFile() async throws {
+        let session = try await session()
+        let rules = try await openRules(on: .breakpoint)
+        let folder = try scratchFolder("rules-files")
+        let newer = folder.appending(path: "Newer.json")
+        try Data(#"{"version":99,"ruleSet":{"rules":[],"kindsOn":[]}}"#.utf8).write(to: newer)
+        model.rules = await session.openRules(newer)
+        let newerWords =
+            "A newer version of Reqly saved the rules, so this one can't use them. Changes you make here aren't saved."
+        try await until("the banner to say the file is a newer Reqly's") { rules.problemBanner.title == newerWords }
+        await settle(rules.window)
+        try await picturesInBothStyles("rules-newer-file", of: rules.window, settling: rules.window)
+        let unreadable = folder.appending(path: "Rules.json")
+        try Data("not the rules".utf8).write(to: unreadable)
+        model.rules = await session.openRules(unreadable)
+        try await until("the banner to say the file couldn't be read") {
+            rules.problemBanner.title?.hasPrefix("Reqly couldn't read its saved rules") == true
+        }
+        try require(
+            FileManager.default.fileExists(atPath: folder.appending(path: "Rules (unreadable).json").path),
+            "the unreadable file wasn't moved aside")
+        let said = rules.problemBanner.title ?? ""
+        model.rules = await session.openRules(model.folders.rulesFile)
+        try await until("the banner to go") { !rules.problemBanner.isShowing }
+        note("the rules file: a newer one, “\(newerWords)”; an unreadable one, “\(said)”")
+    }
+
+    // MARK: - Narrow
+
+    /// At 360 px the kinds and the page fold into one, and an editor is a sheet from the bottom.
+    private func checkNarrowRules() async throws {
+        let rules = try await openRules(on: .block)
+        gtk_window_set_default_size(cast(rules.window), 360, 640)
+        try await until("the Rules window to fold") { adw_navigation_split_view_get_collapsed(rules.split) != 0 }
+        await settle(rules.window)
+        let width = gtk_widget_get_width(rules.window)
+        try require(width <= 400, "the Rules window is \(width) wide")
+        try await picturesInBothStyles("rules-360", of: rules.window, settling: rules.window)
+        let page = try present(rules.pages[.block], "no Block page")
+        try await until("Block's rules") { !page.slots.isEmpty }
+        rules.editRule(page.slots[0].rule.id)
+        try await until("the editor to open") { rules.editor.map { gtk_widget_get_mapped($0.dialog) != 0 } ?? false }
+        await settle(rules.window)
+        try await picturesInBothStyles("rule-editor-360", of: rules.window, settling: rules.window)
+        let editor = try present(rules.editor, "no editor")
+        emit(raw(editor.cancelButton), "clicked")
+        try await until("the editor to close") { rules.editor == nil }
+        adw_navigation_split_view_set_show_content(rules.split, 0)
+        await settle(rules.window)
+        try await picturesInBothStyles("rules-360-kinds", of: rules.window, settling: rules.window)
+        gtk_window_set_default_size(cast(rules.window), 860, 640)
+        try await until("the Rules window to unfold") { adw_navigation_split_view_get_collapsed(rules.split) == 0 }
+        await settle(rules.window)
+        note("at 360 px: the kinds and the page folded into one, \(width) px; an editor showed from the bottom")
+    }
 }
