@@ -351,7 +351,9 @@ extension SelfCheck {
         adder.use([certificate, key])
         try require(problem(of: adder.subpage) == nil, "choosing again kept the problem")
         try await settingsPictures("connections-client-certificate")
-        emit(raw(adder.subpage.actionButton), "clicked")
+        // Return twice in Hosts, as a quick hand may press it: the certificate is added once.
+        emit(raw(adder.hostsRow), "entry-activated")
+        emit(raw(adder.hostsRow), "entry-activated")
         do {
             try await until("the certificate's row", seconds: 5) {
                 page.editor == nil && page.certificateRows.count == 1
@@ -364,6 +366,9 @@ extension SelfCheck {
                     + "\(model.connections?.clientCertificates.count ?? -1) certificates, the page "
                     + (gtk_widget_get_mapped(page.page) != 0 ? "shows" : "doesn't show"))
         }
+        await settle()
+        let count = model.connections?.clientCertificates.count ?? -1
+        try require(count == 1 && page.certificateRows.count == 1, "Return twice added \(count) certificates")
         let (id, row) = page.certificateRows[0]
         let lines = row.lineTexts
         try require(
@@ -382,6 +387,7 @@ extension SelfCheck {
             saved.contains("Reqly Self-Check Client") && !saved.contains("PRIVATE") && !saved.contains(keyLine),
             "Connections.json has the key, or not the certificate")
         note("a certificate from openssl's PEM files: the key's problem with the certificate alone; then “\(lines[1])”")
+        note("Return pressed twice in Hosts added it once")
         note("its key is in the secrets stand-in, and not in Connections.json")
         try await settingsPictures("connections-filled")
         try await atNarrowWidth { try await settingsPictures("connections-narrow") }

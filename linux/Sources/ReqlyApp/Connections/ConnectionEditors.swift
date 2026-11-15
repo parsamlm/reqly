@@ -297,6 +297,9 @@ final class ClientCertificateAdder: ConnectionEditor {
     let passwordRow: Widget
     /// The files chosen.
     private(set) var files: [URL] = []
+    /// Whether the certificate is being added, so a second Return, in Hosts or Password, doesn't
+    /// add it twice.
+    private(set) var isAdding = false
     private let context: ConnectionsContext
 
     init(context: ConnectionsContext) {
@@ -354,12 +357,13 @@ final class ClientCertificateAdder: ConnectionEditor {
     }
 
     func add() {
-        guard !files.isEmpty, !HostList(hosts).patterns.isEmpty else { return }
+        guard !isAdding, !files.isEmpty, !HostList(hosts).patterns.isEmpty else { return }
         if let problem = HostList(hosts).problem {
             showState(problem: problem)
             return
         }
         let (files, hosts, password, context) = (files, hosts, SettingsSubpage.text(passwordRow), context)
+        isAdding = true
         gtk_widget_set_sensitive(subpage.actionButton, 0)
         Task { [weak self] in
             let before = context.model.connections?.clientCertificates.count ?? 0
@@ -369,11 +373,13 @@ final class ClientCertificateAdder: ConnectionEditor {
                 context.use(state)
                 // A certificate that couldn't be kept isn't added, and the problem says why.
                 guard state.clientCertificates.count > before else {
+                    self?.isAdding = false
                     self?.showState(problem: state.problem ?? "Reqly couldn't keep the certificate.")
                     return
                 }
                 context.back()
             } catch {
+                self?.isAdding = false
                 self?.showState(problem: error.message)
             }
         }

@@ -121,7 +121,8 @@ final class SettingsSubpage {
         return row
     }
 
-    /// A group with Remove, red, which removes what the page edits.
+    /// A group with Remove, red, which removes what the page edits, once: it turns off as it's
+    /// pressed.
     static func removeGroup(_ label: String, _ remove: @escaping @MainActor () -> Void) -> (
         group: Widget, button: Widget
     ) {
@@ -129,7 +130,10 @@ final class SettingsSubpage {
         let button = gtk_button_new_with_label(label)!
         gtk_widget_add_css_class(button, "destructive-action")
         gtk_widget_set_halign(button, GTK_ALIGN_START)
-        connect(button, "clicked") { remove() }
+        connect(button, "clicked") {
+            gtk_widget_set_sensitive(button, 0)
+            remove()
+        }
         adw_preferences_group_add(cast(group), button)
         return (group, button)
     }
