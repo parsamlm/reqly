@@ -679,12 +679,95 @@ extension SelfCheck {
         let editor = try present(rules.editor, "no editor")
         emit(raw(editor.cancelButton), "clicked")
         try await until("the editor to close") { rules.editor == nil }
+        let banner = try await checkNarrowBanner(rules)
         adw_navigation_split_view_set_show_content(rules.split, 0)
         await settle(rules.window)
         try await picturesInBothStyles("rules-360-kinds", of: rules.window, settling: rules.window)
         gtk_window_set_default_size(cast(rules.window), 860, 640)
         try await until("the Rules window to unfold") { adw_navigation_split_view_get_collapsed(rules.split) == 0 }
         await settle(rules.window)
-        note("at 360 px: the kinds and the page folded into one, \(width) px; an editor showed from the bottom")
+        note(
+            "at 360 px: the kinds and the page folded into one, \(width) px; an editor showed from the bottom; "
+                + "the rules file's banner \(banner)")
+    }
+
+    /// The rules file's problem at 360 px, with the text at 1 and at 1.25: its banner whole, once
+    /// it has slid in, over the page, its words wrapped and none cut off. The text size changes
+    /// while the window is wide, as GTK 4.14 complains of the labels of the kinds, out of sight in a
+    /// folded window, as it measures them again.
+    private func checkNarrowBanner(_ rules: RulesWindow) async throws -> String {
+        let session = try await session()
+        let newer = try scratchFolder("rules-files-narrow").appending(path: "Newer.json")
+        try Data(#"{"version":99,"ruleSet":{"rules":[],"kindsOn":[]}}"#.utf8).write(to: newer)
+        model.rules = await session.openRules(newer)
+        let settings = gtk_settings_get_default()
+        defer { gtk_settings_reset_property(settings, "gtk-xft-dpi") }
+        let revealer = try present(
+            RulesCheckKit.descendants(of: rules.problemBanner.widget).first { typeName(raw($0)) == "GtkRevealer" },
+            "the banner has no revealer")
+        let words = try present(RulesWindow.wordsLabel(of: rules.problemBanner.widget), "the banner has no words")
+        var said: [String] = []
+        for scale in [1.0, 1.25] {
+            if scale != 1 {
+                try await textSize(scale, in: rules)
+            }
+            var bannerBounds = graphene_rect_t()
+            var pageBounds = graphene_rect_t()
+            var needed: Int32 = 0
+            let page = try present(rules.pages[rules.kind]?.widget, "no page")
+            func measure() {
+                _ = gtk_widget_compute_bounds(rules.problemBanner.widget, rules.window, &bannerBounds)
+                _ = gtk_widget_compute_bounds(page, rules.window, &pageBounds)
+                var natural: Int32 = 0
+                if let content = gtk_revealer_get_child(cast(revealer)) {
+                    gtk_widget_measure(
+                        content, GTK_ORIENTATION_VERTICAL, Int32(bannerBounds.size.width), &needed, &natural, nil, nil)
+                }
+            }
+            do {
+                try await until("the banner to show whole, over the page, with the text at \(scale)", seconds: 5) {
+                    measure()
+                    return gtk_revealer_get_child_revealed(cast(revealer)) != 0 && needed > 0
+                        && Int32(bannerBounds.size.height.rounded()) >= needed
+                        && pageBounds.origin.y >= bannerBounds.origin.y + bannerBounds.size.height - 0.5
+                        && pango_layout_is_ellipsized(gtk_label_get_layout(cast(words))) == 0
+                }
+            } catch {
+                let cut = pango_layout_is_ellipsized(gtk_label_get_layout(cast(words))) != 0
+                throw Failure(
+                    "\(error): the banner has \(bannerBounds.size.height) px of the \(needed) it needs, and the page "
+                        + "starts at \(pageBounds.origin.y), the banner at \(bannerBounds.origin.y); its words "
+                        + (cut ? "are cut off" : "show whole"))
+            }
+            await settle(rules.window)
+            let tag = scale == 1 ? "100" : "125"
+            try await picturesInBothStyles("rules-banner-360-\(tag)", of: rules.window, settling: rules.window)
+            said.append("\(Int(bannerBounds.size.height)) of \(needed) px at \(scale)")
+        }
+        try await textSize(1, in: rules)
+        model.rules = await session.openRules(model.folders.rulesFile)
+        try await until("the banner to go") { !rules.problemBanner.isShowing }
+        return said.joined(separator: ", ")
+    }
+
+    /// The text at `scale`, changed while the Rules window is wide, then the window at 360 px again,
+    /// on the page it showed.
+    private func textSize(_ scale: Double, in rules: RulesWindow) async throws {
+        let settings = gtk_settings_get_default()
+        let dpi = Int32(96 * 1024 * scale)
+        let kind = rules.kind
+        gtk_window_set_default_size(cast(rules.window), 860, 640)
+        try await until("the Rules window to unfold") { adw_navigation_split_view_get_collapsed(rules.split) == 0 }
+        await settle(rules.window)
+        if scale == 1 {
+            gtk_settings_reset_property(settings, "gtk-xft-dpi")
+        } else {
+            set(raw(settings), "gtk-xft-dpi", .int(dpi))
+        }
+        await settle(rules.window)
+        gtk_window_set_default_size(cast(rules.window), 360, 640)
+        try await until("the Rules window to fold") { adw_navigation_split_view_get_collapsed(rules.split) != 0 }
+        rules.choose(kind, showingPage: true)
+        await settle(rules.window)
     }
 }

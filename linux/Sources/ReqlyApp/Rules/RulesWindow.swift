@@ -79,10 +79,22 @@ final class RulesWindow: SecondaryWindow {
         let contentHeader = adw_header_bar_new()!
         adw_header_bar_pack_end(cast(contentHeader), addButton)
         stack = gtk_stack_new()
+        gtk_widget_set_vexpand(stack, 1)
+        // The banner over the page rather than as a bar: libadwaita 1.5 gives bars the height they
+        // need at any width, which, for a banner whose words wrap, is less than they need in a
+        // narrow window.
+        let content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0)!
+        gtk_box_append(cast(content), problemBanner.widget)
+        gtk_box_append(cast(content), stack)
+        // Its words on as many lines as they need: libadwaita stops at three, which, in a narrow
+        // window with larger text, cuts off what it says of your changes.
+        if let words = Self.wordsLabel(of: problemBanner.widget) {
+            gtk_label_set_lines(cast(words), -1)
+            gtk_label_set_ellipsize(cast(words), PANGO_ELLIPSIZE_NONE)
+        }
         let contentView = adw_toolbar_view_new()!
         adw_toolbar_view_add_top_bar(cast(contentView), contentHeader)
-        adw_toolbar_view_add_top_bar(cast(contentView), problemBanner.widget)
-        adw_toolbar_view_set_content(cast(contentView), stack)
+        adw_toolbar_view_set_content(cast(contentView), content)
         contentPage = cast(adw_navigation_page_new(contentView, RuleKind.breakpoint.title))
         adw_navigation_page_set_tag(cast(contentPage), "kind")
 
@@ -149,6 +161,23 @@ final class RulesWindow: SecondaryWindow {
             app.model.stopObserving(observer)
             self.observer = nil
         }
+    }
+
+    /// The label of a banner's words, rather than its button's.
+    static func wordsLabel(of banner: Widget) -> Widget? {
+        var pending = [banner]
+        while let widget = pending.popLast() {
+            if typeName(raw(widget)) == "GtkLabel" {
+                return widget
+            }
+            guard typeName(raw(widget)) != "GtkButton" else { continue }
+            var child = gtk_widget_get_last_child(widget)
+            while let previous = child {
+                pending.append(previous)
+                child = gtk_widget_get_prev_sibling(previous)
+            }
+        }
+        return nil
     }
 
     /// Shows the window, or brings it to the front.
