@@ -504,6 +504,7 @@ final class MainWindow {
         sidebar.windowClosed()
         filters.windowClosed()
         details.windowClosed()
+        KeptDialogs.stopExports(of: self)
     }
 
     /// Whether the window shows: the live window hides once it's closed.

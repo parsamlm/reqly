@@ -38,6 +38,7 @@ extension SelfCheck {
             ("Export as HAR… of a request", { try await self.checkExportingARequest(window) }),
             ("Export as HAR… of the list", { try await self.checkExportingTheList(window) }),
             ("cancelling an export", { try await self.checkCancellingAnExport(window) }),
+            ("closing a window as it exports", { try await self.checkClosingAWindowAsItExports(window) }),
             ("an export that fails", { try await self.checkAnExportThatFails(window) }),
             ("the dialogs at 360 pixels", { try await self.checkNarrowDialogs(window) }),
             ("an empty file's window", { try await self.checkAnEmptyFile() }),
@@ -373,6 +374,47 @@ extension SelfCheck {
         try require(try Data(contentsOf: file) == old, "cancelled while it wrote, the export changed the old file")
         try requireAlone(file, mode: 0o644, startingWith: old.prefix(8))
         note("cancelled at its first progress, writing 20 MB of bodies: the old file whole, nothing beside it")
+    }
+
+    /// A file's window closed as it exports 20 MB of bodies, as its window manager closes it, which
+    /// doesn't close the dialog: the export stops before the window's session closes, rather than
+    /// going on without the requests it can no longer read, and the old file stays whole, with
+    /// nothing beside it. Quitting stops an export the same way.
+    private func checkClosingAWindowAsItExports(_ window: MainWindow) async throws {
+        let big = try scratchFolder("closing").appending(path: "Big.reqly")
+        let saved = await window.saveSession(to: big, hidingSecrets: false)
+        try require(saved, "the big bodies' session wasn't saved")
+        let opened = try await openInItsWindow(big, rows: window.list.total)
+        let file = try scratchFolder("closing-over").appending(path: "All.har")
+        let old = Data("an older HAR file, which stays".utf8)
+        try old.write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        SaveTarget.standIn = { _, _ in file }
+        defer { SaveTarget.standIn = nil }
+        let dialog = try await openExportDialog(opened)
+        gtk_check_button_set_active(cast(dialog.listCheck), 1)
+        let progress = SaidInOrder()
+        let app = app
+        let model = opened.model
+        let listener = model.listen { event in
+            guard case .exportProgress(let done, _) = event else { return }
+            progress.all.append(String(done))
+            if progress.all.count == 1 {
+                // As the window's close-request does, before the export's end reaches the dialog,
+                // as the session writes on away from the window.
+                app.closeWindow(opened)
+            }
+        }
+        defer { model.stopListening(listener) }
+        emit(raw(dialog.exportButton), "clicked")
+        try await until("the export to start, then stop as its window closes", seconds: 20) {
+            !progress.all.isEmpty && app.fileWindows.isEmpty && !dialog.isExporting
+        }
+        try require(try Data(contentsOf: file) == old, "its window closed as it wrote, the export changed the old file")
+        try requireAlone(file, mode: 0o644, startingWith: old.prefix(8))
+        note(
+            "a file's window closed as it exported 20 MB of bodies, at its first progress: the export stopped, "
+                + "the old file whole, nothing beside it")
     }
 
     /// An export over a file in a folder Reqly can't write in says why, in the dialog, naming the

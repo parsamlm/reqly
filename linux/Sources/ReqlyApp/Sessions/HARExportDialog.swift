@@ -315,8 +315,9 @@ final class HARExportDialog {
                 _ = try await session.exportHAR(
                     to: copy, ids: ids, includesResponseBodies: includesBodies, hidesSecrets: hidesSecrets,
                     creatorVersion: App.version)
-                // Cancelled as it finished, the old file stays.
-                if Task.isCancelled {
+                // Cancelled as it finished, or the dialog, its window or Reqly closed meanwhile, the
+                // old file stays.
+                if Task.isCancelled || self?.mayReplace != true {
                     throw CancellationError()
                 }
                 try BesideTheFile.replace(target, with: copy)
@@ -387,6 +388,23 @@ final class HARExportDialog {
 
     /// Whether it's exporting now.
     var isExporting: Bool { export != nil }
+
+    /// Whether an export that has just ended may put its file in place: not once the dialog has
+    /// closed, nor its window, nor while Reqly quits, as each stops the export, and the window's
+    /// session closes with the last two, maybe before the export has read every request.
+    private var mayReplace: Bool {
+        guard !isClosed, let window else { return false }
+        return !window.isClosed && !window.app.isQuitting
+    }
+
+    /// Its window has closed, or Reqly quits, neither of which closes the dialog: an export still
+    /// running stops, before the window's session closes, as it would go on without what it can't
+    /// read from a closed session, and put a file without those requests in place of the old one.
+    /// Nothing changes in the dialog after.
+    func stop() {
+        isClosed = true
+        export?.cancel()
+    }
 
     /// Cancel, Escape or the export's end: the dialog closes, and an export still running stops.
     func close() {
@@ -467,6 +485,14 @@ enum KeptDialogs {
     }
 
     private static var kept: [Entry] = []
+
+    /// `window` has closed, or with none, Reqly quits: each export it runs, or any runs, stops. See
+    /// ``HARExportDialog/stop()``.
+    static func stopExports(of window: MainWindow? = nil) {
+        for entry in kept where window == nil || entry.window === window {
+            (entry.dialog as? HARExportDialog)?.stop()
+        }
+    }
 
     /// `window`'s dialog of type `Dialog`, made with `make` the first time.
     static func dialog<Dialog: AnyObject>(of window: MainWindow, _ make: () -> Dialog) -> Dialog {
