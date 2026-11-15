@@ -80,6 +80,10 @@ final class RulesWindow: SecondaryWindow {
         adw_header_bar_pack_end(cast(contentHeader), addButton)
         stack = gtk_stack_new()
         gtk_widget_set_vexpand(stack, 1)
+        // Sized by the page that shows, each scrolling its own rows, rather than by every page: GTK
+        // 4.18 and later complain of the rows of a page out of sight, measured as the text grows.
+        gtk_stack_set_hhomogeneous(cast(stack), 0)
+        gtk_stack_set_vhomogeneous(cast(stack), 0)
         // The banner over the page rather than as a bar: libadwaita 1.5 gives bars the height they
         // need at any width, which, for a banner whose words wrap, is less than they need in a
         // narrow window.
