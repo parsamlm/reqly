@@ -129,7 +129,7 @@ final class SlowNetworkPage {
     private static func numberRow(
         _ title: String, unit: String, step: Double, zero: String, upper: Double = 10_000_000
     ) -> Widget {
-        let row = adw_spin_row_new_with_range(0, upper, step)!
+        let row = RuleEditor.spinRow(0, upper, step: step)
         adw_preferences_row_set_title(cast(row), title)
         adw_action_row_set_subtitle(cast(row), unit)
         RuleEditor.nameNumberField(of: row)

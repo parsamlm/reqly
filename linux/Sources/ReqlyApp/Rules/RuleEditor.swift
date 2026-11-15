@@ -187,7 +187,7 @@ final class RuleEditor {
     }
 
     private static func statusRow(_ title: String = "Status") -> Widget {
-        let row = adw_spin_row_new_with_range(100, 599, 1)!
+        let row = spinRow(100, 599, step: 1)
         adw_preferences_row_set_title(cast(row), title)
         adw_spin_row_set_numeric(cast(row), 1)
         nameNumberField(of: row)
@@ -196,6 +196,25 @@ final class RuleEditor {
         if let field = numberField(of: row), let text = descendant(of: field, { typeName(raw($0)) == "GtkText" }) {
             set(raw(text), "activates-default", .bool(true))
         }
+        return row
+    }
+
+    /// A spin row from `lower` to `upper`, by `step`, as `adw_spin_row_new_with_range` makes one,
+    /// but a list item to screen readers, as on libadwaita 1.5: libadwaita 1.7 and 1.9 make it a
+    /// presentation, which GTK 4.18 and 4.22 leave out of what screen readers have, and its number
+    /// field with it.
+    static func spinRow(_ lower: Double, _ upper: Double, step: Double) -> Widget {
+        var role = GValue()
+        g_value_init(&role, gtk_accessible_role_get_type())
+        g_value_set_enum(&role, Int32(GTK_ACCESSIBLE_ROLE_LIST_ITEM.rawValue))
+        defer { g_value_unset(&role) }
+        let row: Widget = withCStrings(["accessible-role"]) { names in
+            cast(g_object_new_with_properties(adw_spin_row_get_type(), 1, UnsafeMutablePointer(mutating: names), &role))
+        }
+        let adjustment = gtk_adjustment_new(lower, lower, upper, step, step * 10, 0)
+        let digits = step >= 1 ? 0 : UInt32(min(abs(Int(floor(log10(step)))), 20))
+        adw_spin_row_configure(cast(row), adjustment, step, digits)
+        adw_spin_row_set_numeric(cast(row), 1)
         return row
     }
 
