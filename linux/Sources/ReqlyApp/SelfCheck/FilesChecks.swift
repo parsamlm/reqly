@@ -511,7 +511,7 @@ extension SelfCheck {
         let problem = string(gtk_label_get_text(cast(dialog.problem))) ?? ""
         try require(
             gtk_widget_get_visible(dialog.problem) != 0 && problem.hasPrefix("Reqly couldn't export")
-                && !problem.contains(".reqly-export-") && !dialog.isClosed,
+                && !problem.contains(".reqly-save-") && !dialog.isClosed,
             "the failed export says “\(problem)”")
         try require(
             gtk_widget_get_visible(dialog.progressBox) == 0

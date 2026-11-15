@@ -100,7 +100,7 @@ import Testing
         try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: target.path)
         let copy = BesideTheFile.copy(for: target)
         #expect(copy.deletingLastPathComponent() == target.deletingLastPathComponent())
-        #expect(copy.lastPathComponent.hasPrefix(".reqly-export-") && copy.lastPathComponent.utf8.count == 50)
+        #expect(copy.lastPathComponent.hasPrefix(".reqly-save-") && copy.lastPathComponent.utf8.count == 48)
         try Data("new".utf8).write(to: copy)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
         try BesideTheFile.replace(target, with: copy)

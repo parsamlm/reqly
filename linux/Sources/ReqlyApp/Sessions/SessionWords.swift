@@ -113,12 +113,13 @@ enum SessionWords {
 
 /// A file written beside the one it replaces, then renamed over it, so the old file stays whole
 /// until the new one is: HARWriter empties its file first, and a failed or cancelled export
-/// deletes it. The copy has a short name of its own, whatever the target's, hidden, and saying it's
-/// Reqly's, so a long name still fits the folder's limit.
+/// deletes it. The copy has a short name of its own, whatever the target's, so a long name still
+/// fits the folder's limit: hidden, and saying it's Reqly's, as the core's copy is named when a
+/// session is saved over a file.
 enum BesideTheFile {
     /// Where the new file is written, beside `target`.
     static func copy(for target: URL) -> URL {
-        target.deletingLastPathComponent().appending(path: ".reqly-export-\(UUID().uuidString)")
+        target.deletingLastPathComponent().appending(path: ".reqly-save-\(UUID().uuidString)")
     }
 
     /// Puts `copy` in `target`'s place, with the old file's mode when there was one, in one
