@@ -265,6 +265,12 @@ final class MainWindow {
         statusCount = gtk_label_new(nil)
         gtk_widget_add_css_class(statusCount, "numeric")
         gtk_box_append(cast(statusLine), statusDot)
+        // A file's window: a document, then the file's name, as the Mac's status bar has them.
+        if !model.isLive {
+            let document = DetailsBlocks.icon("text-x-generic-symbolic")
+            gtk_widget_set_valign(document, GTK_ALIGN_CENTER)
+            gtk_box_append(cast(statusLine), document)
+        }
         gtk_box_append(cast(statusLine), statusLabel)
         gtk_box_append(cast(statusLine), statusCount)
 
