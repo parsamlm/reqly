@@ -265,8 +265,10 @@ final class MainWindow {
         statusCount = gtk_label_new(nil)
         gtk_widget_add_css_class(statusCount, "numeric")
         gtk_box_append(cast(statusLine), statusDot)
-        // A file's window: a document, then the file's name, as the Mac's status bar has them.
+        // A file's window: a document, then the file's name, as the Mac's status bar has them, and
+        // no dot, as nothing captures there.
         if !model.isLive {
+            gtk_widget_set_visible(statusDot, 0)
             let document = DetailsBlocks.icon("text-x-generic-symbolic")
             gtk_widget_set_valign(document, GTK_ALIGN_CENTER)
             gtk_box_append(cast(statusLine), document)
@@ -684,8 +686,11 @@ final class MainWindow {
         // it a moment after the rows, so the window goes by the larger, and likewise for the
         // scope's.
         let total = max(list.total, sidebar.total)
+        // A file's window says the file's name for All Traffic, as the Mac's title does.
+        let isAll = sidebar.scope.key == Sidebar.Scope.all.key
         let title = ListTitle(
-            scope: sidebar.scope.title, shown: list.count, inScope: max(sidebar.count ?? total, list.count),
+            scope: isAll ? model.fileName ?? sidebar.scope.title : sidebar.scope.title, shown: list.count,
+            inScope: max(sidebar.count ?? total, list.count),
             total: total, isCapturing: model.isCapturing, isSaved: model.isSaved)
         adw_window_title_set_title(cast(listTitle), title.title)
         adw_window_title_set_subtitle(cast(listTitle), title.subtitle)

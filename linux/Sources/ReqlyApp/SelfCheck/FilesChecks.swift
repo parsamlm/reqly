@@ -612,6 +612,12 @@ extension SelfCheck {
             try require(
                 title == name && status == name && document,
                 "\(name)'s window: “\(title)”, “\(status)”, \(document ? "a" : "no") document")
+            // All Traffic's title is the file's name, as on the Mac, and no capture dot shows.
+            let heading = string(adw_window_title_get_title(cast(opened.listTitle))) ?? ""
+            let dot = allWidgets(under: opened.statusLine).first { gtk_widget_has_css_class($0, "status-dot") != 0 }
+            try require(
+                heading == name && dot.map { gtk_widget_get_visible($0) == 0 } == true,
+                "\(name)'s list is titled “\(heading)”, its status line's dot \(dot == nil ? "missing" : "shown")")
             let session = try present(opened.model.session, "\(name)'s session isn't open")
             let first = try present(await session.rowIDs().ids.first, "\(name) has no requests")
             opened.list.select(id: first)
@@ -630,8 +636,8 @@ extension SelfCheck {
         }
         try await until("the files' windows to close") { self.app.fileWindows.isEmpty }
         note(
-            "\(shown.joined(separator: ", ")): a window each, 16 requests, the name in the title and the status "
-                + "line, by a document; again, the same window; \(pictures)")
+            "\(shown.joined(separator: ", ")): a window each, 16 requests, the name in the title, the list's "
+                + "title and the status line, by a document, with no dot; again, the same window; \(pictures)")
     }
 
     /// A damaged file, a session a newer Reqly saved, and a HAR file that isn't one, each in its
