@@ -119,6 +119,67 @@ import Testing
         }
     #endif
 
+    /// Keeping the connections' secrets, which may wait for you to unlock your keyring, doesn't
+    /// hold up the session's other calls meanwhile.
+    @Test(.timeLimit(.minutes(1))) func keepsTheSecretsOffTheSessionsActor() async throws {
+        let folder = SessionAPITests.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let held = HeldSecrets()
+        var system = SystemParts.standIns
+        system.secrets = { _, _ in held }
+        let host = try await Self.open(folder, system: system)
+        _ = await Self.openConnections(host, in: folder)
+        var draft = UpstreamProxyDraft()
+        draft.isOn = true
+        draft.host = "proxy.example.com"
+        draft.port = "8080"
+        draft.username = "reqly"
+        draft.password = "kept"
+        let saving = Task { try await host.setUpstreamProxy(draft, proxyPort: 9090) }
+        await held.saveStarted()
+        // The session answers while the password waits to be kept.
+        let checked = await host.checkProxyPort("9091")
+        #expect(checked.port == 9091)
+        held.letSaveFinish()
+        let state = try await saving.value
+        #expect(state.problem == nil && state.activeUpstreamProxy?.address == "proxy.example.com:8080")
+        #expect(held.saved["Reqly Upstream Proxy/password"] == Data("kept".utf8))
+        await host.close()
+    }
+
+    /// Secrets whose save waits until the test lets it finish, as a keyring that asks to be
+    /// unlocked does.
+    final class HeldSecrets: SecretStorage, @unchecked Sendable {
+        private let started = DispatchSemaphore(value: 0)
+        private let finish = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var kept: [String: Data] = [:]
+
+        func load() throws -> [String: Data] { [:] }
+
+        func save(_ secrets: [String: Data]) throws {
+            started.signal()
+            finish.wait()
+            lock.withLock { kept = secrets }
+        }
+
+        var saved: [String: Data] { lock.withLock { kept } }
+
+        /// Waits, off Swift's shared threads, until a save has started.
+        func saveStarted() async {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                Thread {
+                    self.started.wait()
+                    done.resume()
+                }.start()
+            }
+        }
+
+        func letSaveFinish() {
+            finish.signal()
+        }
+    }
+
     /// A system with no adb, which keeps ports below 1024 for administrators, as Linux does.
     @Test func takesAdbAndTheLowestPortFromTheSystemsParts() async throws {
         let folder = SessionAPITests.folder()
