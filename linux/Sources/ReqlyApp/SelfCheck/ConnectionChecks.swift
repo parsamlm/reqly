@@ -352,7 +352,18 @@ extension SelfCheck {
         try require(problem(of: adder.subpage) == nil, "choosing again kept the problem")
         try await settingsPictures("connections-client-certificate")
         emit(raw(adder.subpage.actionButton), "clicked")
-        try await until("the certificate's row", seconds: 5) { page.editor == nil && page.certificateRows.count == 1 }
+        do {
+            try await until("the certificate's row", seconds: 5) {
+                page.editor == nil && page.certificateRows.count == 1
+            }
+        } catch {
+            let editor = page.editor.map { String(describing: type(of: $0)) } ?? "none"
+            throw Failure(
+                "the certificate's row didn't show: the editor \(editor), its problem "
+                    + "\(problem(of: adder.subpage) ?? "none"), \(page.certificateRows.count) rows, "
+                    + "\(model.connections?.clientCertificates.count ?? -1) certificates, the page "
+                    + (gtk_widget_get_mapped(page.page) != 0 ? "shows" : "doesn't show"))
+        }
         let (id, row) = page.certificateRows[0]
         let lines = row.lineTexts
         try require(

@@ -322,7 +322,8 @@ extension SelfCheck {
         return try present(details.bodies[.response], "the Response page has no body")
     }
 
-    /// Pictures of the live window's details, light and dark.
+    /// Pictures of the live window, showing the details, light and dark: the details alone have no
+    /// background of their own, which the window draws.
     private func bodyPictures(_ view: BodyView, _ name: String) async throws {
         let manager = adw_style_manager_get_default()
         let scheme = adw_style_manager_get_color_scheme(manager)
@@ -332,7 +333,7 @@ extension SelfCheck {
             adw_style_manager_set_color_scheme(manager, forced)
             await settle()
             let file = try picture("\(name)-\(style).png")
-            let size = try await ownPicture(window.details.widget, to: file)
+            let size = try await ownPicture(window.window, to: file)
             files.append("\(file.lastPathComponent) (\(size))")
         }
         note("pictures: \(files.joined(separator: ", "))")
