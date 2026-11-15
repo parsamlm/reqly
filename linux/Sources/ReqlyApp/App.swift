@@ -223,6 +223,8 @@ final class App {
         if let closing {
             return closing
         }
+        // An export would go on from a closed session, without what it can't read.
+        KeptDialogs.stopExports()
         let files = fileWindows.map(\.model).filter { !$0.isOpening }
         let closed = closingFiles.values.filter { !$0.session.isOpening }.map(\.close)
         let task = Task { [model] in

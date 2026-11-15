@@ -1,5 +1,337 @@
+import CGtk
+import CoreInterface
+import Foundation
+import GtkBinding
+import ReqlyModel
+
 extension SelfCheck {
-    /// New Request's composer: its problems, sending, headers switched off, a body that isn't text, and the response as
-    /// details. Empty until it's built.
-    static let composerParts: [Part] = []
+    /// New Request's composer: its problems, sending, headers switched off, a body that isn't text,
+    /// and the response as details.
+    static let composerParts: [Part] = [
+        Part(name: "composer", seconds: 150) { try await $0.checkComposer() }
+    ]
+
+    /// New Request opens a composer over the live window, "New Request", at "https://"; an ftp://
+    /// URL's problem shows under it, and screen readers hear it; a POST with a header sent and one
+    /// switched off, and a body, goes to the test server through the live session, recorded there
+    /// as Reqly's, and its details show in the response's page, with its status said; a body that
+    /// isn't text goes as it was, and Remove Body takes it away; a body's \r\n line ends stay,
+    /// edited or not; every control has its name; narrow, the response's page comes over the
+    /// request's as it's sent, and at 360 pixels, with the text at 1.25 too, everything fits;
+    /// Ctrl+W closes it. GTK warns of nothing meanwhile.
+    func checkComposer() async throws {
+        let window = window
+        _ = try await emptyTheList()
+        let server = try TestServer()
+        defer { server.stop() }
+        let composer = try await openNewRequest(window)
+        let steps: [(String, () async throws -> Void)] = [
+            ("what's wrong with a URL", { try await self.checkComposerProblem(composer) }),
+            ("sending", { try await self.checkSending(composer, to: server) }),
+            ("a body that isn't text", { try await self.checkBinaryBody(to: server) }),
+            ("a body's line ends", { try await self.checkLineEnds(to: server) }),
+            ("a narrow composer", { try await self.checkNarrowComposer(composer, to: server) }),
+        ]
+        for (name, step) in steps {
+            try await withoutComplaints(name, step)
+        }
+        try FakeInput.press("Control_L", "w", in: composer.window)
+        try await until("Ctrl+W to close the composer") { self.secondaries(ComposerWindow.self).isEmpty }
+        note("Ctrl+W closes the composer")
+        _ = try await emptyTheList()
+    }
+
+    /// The composer New Request opens, over the live window, with the keyboard's focus in its URL.
+    private func openNewRequest(_ window: MainWindow) async throws -> ComposerWindow {
+        try await closeLeftovers()
+        activate("new-request")
+        try await until("New Request's composer") {
+            self.secondaries(ComposerWindow.self).first.map { gtk_widget_get_mapped($0.window) != 0 } ?? false
+        }
+        let composer = try present(secondaries(ComposerWindow.self).first, "New Request opened no composer")
+        await settle(composer.window)
+        let title = string(gtk_window_get_title(cast(composer.window))) ?? ""
+        let url = string(gtk_editable_get_text(cast(composer.urlEntry))) ?? ""
+        let focus = gtk_root_get_focus(cast(composer.window))
+        let entry = composer.urlEntry
+        let isInURL = focus.map { $0 == entry || gtk_widget_is_ancestor($0, entry) != 0 } ?? false
+        let response = string(gtk_stack_get_visible_child_name(cast(composer.responseStack))) ?? ""
+        try require(
+            gtk_window_get_transient_for(cast(composer.window)) == window.window,
+            "the composer isn't over the live window")
+        try require(
+            title == "New Request" && url == "https://" && composer.method == "GET" && isInURL,
+            "the composer is “\(title)”, \(composer.method) \(url), \(isInURL ? "" : "not ")focused in its URL")
+        try require(
+            response == "nothing" && shownLabels(under: composer.window).contains(ComposerWords.nothingSent),
+            "the composer's response says something before anything's sent")
+        // An empty boxed list would draw as a bar under "Headers".
+        try require(gtk_widget_get_visible(composer.headersList) == 0, "with no headers, their list shows")
+        let pictures = try await picturesInBothStyles(of: composer.window, settling: composer.window, "composer-new")
+        note(
+            "New Request: “\(title)”, GET \(url), focused in the URL, no headers' list, “\(ComposerWords.nothingSent)”; "
+                + pictures)
+        return composer
+    }
+
+    /// An ftp:// URL: what's wrong shows under the URL, in red, and screen readers hear it.
+    private func checkComposerProblem(_ composer: ComposerWindow) async throws {
+        gtk_editable_set_text(cast(composer.urlEntry), "ftp://files.weatherly.dev/forecast.csv")
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 5) {
+            try? await Task.sleep(for: .milliseconds(1500))
+            emit(raw(composer.sendButton), "clicked")
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
+        let problem = "Enter a URL that starts with http:// or https://."
+        let shown = string(gtk_label_get_text(cast(composer.problemLabel))) ?? ""
+        try require(
+            gtk_widget_get_visible(composer.problemLabel) != 0 && shown == problem
+                && gtk_widget_has_css_class(composer.problemLabel, "error") != 0,
+            "an ftp:// URL shows “\(shown)”")
+        let said = heard.compactMap(\.detail)
+        try require(said.contains(problem), "screen readers heard \(said), not \(problem)")
+        try require(composer.sent == nil, "an ftp:// URL was sent")
+        note("ftp://: “\(problem)” under the URL, in red, heard")
+    }
+
+    /// A POST to the test server, with X-Weather sent and X-Left-Out switched off, and a body: it
+    /// goes through the live session as Reqly's request, with exactly those, its details show, the
+    /// title follows the URL, and screen readers hear its status. Every control has its name.
+    private func checkSending(_ composer: ComposerWindow, to server: TestServer) async throws {
+        let post = try present(composer.methods.firstIndex(of: "POST"), "the composer offers no POST")
+        gtk_drop_down_set_selected(cast(composer.methodChoice), UInt32(post))
+        gtk_editable_set_text(cast(composer.urlEntry), server.url(.json, "compose=1"))
+        emit(raw(composer.addHeaderButton), "clicked")
+        emit(raw(composer.addHeaderButton), "clicked")
+        try require(composer.headerRows.count == 2, "Add Header made \(composer.headerRows.count) rows")
+        try require(gtk_widget_get_visible(composer.headersList) != 0, "with two headers, their list is hidden")
+        let (sent, left) = (composer.headerRows[0], composer.headerRows[1])
+        gtk_editable_set_text(cast(sent.nameEntry), "X-Weather")
+        gtk_editable_set_text(cast(sent.valueEntry), "Rain")
+        gtk_editable_set_text(cast(left.nameEntry), "X-Left-Out")
+        gtk_editable_set_text(cast(left.valueEntry), "1")
+        gtk_check_button_set_active(cast(left.check), 0)
+        let count = string(gtk_label_get_text(cast(composer.headersCount))) ?? ""
+        try require(count == "1", "the headers' count says \(count), with one of two sent")
+        let body = #"{"city":"Tehran","days":3}"#
+        gtk_text_buffer_set_text(composer.bodyBuffer, body, -1)
+        let title = string(gtk_window_get_title(cast(composer.window))) ?? ""
+        try require(title == "POST /json", "the composer is titled \(title)")
+        await settle(composer.window)
+
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 6) {
+            try? await Task.sleep(for: .milliseconds(1500))
+            try? FakeInput.press("Control_L", "Return", in: composer.window)
+            try? await until("the request to be sent and answered", seconds: 4) {
+                composer.details.summary?.state.isFinished == true
+            }
+            try? await Task.sleep(for: .milliseconds(800))
+        }
+        let id = try present(composer.sent, "Ctrl+Return sent nothing")
+        try require(
+            composer.details.shown == id
+                && string(gtk_stack_get_visible_child_name(cast(composer.responseStack))) == "details",
+            "the composer's response doesn't show the request sent")
+        let session = try await session()
+        let details = try await session.details(id)
+        let request = details.exchange.request
+        let summary = try present(await session.rows([id]).first, "the live session has no request sent")
+        try require(
+            request.method == "POST" && request.headers["X-Weather"] == "Rain" && request.headers["X-Left-Out"] == nil,
+            "the request went as \(request.method), with \(request.headers.fields.map(\.name))")
+        try require(
+            details.exchange.requestBody == Data(body.utf8),
+            "its body went as \(String(decoding: details.exchange.requestBody, as: UTF8.self))")
+        try require(
+            summary.status == 200 && summary.source?.name == "Reqly",
+            "it's \(summary.status.map(String.init) ?? "unanswered"), from \(summary.source?.name ?? "no app")")
+        try await until("the live window's row for it") { self.window.list.total == 1 }
+        let said = heard.compactMap(\.detail)
+        try require(said.contains("200 OK"), "screen readers heard \(said), not its status")
+
+        let tree = try await AccessibilityTree.read()
+        let nodes = tree.subtree { $0.role == "frame" && $0.name == "POST /json" }
+        let names = Set(nodes.map(\.name))
+        for name in [
+            "Method", "URL", "Send", "Send This Header", "Header Name", "Header Value", "Remove Header", "Add Header",
+            "Body",
+        ] {
+            try require(names.contains(name), "the composer has nothing named \(name): \(names.sorted().prefix(40))")
+        }
+        let pictures = try await picturesInBothStyles(of: composer.window, settling: composer.window, "composer-sent")
+
+        // The copies say so here, where you are, rather than in the live window behind.
+        let url = try present(summary.url?.absoluteString, "the request sent has no URL")
+        try FakeInput.press("Control_L", "Shift_L", "c", in: composer.window)
+        try await until("Shift+Ctrl+C to copy the URL, and say so in the composer") {
+            self.copiedWords() == url && self.toastWords(in: composer.window).contains("Copied")
+        }
+        guard case .text(let answer) = try await session.copyableBody(id) else {
+            throw Failure("the answer isn't text")
+        }
+        g_action_group_activate_action(cast(composer.details.actions), "copy-response-body", nil)
+        try await until("the details' Copy Response Body to copy the answer") { self.copiedWords() == answer }
+        try require(!toastWords(in: window.window).contains("Copied"), "the live window said “Copied” too")
+        note(
+            "Ctrl+Return: POST /json, X-Weather sent and X-Left-Out not, the body as written, 200 from Reqly, "
+                + "its details beside, “200 OK” heard; every control named; \(pictures)")
+        note("    Shift+Ctrl+C and the details' Copy Response Body copy, and say “Copied” in the composer")
+
+        // Remove Header: the row goes, and the focus goes to the one before's name.
+        emit(raw(left.removeButton), "clicked")
+        let focus = gtk_root_get_focus(cast(composer.window))
+        let focusInName = focus.map { $0 == sent.nameEntry || gtk_widget_is_ancestor($0, sent.nameEntry) != 0 } ?? false
+        try require(
+            composer.headerRows.count == 1 && composer.headerRows.first === sent && focusInName,
+            "Remove Header left \(composer.headerRows.count) rows, \(focusInName ? "" : "not ")focused on X-Weather")
+        note("Remove Header: X-Left-Out's row goes, the focus on X-Weather's name")
+    }
+
+    /// The live session's request `id`, once it's answered or failed.
+    private func finishedRequest(_ id: ExchangeID) async throws -> Exchange {
+        let session = try await session()
+        let deadline = monotonicMicroseconds() + 5_000_000
+        while monotonicMicroseconds() < deadline {
+            if let summary = await session.rows([id]).first, summary.state.isFinished {
+                return try await session.details(id).exchange
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        throw Failure("request #\(id.rawValue) wasn't answered within 5 s")
+    }
+
+    /// A composer on `draft`, as Edit and Resend… opens one, over the live window.
+    private func openComposer(_ draft: RequestDraft) async throws -> ComposerWindow {
+        let composer = ComposerWindow(app: app, draft: draft)
+        app.addSecondary(composer)
+        composer.present()
+        try await until("the composer to show") { gtk_widget_get_mapped(composer.window) != 0 }
+        await settle(composer.window)
+        return composer
+    }
+
+    /// Closes `composer` with Ctrl+W.
+    private func close(_ composer: ComposerWindow) async throws {
+        try FakeInput.press("Control_L", "w", in: composer.window)
+        try await until("Ctrl+W to close the composer") {
+            !self.secondaries(ComposerWindow.self).contains { $0 === composer }
+        }
+    }
+
+    /// A body that isn't text: what it is, sent as it was; Remove Body leaves an empty one to write.
+    /// A gRPC frame, UTF-8 but with NULs, and JSON on one line, too big to edit, are kept as they
+    /// came too, and sent byte for byte.
+    private func checkBinaryBody(to server: TestServer) async throws {
+        let bytes = Data([0x00, 0x01, 0xFE, 0xFF])
+        let composer = try await openComposer(RequestDraft(method: "PUT", url: server.url(.ok), body: bytes))
+        let note = string(gtk_label_get_text(cast(composer.binaryNote))) ?? ""
+        try require(
+            note == ComposerWords.binaryBody(4)
+                && string(gtk_stack_get_visible_child_name(cast(composer.bodyStack))) == "binary",
+            "a body that isn't text shows “\(note)”")
+        try require(composer.method == "PUT", "the composer's method is \(composer.method)")
+        emit(raw(composer.sendButton), "clicked")
+        try await until("the body to be sent") { composer.sent != nil }
+        let exchange = try await finishedRequest(try present(composer.sent, "nothing was sent"))
+        try require(exchange.requestBody == bytes, "the body went as \(Array(exchange.requestBody))")
+        emit(raw(composer.removeBodyButton), "clicked")
+        try require(
+            string(gtk_stack_get_visible_child_name(cast(composer.bodyStack))) == "text" && composer.bodyText.isEmpty
+                && composer.draft.body.isEmpty,
+            "Remove Body left \(composer.draft.body.count) bytes")
+        try await close(composer)
+        self.note("a body that isn't text: “\(note)”, sent as it was; Remove Body leaves it empty")
+
+        // A gRPC frame: UTF-8, but its NULs would end the text in a text buffer, so it's kept.
+        let frame = Data([0x00, 0x00, 0x00, 0x00, 0x05, 0x0A, 0x03, 0x61, 0x62, 0x63])
+        let said = try await checkKeptBody(frame, ComposerWords.binaryBody(frame.count), "a gRPC frame", to: server)
+        self.note("a gRPC frame, UTF-8 with NULs: “\(said)”, sent byte for byte")
+        // JSON on one line, 1 MB: more than a text view lays out without keeping the window waiting.
+        let json = Data(("{\"days\":[" + (1...80_000).map { #"{"n":\#($0)}"# }.joined(separator: ",") + "]}").utf8)
+        let big = try await checkKeptBody(json, ComposerWords.bigBody(json.count), "JSON on one line", to: server)
+        self.note("JSON on one line, \(BodyWords.bytes(json.count)): “\(big)”, sent byte for byte")
+    }
+
+    /// A composer on `body`, which keeps it as it came, saying `words`, and sends it byte for byte.
+    /// What it says.
+    private func checkKeptBody(_ body: Data, _ words: String, _ what: String, to server: TestServer) async throws
+        -> String
+    {
+        let composer = try await openComposer(RequestDraft(method: "POST", url: server.url(.ok), body: body))
+        let said = string(gtk_label_get_text(cast(composer.binaryNote))) ?? ""
+        try require(
+            said == words && string(gtk_stack_get_visible_child_name(cast(composer.bodyStack))) == "binary"
+                && composer.bodyText.isEmpty,
+            "\(what) shows “\(said)”")
+        emit(raw(composer.sendButton), "clicked")
+        try await until("\(what) to be sent") { composer.sent != nil }
+        let sent = try await finishedRequest(try present(composer.sent, "nothing was sent"))
+        try require(sent.requestBody == body, "\(what) went as \(sent.requestBody.count) other bytes")
+        try await close(composer)
+        return said
+    }
+
+    /// A body with \r\n line ends goes as it came, and edited, with \r\n throughout, though Enter
+    /// types \n; a method the composer doesn't offer, the draft's own, comes first.
+    private func checkLineEnds(to server: TestServer) async throws {
+        let body = "line one\r\nline two\r\n"
+        let draft = RequestDraft(method: "PROPFIND", url: server.url(.ok), body: Data(body.utf8))
+        let composer = try await openComposer(draft)
+        try require(
+            composer.methods.first == "PROPFIND" && composer.method == "PROPFIND",
+            "the composer offers \(composer.methods), \(composer.method) chosen")
+        emit(raw(composer.sendButton), "clicked")
+        try await until("the body to be sent") { composer.sent != nil }
+        let first = try await finishedRequest(try present(composer.sent, "nothing was sent"))
+        try require(first.requestBody == Data(body.utf8), "untouched, it went as \(Array(first.requestBody))")
+        var end = GtkTextIter()
+        gtk_text_buffer_get_end_iter(composer.bodyBuffer, &end)
+        gtk_text_buffer_insert(composer.bodyBuffer, &end, "line three\n", -1)
+        let before = composer.sent
+        emit(raw(composer.sendButton), "clicked")
+        try await until("the edited body to be sent") { composer.sent != nil && composer.sent != before }
+        let second = try await finishedRequest(try present(composer.sent, "nothing was sent"))
+        let expected = "line one\r\nline two\r\nline three\r\n"
+        try require(
+            second.requestBody == Data(expected.utf8) && second.request.method == "PROPFIND",
+            "edited, it went as \(second.request.method) \(Array(second.requestBody))")
+        try await close(composer)
+        note("\\r\\n line ends: untouched, the body went as it came; edited, with \\r\\n throughout; PROPFIND first")
+    }
+
+    /// Narrow, the response's page comes over the request's as it's sent; at 360 pixels, with the
+    /// text at 1 and 1.25, everything fits, each header's value under its name.
+    private func checkNarrowComposer(_ composer: ComposerWindow, to server: TestServer) async throws {
+        defer {
+            gtk_settings_reset_property(gtk_settings_get_default(), "gtk-xft-dpi")
+            gtk_window_set_default_size(cast(composer.window), 1180, 760)
+        }
+        try await resizeWindow(composer.window, to: 700)
+        try require(adw_navigation_split_view_get_collapsed(composer.split) != 0, "at 700 pixels, the pages are beside")
+        adw_navigation_split_view_set_show_content(composer.split, 0)
+        await settle(composer.window)
+        let before = composer.sent
+        emit(raw(composer.sendButton), "clicked")
+        try await until("the response's page to come over the request's") {
+            composer.sent != before && adw_navigation_split_view_get_show_content(composer.split) != 0
+        }
+        await settle(composer.window)
+        var pictures = [try await picturesInBothStyles(of: composer.window, settling: composer.window, "composer-700")]
+        adw_navigation_split_view_set_show_content(composer.split, 0)
+        for text in [1.0, 1.25] {
+            try await resizeWindow(composer.window, to: 360, text: text)
+            let fit = contentFits(composer.window)
+            try require(
+                fit.fits, "at 360 pixels, with the text at \(text), the composer needs \(fit.needs) of \(fit.has)")
+            let row = try present(composer.headerRows.first, "the composer has no headers")
+            try require(
+                gtk_orientable_get_orientation(cast(row.box)) == GTK_ORIENTATION_VERTICAL,
+                "at 360 pixels, a header's value is beside its name")
+            let name = text == 1 ? "composer-360" : "composer-360-text-1.25"
+            pictures.append(try await picturesInBothStyles(of: composer.window, settling: composer.window, name))
+        }
+        note(
+            "narrow: at 700 pixels, Send brings the response over the request; at 360 it fits; "
+                + pictures.joined(separator: ", "))
+    }
 }
