@@ -146,14 +146,17 @@ extension SelfCheck {
         RulesCheckKit.type(path, in: editor.pathRow)
     }
 
-    /// Saves `editor`'s rule with Save, or Ctrl+Return, and waits for it in the rules, its kind on.
-    func save(_ editor: RuleEditor, in rules: RulesWindow, kind: RuleKind, withKeys: Bool = false) async throws
-        -> Rule
-    {
+    /// Saves `editor`'s rule with Save, Ctrl+Return (`withKeys`) or Enter in the field with the
+    /// focus (`withEnter`), and waits for it in the rules, its kind on.
+    func save(
+        _ editor: RuleEditor, in rules: RulesWindow, kind: RuleKind, withKeys: Bool = false, withEnter: Bool = false
+    ) async throws -> Rule {
         try await until("Save to be on") { gtk_widget_get_sensitive(editor.saveButton) != 0 }
         let before = Set(model.rules?.set.rules.map(\.id) ?? [])
         if withKeys {
             try FakeInput.press("Control_L", "Return", in: rules.window)
+        } else if withEnter {
+            try FakeInput.press("Return", in: rules.window)
         } else {
             emit(raw(editor.saveButton), "clicked")
         }
@@ -164,6 +167,20 @@ extension SelfCheck {
         await settle(rules.window)
         return try present(
             model.rules?.set.rules.last { !before.contains($0.id) }, "the new rule isn't in the rules")
+    }
+
+    /// Types `number` in a spin row with the keys, as you would: its field takes the focus, its
+    /// text is selected, then each digit goes in. GTK reads it only on Enter, or as the focus
+    /// leaves it.
+    private func typeNumber(_ number: String, in row: Widget, window: Widget) async throws {
+        let field = try present(RuleEditor.numberField(of: row), "the spin row has no field")
+        gtk_widget_grab_focus(field)
+        await settle(window)
+        try FakeInput.press("Control_L", "a", in: window)
+        for digit in number {
+            try FakeInput.press(String(digit), in: window)
+        }
+        await settle(window)
     }
 
     /// Map Local from a file, Block with a status and by closing, Map Remote and Rewrite, each made
@@ -192,22 +209,36 @@ extension SelfCheck {
         try await until("the match count to follow the path") {
             string(gtk_label_get_text(cast(editor.countLabel))) == "Matches no requests captured so far"
         }
-        RulesCheckKit.type(file.path, in: try present(editor.kindRows["file"], "Map Local has no File"))
-        adw_spin_row_set_value(cast(editor.kindRows["status"]), 201)
+        let fileRow = try present(editor.kindRows["file"], "Map Local has no File")
+        RulesCheckKit.type(file.path, in: fileRow)
+        try require(RulesCheckKit.button("Choose…", in: fileRow) != nil, "Map Local's File has no Choose…")
+        let statusRow = try present(editor.kindRows["status"], "Map Local has no Status")
+        try await typeNumber("201", in: statusRow, window: rules.window)
         try await picturesInBothStyles("rule-editor-map-local", of: rules.window, settling: rules.window)
-        let mapLocal = try await save(editor, in: rules, kind: .mapLocal, withKeys: true)
+        // Its Status as screen readers have it: by its name, rather than its number.
+        _ = try await AccessibilityTree.read(depth: 70, children: 200)
+        let fields = try await AccessibilityTree.read(depth: 70, children: 200).nodes.filter {
+            $0.role == "spin button"
+        }
+        try require(
+            fields.contains { $0.name == "Status" },
+            "screen readers have Map Local's number fields as \(fields.map(\.name))")
+        // Enter in Status saves, with the status typed.
+        let mapLocal = try await save(editor, in: rules, kind: .mapLocal, withEnter: true)
         let local = try await client.send("http://127.0.0.1:\(port)/local")
         let localType = HTTPWire.value("Content-Type", in: local.headers) ?? ""
         try require(
             local.status == 201 && local.text == #"{"from":"Map Local"}"# && localType.hasPrefix("application/json"),
             "Map Local answered \(local.status), \(localType), “\(local.text)”")
-        note("Map Local: “\(mapLocal.name)”, Ctrl+Return saved it, and it answered 201 from \(file.lastPathComponent)")
+        note(
+            "Map Local: “\(mapLocal.name)”, 201 typed in Status, which screen readers call Status, and Enter there "
+                + "saved it; it answered 201 from \(file.lastPathComponent)")
 
-        // Block with a status, and by closing the connection.
+        // Block with a status, typed, then Ctrl+Return at once, and by closing the connection.
         (rules, editor) = try await newRuleEditor(.block)
         typeMatch(editor, port: port, path: "/blocked")
-        adw_spin_row_set_value(cast(editor.kindRows["block-status"]), 451)
-        let blocked = try await save(editor, in: rules, kind: .block)
+        try await typeNumber("451", in: try present(editor.kindRows["block-status"], "no Status"), window: rules.window)
+        let blocked = try await save(editor, in: rules, kind: .block, withKeys: true)
         let answer = try await client.send("http://127.0.0.1:\(port)/blocked")
         try require(answer.status == 451, "the Block rule answered \(answer.status)")
         (rules, editor) = try await newRuleEditor(.block)
@@ -221,7 +252,9 @@ extension SelfCheck {
             let closed = try await client.send("http://127.0.0.1:\(port)/closed")
             throw Failure("the closing Block rule answered \(closed.status)")
         } catch is Loopback.Failed {}
-        note("Block: “\(blocked.name)” answered 451, and the closing one closed the connection")
+        note(
+            "Block: “\(blocked.name)”, 451 typed, then Ctrl+Return, answered 451, and the closing one closed the "
+                + "connection")
 
         // Map Remote, to another of the server's paths, the query kept.
         (rules, editor) = try await newRuleEditor(.mapRemote)

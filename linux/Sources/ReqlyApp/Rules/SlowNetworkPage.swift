@@ -21,6 +21,8 @@ final class SlowNetworkPage {
     let hostList: Widget
     let everyHostRow: Widget
     let newHostRow: Widget
+    /// The new host row's Add, off while it's empty.
+    let addHostButton: Widget
     private weak var window: RulesWindow?
     private let presets: [NetworkProfile]
     /// The host rows, made again as the hosts change.
@@ -74,8 +76,13 @@ final class SlowNetworkPage {
         gtk_list_box_row_set_activatable(cast(everyHostRow), 0)
         newHostRow = adw_entry_row_new()
         adw_preferences_row_set_title(cast(newHostRow), "Add a Host")
-        adw_entry_row_set_show_apply_button(cast(newHostRow), 1)
         gtk_widget_add_css_class(newHostRow, "monospace")
+        // Add, as on the Mac, rather than libadwaita's own button, which says Apply.
+        addHostButton = gtk_button_new_with_label("Add")
+        gtk_widget_add_css_class(addHostButton, "flat")
+        gtk_widget_set_valign(addHostButton, GTK_ALIGN_CENTER)
+        gtk_widget_set_sensitive(addHostButton, 0)
+        adw_entry_row_add_suffix(cast(newHostRow), addHostButton)
         gtk_list_box_append(cast(hostList), everyHostRow)
         gtk_list_box_append(cast(hostList), newHostRow)
         adw_preferences_group_add(cast(hosts), hostList)
@@ -108,8 +115,12 @@ final class SlowNetworkPage {
                 save(changed)
             }
         }
-        for signal in ["apply", "entry-activated"] {
-            connect(newHostRow, signal) { [weak self] in self?.addHost() }
+        connect(newHostRow, "entry-activated") { [weak self] in self?.addHost() }
+        connect(addHostButton, "clicked") { [weak self] in self?.addHost() }
+        connect(newHostRow, "changed") { [weak self] in
+            guard let self else { return }
+            let text = string(gtk_editable_get_text(cast(newHostRow))) ?? ""
+            gtk_widget_set_sensitive(addHostButton, cBool(SlowNetworkWords.host(text) != nil))
         }
     }
 
@@ -121,6 +132,7 @@ final class SlowNetworkPage {
         let row = adw_spin_row_new_with_range(0, upper, step)!
         adw_preferences_row_set_title(cast(row), title)
         adw_action_row_set_subtitle(cast(row), unit)
+        RuleEditor.nameNumberField(of: row)
         // libadwaita's spin rows take only digits, which would keep the word out.
         adw_spin_row_set_numeric(cast(row), 0)
         // A word where the number is 0. GTK reads the word back as 0, as a number it can't read.

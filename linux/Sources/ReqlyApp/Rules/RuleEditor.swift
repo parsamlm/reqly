@@ -184,7 +184,50 @@ final class RuleEditor {
         let row = adw_spin_row_new_with_range(100, 599, 1)!
         adw_preferences_row_set_title(cast(row), title)
         adw_spin_row_set_numeric(cast(row), 1)
+        nameNumberField(of: row)
+        // Enter saves, as in the other fields, once GTK has read the number typed: from the text
+        // the number's typed in, as GTK 4.14 doesn't pass a spin button's own setting on to it.
+        if let field = numberField(of: row), let text = descendant(of: field, { typeName(raw($0)) == "GtkText" }) {
+            set(raw(text), "activates-default", .bool(true))
+        }
         return row
+    }
+
+    /// The spin button where a spin row's number is typed.
+    static func numberField(of row: Widget) -> Widget? {
+        descendant(of: row) { typeName(raw($0)) == "GtkSpinButton" }
+    }
+
+    /// Names a spin row's number field by the row's title, and describes it by its subtitle, such
+    /// as its unit, when it has one: libadwaita 1.5 labels it by the row, which screen readers
+    /// hear as the number alone.
+    static func nameNumberField(of row: Widget) {
+        guard let field = numberField(of: row) else { return }
+        let label = { (style: String) in
+            descendant(of: row) { typeName(raw($0)) == "GtkLabel" && gtk_widget_has_css_class($0, style) != 0 }
+        }
+        if let title = label("title") {
+            setAccessibleRelation(field, GTK_ACCESSIBLE_RELATION_LABELLED_BY, [title])
+        }
+        if let subtitle = label("subtitle"), gtk_widget_get_visible(subtitle) != 0 {
+            setAccessibleRelation(field, GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, [subtitle])
+        }
+    }
+
+    /// The first widget under `root`, depth first, that `matches` takes.
+    private static func descendant(of root: Widget, _ matches: (Widget) -> Bool) -> Widget? {
+        var pending = [root]
+        while let widget = pending.popLast() {
+            if widget != root, matches(widget) {
+                return widget
+            }
+            var child = gtk_widget_get_last_child(widget)
+            while let previous = child {
+                pending.append(previous)
+                child = gtk_widget_get_prev_sibling(previous)
+            }
+        }
+        return nil
     }
 
     /// The kind's own rows, in a group of their own.
@@ -198,11 +241,9 @@ final class RuleEditor {
         case .mapLocal:
             adw_preferences_group_set_description(cast(group), "\(RuleWords.fileNote) \(RuleWords.contentTypeNote)")
             let file = Self.entryRow("File", isCode: true)
-            let choose = gtk_button_new_from_icon_name("document-open-symbolic")!
+            let choose = gtk_button_new_with_label("Choose…")!
             gtk_widget_add_css_class(choose, "flat")
             gtk_widget_set_valign(choose, GTK_ALIGN_CENTER)
-            gtk_widget_set_tooltip_text(choose, "Choose File…")
-            setAccessibleLabel(choose, "Choose File…")
             adw_entry_row_add_suffix(cast(file), choose)
             let status = Self.statusRow()
             let type = Self.entryRow("Content type")
@@ -648,6 +689,7 @@ final class RuleEditor {
     /// Save: the rule goes to the live session, which turns a new rule's kind on, and the editor
     /// closes. A problem keeps it open, saying what to fix.
     func save() {
+        takeTypedNumbers()
         guard !isSaving, draft.problem == nil else { return }
         isSaving = true
         gtk_widget_set_sensitive(saveButton, 0)
@@ -666,6 +708,17 @@ final class RuleEditor {
                 isSaving = false
                 saveProblem = error.message
                 showProblem(error.message)
+            }
+        }
+    }
+
+    /// Reads the numbers typed in the Status rows that GTK hasn't read yet, as it reads one only
+    /// once you press Enter in it or leave it: Ctrl+Return saves what they show.
+    private func takeTypedNumbers() {
+        let rows = [kindRows["status"], kindRows["block-status"]].compactMap { $0 } + changeRows.map(\.rows.status)
+        for row in rows {
+            if let field = Self.numberField(of: row) {
+                gtk_spin_button_update(cast(field))
             }
         }
     }

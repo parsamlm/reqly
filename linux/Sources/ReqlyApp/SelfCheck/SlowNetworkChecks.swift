@@ -82,14 +82,31 @@ extension SelfCheck {
             "profiles: 3G first; LTE \(lte.joined(separator: ", ")); 500 kbit/s down made it Custom, "
                 + "62500 bytes a second; 0 up says “\(SlowNetworkWords.noLimit)”; 2.5 % loss")
 
-        // Hosts.
+        // The numbers' fields, as screen readers have them: by their names, rather than their numbers.
+        _ = try await AccessibilityTree.read(depth: 60, children: 200)
+        let fields = try await AccessibilityTree.read(depth: 60, children: 200).nodes.filter {
+            $0.role == "spin button"
+        }
+        for name in ["Download", "Upload", "Latency", "Packet loss"] {
+            try require(
+                fields.contains { $0.name == name },
+                "screen readers have Slow Network's number fields as \(fields.map(\.name))")
+        }
+        note("number fields, as screen readers have them: " + fields.map { "“\($0.name)”" }.joined(separator: ", "))
+
+        // Hosts, with Add, off while there's no host, and with Enter.
+        let add = page.addHostButton
+        try require(string(gtk_button_get_label(cast(add))) == "Add", "the host row's button isn't Add")
+        try require(gtk_widget_get_sensitive(add) == 0, "Add is on with no host typed")
         RulesCheckKit.type("  API.Weatherly.dev ", in: page.newHostRow)
-        emit(raw(page.newHostRow), "apply")
+        try require(gtk_widget_get_sensitive(add) != 0, "Add is off with a host typed")
+        emit(raw(add), "clicked")
         try await until("the host to be added") { network().hosts == ["api.weatherly.dev"] }
+        try require(gtk_widget_get_sensitive(add) == 0, "Add stays on once the host is added")
         RulesCheckKit.type("api.weatherly.dev", in: page.newHostRow)
-        emit(raw(page.newHostRow), "apply")
+        emit(raw(page.newHostRow), "entry-activated")
         RulesCheckKit.type("*.weatherly.dev", in: page.newHostRow)
-        emit(raw(page.newHostRow), "apply")
+        emit(raw(page.newHostRow), "entry-activated")
         try await until("the second host") { network().hosts == ["api.weatherly.dev", "*.weatherly.dev"] }
         try require(gtk_widget_get_visible(page.everyHostRow) == 0, "Every host shows with hosts listed")
         try await until("the status line to name the hosts") {
