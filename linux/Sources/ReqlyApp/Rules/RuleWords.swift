@@ -137,6 +137,11 @@ enum RuleWords {
         "\(isNew ? "New" : "Edit") \(kind.ruleTitle)"
     }
 
+    /// The toast in a rule editor as another rule is asked for, which waits for it to close.
+    static func waits(_ draft: RuleDraft) -> String {
+        "“\(editorTitle(draft.kind, isNew: draft.isNew))” opens once you save or cancel this one."
+    }
+
     /// How many requests captured so far a rule matches, as you edit it, as on the Mac.
     static func matchCount(_ count: Int, locale: Locale = .current) -> String {
         switch count {

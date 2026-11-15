@@ -30,6 +30,7 @@ extension SelfCheck {
                 ("the list of rules", { try await self.checkRuleList(traffic) }),
                 ("Overview's rules", { try await self.checkOverviewsRules(traffic) }),
                 ("a rule from a request", { try await self.checkRulesFromRequests(traffic) }),
+                ("a rule asked for while editing", { try await self.checkRuleWhileEditing(traffic) }),
                 ("the rules file", { try await self.checkRulesFile() }),
                 ("a narrow Rules window", { try await self.checkNarrowRules() }),
             ]
@@ -592,6 +593,40 @@ extension SelfCheck {
                 + "answer with, as ~/Responses/json.json, 200, application/json; Ctrl+Alt+R in a file's window showed "
                 + "Rules; on Mac 1.0.reqly's request, "
                 + "\(host)\(saved.path) in the live Rules window, with nothing to save")
+    }
+
+    // MARK: - While editing
+
+    /// Add Rule ▸ on a request while an editor shows: the editor and its page stay, a toast in it
+    /// says the new rule waits, and its editor opens, on its kind's page, once the first closes.
+    private func checkRuleWhileEditing(_ traffic: Traffic) async throws {
+        let session = try await session()
+        let summary = try await newestRequest(session) { $0.path == "/json" && $0.port == traffic.server.port }
+        let (rules, first) = try await newRuleEditor(.breakpoint)
+        window.run(.addRule(.mapLocal), on: summary)
+        let waits = "“New Map Local Rule” opens once you save or cancel this one."
+        try await until("a toast in the editor to say the new rule waits") {
+            RulesCheckKit.toastWords(in: first.dialog).contains(waits)
+        }
+        try require(
+            rules.editor === first && rules.kind == .breakpoint && rules.waitingDraft?.kind == .mapLocal,
+            "with an editor open, Add Rule ▸ Map Local… left the page on \(rules.kind)")
+        await settle(rules.window)
+        try await picturesInBothStyles("rule-editor-waits", of: rules.window, settling: rules.window)
+        emit(raw(first.cancelButton), "clicked")
+        try await until("the waiting rule's editor to open, on its kind's page") {
+            rules.kind == .mapLocal
+                && (rules.editor.map { $0 !== first && gtk_widget_get_mapped($0.dialog) != 0 } ?? false)
+        }
+        let second = try present(rules.editor, "no editor")
+        let title = string(adw_dialog_get_title(cast(second.dialog))) ?? ""
+        try require(
+            title == "New Map Local Rule" && RulesCheckKit.text(second.pathRow) == "/json",
+            "the rule that waited opened as “\(title)”, for \(RulesCheckKit.text(second.pathRow))")
+        await settle(rules.window)
+        emit(raw(second.cancelButton), "clicked")
+        try await until("the editor to close") { rules.editor == nil }
+        note("Add Rule ▸ Map Local… with a breakpoint's editor open: “\(waits)”, then its editor once that one closed")
     }
 
     // MARK: - The rules file

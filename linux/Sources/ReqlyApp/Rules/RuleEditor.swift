@@ -148,6 +148,12 @@ final class RuleEditor {
         g_object_unref(raw(dialog))
     }
 
+    /// Says `words` in a toast at the editor's bottom.
+    func toast(_ words: String) {
+        guard !isClosed else { return }
+        DetailsBlocks.toast(words, from: page)
+    }
+
     /// Shows the editor over the Rules window, and checks the draft at once.
     func present() {
         guard let window else { return }

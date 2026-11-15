@@ -29,7 +29,8 @@ extension MainWindow {
             if !isLive {
                 draft.exchange = nil
             }
-            guard let app = self?.app, let rules = app.showRules(on: kind) else { return }
+            // Its kind's page shows as its editor opens, which may wait for one that shows.
+            guard let app = self?.app, let rules = app.showRules() else { return }
             rules.edit(draft)
         }
     }

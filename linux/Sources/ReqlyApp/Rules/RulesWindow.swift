@@ -38,6 +38,9 @@ final class RulesWindow: SecondaryWindow {
     private(set) var kind: RuleKind = .breakpoint
     /// The rule editor that shows over the window, while it does.
     private(set) var editor: RuleEditor?
+    /// The rule asked for while an editor showed, as from a request's Add Rule ▸, which opens once
+    /// that editor closes: the latest asked for.
+    private(set) var waitingDraft: RuleDraft?
     private var observer: Int?
     /// Whether the sidebar's selection is being set to the chosen kind, rather than by you.
     private var isChoosing = false
@@ -258,24 +261,40 @@ final class RulesWindow: SecondaryWindow {
         }
     }
 
-    /// Opens `draft` in its editor, over the window: a script in the script editor, every other
-    /// kind in a rule editor. One editor at a time: while one shows, another waits for it.
+    /// Opens `draft` in its editor, over the window, its kind's page shown: a script in the script
+    /// editor, every other kind in a rule editor. One rule editor at a time: while one shows, the
+    /// page stays, and `draft` waits for it to close, as its toast says.
     func edit(_ draft: RuleDraft) {
         guard !isClosed else { return }
+        if let editor {
+            waitingDraft = draft
+            present()
+            editor.toast(RuleWords.waits(draft))
+            return
+        }
         choose(draft.kind, showingPage: true)
         present()
         if draft.kind == .script {
             app.editScript(draft, over: window)
             return
         }
-        guard editor == nil, let session else { return }
+        guard let session else { return }
         let editor = RuleEditor(draft: draft, session: session, window: self)
         self.editor = editor
         editor.onClose = { [weak self, weak editor] saved in
             guard let self, let editor, self.editor === editor else { return }
             self.editor = nil
             if let saved {
+                choose(saved.kind, showingPage: true)
                 pages[saved.kind]?.focus(saved.id)
+            }
+            // The rule that waited, once this editor has gone.
+            if let next = waitingDraft {
+                waitingDraft = nil
+                idle { [weak self] in
+                    self?.edit(next)
+                    return false
+                }
             }
         }
         editor.present()

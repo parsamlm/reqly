@@ -24,6 +24,10 @@ import Testing
                 + "from a request's menu.")
         #expect(RuleWords.editorTitle(.mapLocal, isNew: true) == "New Map Local Rule")
         #expect(RuleWords.editorTitle(.breakpoint, isNew: false) == "Edit Breakpoint")
+        // A rule asked for while an editor shows waits for it.
+        #expect(
+            RuleWords.waits(RuleDraft(kind: .mapLocal, from: nil))
+                == "“New Map Local Rule” opens once you save or cancel this one.")
         #expect(Set(RuleKind.allCases.map(\.icon)).count == 7)
         #expect(RuleIcons.symbolic.map(\.name).sorted() == RuleKind.allCases.map(\.icon).sorted())
     }
