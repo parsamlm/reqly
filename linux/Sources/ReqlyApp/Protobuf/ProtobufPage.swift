@@ -225,9 +225,8 @@ final class ProtobufPage {
         let (callback, context) = whenReady { [weak self] source, result in
             var error: UnsafeMutablePointer<GError>?
             if gtk_file_launcher_open_containing_folder_finish(cast(source), result, &error) == 0, let error {
-                let problem = message(error)
-                g_error_free(error)
-                self?.settings?.toast("Reqly couldn't open the folder: \(problem)")
+                // message() frees the error.
+                self?.settings?.toast("Reqly couldn't open the folder: \(message(error))")
             }
             g_object_unref(raw(source))
         }

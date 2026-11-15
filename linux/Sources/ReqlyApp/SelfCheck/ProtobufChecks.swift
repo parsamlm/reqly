@@ -17,8 +17,8 @@ extension SelfCheck {
     /// body read as it; Protobuf Settings… opening Settings on the Protobuf page, with the folder,
     /// its count, the summary, and a file with a mistake under Problems once reloaded; then the
     /// folder removed, and both bodies by number again. Pictures of the body and the page in light
-    /// and dark. Every step fails on any warning from GTK, libadwaita or GLib but the one it gives
-    /// for choosing a folder with no file portal.
+    /// and dark. Every step fails on any warning from GTK, libadwaita or GLib but the ones it gives
+    /// for choosing a folder, or opening one, with no portal.
     func checkProtobuf() async throws {
         let session = try await session()
         try await until("the .proto files to be read", seconds: 10) { model.protobuf != nil }
@@ -152,27 +152,31 @@ extension SelfCheck {
     /// there's no file portal, or one older than version 3, as in the self-check's container. On a
     /// desktop the portal asks.
     static let noFolderPortal = "GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER is not supported by GtkFileChooserNativePortal"
+    /// What GTK says as Open Containing Folder finds no portal to open folders with, as in the
+    /// self-check's container, before it fails.
+    static let noOpenURIPortal = "Not a supported version of the OpenURI portal"
     /// What GTK 4.14 says, once for each of a few widgets, as Settings, which Reqly keeps, opens
     /// again after another window was active and a screen reader read Reqly's windows while it was
     /// closed: 6 times with Step 4's General and HTTPS pages alone, 8 with all four.
     static let settingsOpenedAgain = "gtk_at_context_set_accessible_role: assertion '!self->realized' failed"
 
     /// Runs `body`, and fails if GTK, libadwaita or GLib warned meanwhile, apart from GTK's for
-    /// choosing a folder with no file portal, and GTK 4.14's as Settings opened again, while
-    /// `opening` was, by the times GLib's messages give.
+    /// choosing a folder, or opening one, with no portal, and GTK 4.14's as Settings opened again,
+    /// while `opening` was, by the times GLib's messages give.
     private func withoutWarnings(
         during opening: () -> ClosedRange<String>?, _ body: () async throws -> Void
     ) async throws {
         let lines = try await standardError(during: body).lines
         let warnings = lines.filter { $0.contains("-WARNING") || $0.contains("-CRITICAL") }
-        let portal = warnings.filter { $0.contains(Self.noFolderPortal) }
+        let noPortal = [Self.noFolderPortal, Self.noOpenURIPortal]
+        let portal = warnings.filter { line in noPortal.contains { line.contains($0) } }
         let reopened = warnings.filter { line in
             guard line.contains(Self.settingsOpenedAgain), let opening = opening() else { return false }
             return Self.time(of: line).map(opening.contains) ?? false
         }
-        let others = warnings.filter { !$0.contains(Self.noFolderPortal) && !reopened.contains($0) }
-        if !portal.isEmpty {
-            note("GTK said, with no file portal here: “\(Self.noFolderPortal)…”")
+        let others = warnings.filter { !portal.contains($0) && !reopened.contains($0) }
+        for words in noPortal where portal.contains(where: { $0.contains(words) }) {
+            note("GTK said, with no portal here: “\(words)…”")
         }
         if !reopened.isEmpty {
             note("GTK said \(reopened.count) times as Settings opened again: “\(Self.settingsOpenedAgain)”")
@@ -263,6 +267,15 @@ extension SelfCheck {
         note("Protobuf Settings…: the page, \(folder.lastPathComponent), 1 file, “2 message types.”, its buttons named")
         try await settingsPictures("protobuf-page")
         try await atNarrowWidth { try await settingsPictures("protobuf-page-narrow") }
+
+        // Open Containing Folder, with no portal or file manager here: a toast says why it
+        // couldn't, and Reqly goes on.
+        emit(raw(source.open), "clicked")
+        let couldnt = "Reqly couldn't open the folder: "
+        try await until("Open Containing Folder's toast", seconds: 10) {
+            DetailsBlocks.lastToastWords?.hasPrefix(couldnt) == true
+        }
+        note("Open Containing Folder with nothing here to open folders: “\(DetailsBlocks.lastToastWords ?? "")”")
 
         try Data("syntax = \"proto3\";\nmessage Broken {\n  string name = ;\n}\n".utf8)
             .write(to: folder.appending(path: "broken.proto"))
