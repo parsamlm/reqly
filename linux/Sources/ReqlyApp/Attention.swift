@@ -11,8 +11,8 @@ import ReqlyModel
 /// say, so Reqly says it where you are: see ``AttentionWay``.
 struct Attention: Equatable, Sendable {
     enum Subject: Equatable, Sendable {
-        /// What a breakpoint holds: a request, by its method and URL, or a response, by its status
-        /// and reason.
+        /// What a breakpoint holds: a request, by its method and host, or a response, by its
+        /// status and reason.
         case paused(ExchangeID, breakpoint: String, message: String)
         case deviceWaiting(id: String, address: String)
     }
@@ -23,10 +23,18 @@ struct Attention: Equatable, Sendable {
     init(paused id: ExchangeID, _ edit: PausedEdit) {
         let message =
             switch edit.original {
-            case .request: [edit.method, edit.url].filter { !$0.isEmpty }.joined(separator: " ")
+            case .request: Self.request(method: edit.method, url: edit.url)
             case .response: [edit.status, edit.reason].filter { !$0.isEmpty }.joined(separator: " ")
             }
         subject = .paused(id, breakpoint: edit.breakpoint, message: message)
+    }
+
+    /// A held request's words: its method and its host, as “GET to example.com”. Not its URL,
+    /// which GNOME Shell shows as a link in a notification, where a click opens it in the browser
+    /// rather than showing the request.
+    static func request(method: String, url: String) -> String {
+        let host = URLComponents(string: url)?.host ?? ""
+        return [method, host.isEmpty ? "" : "to \(host)"].filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     /// A device that waits.

@@ -64,13 +64,20 @@ import Testing
             ])
     }
 
-    /// What needs you: a held request names its breakpoint, and says what waits; a device says
-    /// where it is; each has the button that shows it, and an ID of its own.
+    /// What needs you: a held request names its breakpoint, and says what waits, by its method and
+    /// host, with no URL for GNOME Shell to show as a link; a device says where it is; each has the
+    /// button that shows it, and an ID of its own.
     @Test func saysWhatNeedsYou() {
+        let forecast = "https://api.weatherly.dev/v2/forecast?days=3"
+        #expect(Attention.request(method: "GET", url: forecast) == "GET to api.weatherly.dev")
+        #expect(Attention.request(method: "POST", url: "http://127.0.0.1:8080/ok") == "POST to 127.0.0.1")
+        #expect(Attention.request(method: "GET", url: "/v2/forecast") == "GET")
+        #expect(Attention.request(method: "GET", url: "") == "GET")
         let request = Attention(
-            .paused(ExchangeID(rawValue: 7), breakpoint: "API", message: "GET https://api.weatherly.dev/v2/forecast"))
+            .paused(ExchangeID(rawValue: 7), breakpoint: "API", message: "GET to api.weatherly.dev"))
         #expect(request.title == "Request paused by breakpoint “API”")
-        #expect(request.body == "GET https://api.weatherly.dev/v2/forecast waits until you continue it.")
+        #expect(request.body == "GET to api.weatherly.dev waits until you continue it.")
+        #expect(!request.body.contains("://"))
         #expect(request.button == "Show")
         #expect(request.id == "paused-7")
         let response = Attention(.paused(ExchangeID(rawValue: 8), breakpoint: "Forecast", message: ""))

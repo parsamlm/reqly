@@ -356,11 +356,13 @@ extension SelfCheck {
             note("in a copy: \(line.trimmingCharacters(in: .whitespaces))")
         }
         let attention = Attention(
-            .paused(ExchangeID(rawValue: 999_998), breakpoint: "API", message: "GET http://127.0.0.1/ok"))
+            .paused(
+                ExchangeID(rawValue: 999_998), breakpoint: "API",
+                message: Attention.request(method: "GET", url: "http://127.0.0.1/ok")))
         defer { app.notified.removeAll { $0 == attention } }
         let (way, lines) = try await standardError { app.getAttention(attention, activeWindow: nil) }
         try require(way == .notification, "with no Reqly window active, the way was \(way)")
-        let logged = "Reqly: notification: \(attention.title). \(attention.body)"
+        let logged = "Reqly: notification: \(attention.title). GET to 127.0.0.1 waits until you continue it."
         try require(lines.contains(logged), "with no Reqly window active, Reqly wrote \(lines), not “\(logged)”")
         try require(app.notified.contains(attention), "the notification isn't kept to go once it's answered")
         let live = app.getAttention(attention, activeWindow: window.window)
