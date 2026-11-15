@@ -246,6 +246,9 @@ extension SelfCheck {
             // What a narrow window cuts short shows whole as its tooltip.
             let tooltip = string(gtk_widget_get_tooltip_text(window.statusLabel)) ?? ""
             try require(tooltip == capturing, "on \(desktop), its tooltip says \(tooltip)")
+            if desktop == "ubuntu:GNOME" {
+                try await checkNotesBeforeTheRest(said)
+            }
             try await setCapture(on: false)
             try require(statusLine == stopped, "on \(desktop), once stopped, it says \(statusLine)")
         }
@@ -263,6 +266,59 @@ extension SelfCheck {
         model.changed()
         note("once stopped, with neither terminal: \(statusLine)")
         try require(statusLine == "Not capturing · Port \(port)", "with neither terminal, it says \(statusLine)")
+    }
+
+    /// A note, Breakpoints', comes right after capturing's state, before the rest of what
+    /// capturing says, which is long: the window at 1213 pixels, as maximized on a 1280-pixel
+    /// screen, and at 360 pixels shows the state and the note whole, and cuts only the rest. The
+    /// window still fits, and the tooltip and screen readers have it all.
+    private func checkNotesBeforeTheRest(_ rest: String) async throws {
+        let window = window
+        let breakpointsOn = { self.model.rules?.set.kindsOn.contains(.breakpoint) == true }
+        try require(!breakpointsOn(), "Breakpoints are on as the step starts")
+        var width: Int32 = 0
+        var height: Int32 = 0
+        gtk_window_get_default_size(cast(window.window), &width, &height)
+        // As it was for the parts that follow, whatever comes of the step.
+        defer {
+            gtk_window_set_default_size(cast(window.window), width, height)
+            if breakpointsOn() {
+                activate("breakpoints")
+            }
+        }
+        activate("breakpoints")
+        try await until("Breakpoints to turn on") { breakpointsOn() }
+        let words = "Breakpoints on"
+        try await until("the status line's note") { statusLine.contains(" · \(words) · ") }
+        let line = statusLine
+        try require(
+            line == "Capturing on port \(model.port) · \(words) · \(rest)", "the status line says \(line)")
+        let tooltip = string(gtk_widget_get_tooltip_text(window.statusLabel)) ?? ""
+        try require(tooltip.hasPrefix(line + "\n"), "its tooltip says \(tooltip)")
+        // What shows, at least: the state, the note, and the ellipsis that cuts the rest.
+        let shortPart = "Capturing on port \(model.port) · \(words) · …"
+        var seen: [String] = []
+        for size: Int32 in [1213, 360] {
+            try await resizeWindow(window.window, to: size)
+            let label = window.statusLabel
+            let shown = gtk_widget_get_width(label)
+            let layout = gtk_widget_create_pango_layout(label, shortPart)
+            var needs: Int32 = 0
+            pango_layout_get_pixel_size(layout, &needs, nil)
+            g_object_unref(raw(layout))
+            try require(needs <= shown, "at \(size) pixels, the line cuts its note: \(needs) of \(shown) pixels")
+            let isCut = pango_layout_is_ellipsized(gtk_label_get_layout(cast(label))) != 0
+            try require(isCut, "at \(size) pixels, the rest isn't cut, in \(shown) pixels")
+            let fits = contentFits(window.window)
+            try require(fits.fits, "at \(size) pixels, the window needs \(fits.needs) pixels, has \(fits.has)")
+            let pictures = try await picturesInBothStyles(
+                of: window.window, settling: window.window, "status-notes-\(size)")
+            seen.append("\(size) px: \(shown) pixels for the line, \(needs) for the state and the note; \(pictures)")
+        }
+        activate("breakpoints")
+        try await until("Breakpoints to turn off") { !breakpointsOn() }
+        try await until("the status line's note to go") { !statusLine.contains(words) }
+        note("the note before the rest: \(seen.joined(separator: "; "))")
     }
 
     /// Settings › General says which desktop settings capturing changes, keeps you from a port out

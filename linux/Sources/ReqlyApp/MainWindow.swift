@@ -595,9 +595,7 @@ final class MainWindow {
             isFirstFocusDue = false
             giveFirstFocus()
         }
-        let line =
-            model.fileName.map { StatusLine(status: $0) }
-            ?? StatusLine(status: appModel.statusText, notes: appModel.statusNotes)
+        let line = model.fileName.map { StatusLine(status: $0) } ?? appModel.statusLine
         if line != statusWords {
             statusWords = line
             gtk_label_set_text(cast(statusLabel), line.text)

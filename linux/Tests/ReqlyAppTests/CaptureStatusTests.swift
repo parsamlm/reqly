@@ -34,6 +34,32 @@ import Testing
         #expect(Self.status(.capturing, proxySet: .gnome, chrome: .kde) == restart)
     }
 
+    /// Capturing's state apart from the rest, the desktop's proxy and what to do, which the status
+    /// line puts after its notes.
+    @Test func keepsTheStateApart() {
+        let gnome = CaptureStatus(
+            capture: .capturing, port: 9090, problem: nil, proxySet: .gnome, chrome: .gnome,
+            terminalsKeepingProxy: [], openedTerminalsKeepProxy: false)
+        #expect(gnome.parts.status == "Capturing on port 9090")
+        #expect(
+            gnome.parts.rest
+                == "Proxy set for GNOME · Apps keep connections they already had open, so restart Firefox to "
+                + "capture all of its traffic")
+        let stopped = CaptureStatus(
+            capture: .stopped, port: 9090, problem: nil, proxySet: [], chrome: .gnome,
+            terminalsKeepingProxy: ["Ptyxis"], openedTerminalsKeepProxy: false)
+        #expect(stopped.parts.status == "Not capturing · Port 9090")
+        #expect(stopped.parts.rest == "Ptyxis tabs opened while capturing still point at Reqly, so open a new window")
+        let unset = CaptureStatus(
+            capture: .capturing, port: 9090, problem: nil, proxySet: [], chrome: .gnome, terminalsKeepingProxy: [],
+            openedTerminalsKeepProxy: false)
+        #expect(unset.parts.status == "Capturing on port 9090" && unset.parts.rest == "Desktop proxy not set")
+        let problem = CaptureStatus(
+            capture: .stopped, port: 9090, problem: "Reqly couldn't start capturing.", proxySet: [], chrome: .gnome,
+            terminalsKeepingProxy: ["Ptyxis"], openedTerminalsKeepProxy: false)
+        #expect(problem.parts.status == "Reqly couldn't start capturing." && problem.parts.rest == nil)
+    }
+
     @Test func saysWhenTheDesktopsProxyIsLeftAlone() {
         #expect(Self.status(.capturing) == "Capturing on port 9090 · Desktop proxy not set")
     }
