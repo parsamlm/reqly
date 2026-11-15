@@ -278,7 +278,11 @@ final class HARExportDialog {
             isChoosing = false
             guard !isClosed else { return }
             showChoice()
-            guard let chosen else { return }
+            guard let chosen else {
+                // Export… went insensitive while GTK's dialog asked, which left the focus on nothing.
+                refocus(exportButton, in: dialog)
+                return
+            }
             let target = SessionWords.named(chosen, endingIn: ".har") {
                 FileManager.default.fileExists(atPath: $0.path)
             }
@@ -334,6 +338,8 @@ final class HARExportDialog {
                 cancelled: Task.isCancelled, listenedTo: model, shown: shown)
         }
         showChoice()
+        // Export… is off while it writes, so Cancel takes the focus, and Escape still stops it.
+        refocus(cancelButton, in: dialog)
     }
 
     /// The export ended: written, so the bar fills, then the dialog closes; or stopped, which says

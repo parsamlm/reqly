@@ -287,18 +287,30 @@ extension SelfCheck {
         let file = folder.appending(path: "All.har")
         try Data("an older HAR file".utf8).write(to: file)
         try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: file.path)
-        SaveTarget.standIn = { _, _ in file }
+        // GTK's file dialog closed without a file first: the dialog stays, Export… with the focus.
+        SaveTarget.standIn = { _, _ in nil }
         defer { SaveTarget.standIn = nil }
         let dialog = try await openExportDialog(window)
+        let root: Widget = cast(window.window)
+        let focused = { (widget: Widget) in gtk_root_get_focus(cast(root)) == widget }
+        emit(raw(dialog.exportButton), "clicked")
+        try await until("Export… to come back on, with the focus, once no file was chosen") {
+            gtk_widget_get_sensitive(dialog.exportButton) != 0 && focused(dialog.exportButton)
+        }
+        try require(!dialog.isClosed && !dialog.isExporting, "with no file chosen, the dialog closed or exported")
+        SaveTarget.standIn = { _, _ in file }
         gtk_check_button_set_active(cast(dialog.listCheck), 1)
         try require(dialog.choice == .list && dialog.chosen.count == 62, "the list isn't chosen, with its 62 requests")
-        // Heard as the label changes, with the bar's place then.
+        // Heard as the label changes, with the bar's place then, and where the focus is.
         let said = SaidInOrder()
         let fractions = SaidInOrder()
-        let (label, bar) = (dialog.progressLabel, dialog.progressBar)
+        let focus = SaidInOrder()
+        let (label, bar, cancel) = (dialog.progressLabel, dialog.progressBar, dialog.cancelButton)
         let handler = connect(raw(label), "notify::label") {
             said.all.append(string(gtk_label_get_text(cast(label))) ?? "")
             fractions.all.append(String(gtk_progress_bar_get_fraction(cast(bar))))
+            let other = gtk_root_get_focus(cast(root)).map { typeName(raw($0)) } ?? "nothing"
+            focus.all.append(focused(cancel) ? "Cancel" : other)
         }
         defer { g_signal_handler_disconnect(raw(label), handler) }
         emit(raw(dialog.exportButton), "clicked")
@@ -306,11 +318,13 @@ extension SelfCheck {
         let expected = ["0 of 62 requests", "25 of 62 requests", "50 of 62 requests", "62 of 62 requests"]
         try require(said.all.filter { expected.contains($0) } == expected, "the bar said \(said.all)")
         try require(fractions.all.last == "1.0", "the bar ended at \(fractions.all.last ?? "nothing")")
+        try require(focus.all.last == "Cancel", "while it wrote, the focus was on \(focus.all)")
         try require(try harEntries(file).count == 62, "the HAR file doesn't have the 62 requests")
         try requireAlone(file, mode: 0o640, startingWith: Data("{".utf8))
         note(
-            "Export as HAR… of the list over a file: “\(said.all.joined(separator: "”, “"))”; its 62 requests, "
-                + "mode 640, nothing beside it")
+            "Export as HAR… of the list over a file, once no file was chosen and Export… had the focus again: "
+                + "“\(said.all.joined(separator: "”, “"))”, Cancel with the focus; its 62 requests, mode 640, "
+                + "nothing beside it")
     }
 
     /// Cancel, as the export starts, and while it writes 20 MB of bodies: the old file stays whole,
