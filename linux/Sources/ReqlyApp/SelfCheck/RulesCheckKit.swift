@@ -53,6 +53,16 @@ enum RulesCheckKit {
             .first
     }
 
+    /// The windows that show now, Reqly's and GTK's own, such as a file dialog.
+    static func toplevels() -> [Widget] {
+        guard let list = gtk_window_get_toplevels() else { return [] }
+        return (0..<g_list_model_get_n_items(list)).compactMap { index in
+            guard let window = g_list_model_get_item(list, index) else { return nil }
+            g_object_unref(window)
+            return cast(window)
+        }
+    }
+
     static func toastWords(in window: Widget) -> [String] {
         descendants(of: window).filter { typeName(raw($0)) == "AdwToastWidget" }.flatMap { words(in: $0) }
     }

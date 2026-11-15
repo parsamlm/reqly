@@ -450,12 +450,67 @@ extension SelfCheck {
         let saveResponse = try present(editor.kindRows["save-response"], "Map Local has no Save the Response")
         try await until("Save the Response as a File… to show") { gtk_widget_get_visible(saveResponse) != 0 }
         await settle(rules.window)
+        // Saved where you choose, in your home folder, it's the file to answer with, with `~`.
+        let responses = URL(filePath: NSHomeDirectory()).appending(path: "Responses", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: responses, withIntermediateDirectories: true)
+        let before = Set(RulesCheckKit.toplevels())
+        emit(raw(saveResponse), "clicked")
+        var dialog: Widget?
+        try await until("the file dialog", seconds: 10) {
+            dialog = RulesCheckKit.toplevels().first { !before.contains($0) && gtk_widget_get_mapped($0) != 0 }
+            return dialog != nil
+        }
+        let chooser = try present(dialog, "no file dialog")
+        let suggested = takeString(gtk_file_chooser_get_current_name(cast(chooser))) ?? ""
+        try require(suggested == "json.json", "Save the Response suggests “\(suggested)”")
+        // GTK's own dialog, as Docker has no portal: once it has read its folder, the file in
+        // ~/Responses, then Save. Changing the folder while GTK 4.14 reads the first one makes it
+        // say it couldn't show it, in a window of its own, which goes.
+        await settle(chooser)
+        let target = g_file_new_for_path(responses.appending(path: "json.json").path)
+        _ = gtk_file_chooser_set_file(cast(chooser), target, nil)
+        g_object_unref(raw(target))
+        await settle(chooser)
+        try? await Task.sleep(for: .milliseconds(500))
+        for left in RulesCheckKit.toplevels() where typeName(raw(left)) == "GtkMessageDialog" {
+            gtk_window_destroy(cast(left))
+        }
+        gtk_dialog_response(cast(chooser), GTK_RESPONSE_ACCEPT.rawValue)
+        try await until("the file dialog to close", seconds: 5) {
+            !RulesCheckKit.toplevels().contains { $0 == chooser && gtk_widget_get_mapped($0) != 0 }
+        }
+        let fileRow = try present(editor.kindRows["file"], "Map Local has no File")
+        do {
+            try await until("the saved response to be the file to answer with", seconds: 10) {
+                RulesCheckKit.text(fileRow) == "~/Responses/json.json"
+            }
+        } catch {
+            let shown = RulesCheckKit.toplevels().filter { gtk_widget_get_mapped($0) != 0 }.map {
+                "\(typeName(raw($0))) “\(string(gtk_window_get_title(cast($0))) ?? "")”"
+            }
+            throw Failure("\(error); the file row says “\(RulesCheckKit.text(fileRow))”; windows: \(shown)")
+        }
+        let savedBody = try String(contentsOf: responses.appending(path: "json.json"), encoding: .utf8)
+        try require(savedBody.contains("Tehran"), "the saved response says “\(savedBody.prefix(40))”")
+        let type = RulesCheckKit.text(try present(editor.kindRows["type"], "no Content type"))
+        let status = adw_spin_row_get_value(cast(editor.kindRows["status"]))
+        try require(type == "application/json" && status == 200, "the saved response's type is \(type), \(status)")
+        await settle(rules.window)
         emit(raw(editor.cancelButton), "clicked")
         try await until("the editor to close") { rules.editor == nil }
 
         app.open([try Self.macSession()])
         try await until("Mac 1.0.reqly's window") { self.app.fileWindows.first?.list.total ?? 0 > 0 }
         let file = try present(app.fileWindows.first, "there's no file window")
+        // Ctrl+Alt+R, in the file's window, shows the live window's Rules window.
+        gtk_window_close(cast(rules.window))
+        try await until("the Rules window to close") { self.app.rulesWindow == nil }
+        await settle()
+        try FakeInput.press("Control_L", "Alt_L", "r", in: file.window)
+        try await until("Ctrl+Alt+R in a file's window to show Rules over the live window") {
+            self.app.rulesWindow.map { gtk_window_get_transient_for(cast($0.window)) == self.window.window } ?? false
+        }
+        await settle()
         let fileSession = try present(file.model.session, "the file has no session")
         let saved = try await newestRequest(fileSession) { $0.kind == .http && $0.status != nil }
         file.run(.addRule(.mapLocal), on: saved)
@@ -475,7 +530,9 @@ extension SelfCheck {
         try await until("the file's window to close") { self.app.fileWindows.isEmpty }
         await settle()
         note(
-            "Add Rule ▸ Map Local…: on a live request, Save the Response as a File…; on Mac 1.0.reqly's, "
+            "Add Rule ▸ Map Local…: on a live request, Save the Response as a File… saved json.json, the file to "
+                + "answer with, as ~/Responses/json.json, 200, application/json; Ctrl+Alt+R in a file's window showed "
+                + "Rules; on Mac 1.0.reqly's request, "
                 + "\(host)\(saved.path) in the live Rules window, with nothing to save")
     }
 
