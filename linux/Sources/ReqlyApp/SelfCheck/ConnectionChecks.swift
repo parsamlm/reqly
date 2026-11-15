@@ -489,7 +489,7 @@ extension SelfCheck {
     }
 
     /// The editor Settings › Connections shows, of `type`, once it shows.
-    private func shownEditor<Editor: ConnectionEditor>(
+    func shownEditor<Editor: ConnectionEditor>(
         _ page: ConnectionsPage, _ type: Editor.Type
     ) async throws -> Editor {
         try await until("the editor to show", seconds: 5) {

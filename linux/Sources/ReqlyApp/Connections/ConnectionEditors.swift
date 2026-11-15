@@ -27,7 +27,10 @@ struct ConnectionsContext {
         model.connections = state
     }
 
-    func back() {
+    /// Back to the page from `subpage`, once its change is saved: only while it's the one that
+    /// shows, as you may have gone back, closed Settings or opened another editor meanwhile.
+    func back(from subpage: SettingsSubpage) {
+        guard gtk_widget_get_mapped(subpage.page) != 0 else { return }
         adw_preferences_dialog_pop_subpage(cast(dialog))
     }
 }
@@ -170,11 +173,11 @@ final class UpstreamProxyEditor: ConnectionEditor {
             return
         }
         gtk_widget_set_sensitive(subpage.actionButton, 0)
-        let context = context
+        let (context, subpage) = (context, subpage)
         Task { [weak self] in
             do throws(Problem) {
                 context.use(try await context.session.setUpstreamProxy(draft, proxyPort: context.proxyPort))
-                context.back()
+                context.back(from: subpage)
             } catch {
                 self?.subpage.show(problem: error.message, canAct: true)
             }
@@ -221,11 +224,11 @@ final class ReverseProxyEditor: ConnectionEditor {
         if isNew {
             removeButton = nil
         } else {
-            let id = draft.id
+            let (id, subpage) = (draft.id, subpage)
             let remove = SettingsSubpage.removeGroup("Remove") {
                 Task {
                     context.use(await context.session.removeReverseProxy(id))
-                    context.back()
+                    context.back(from: subpage)
                 }
             }
             subpage.add(remove.group)
@@ -270,12 +273,12 @@ final class ReverseProxyEditor: ConnectionEditor {
     }
 
     func save() {
-        let (draft, context) = (draft, context)
+        let (draft, context, subpage) = (draft, context, subpage)
         gtk_widget_set_sensitive(subpage.actionButton, 0)
         Task { [weak self] in
             do throws(Problem) {
                 context.use(try await context.session.saveReverseProxy(draft, proxyPort: context.proxyPort))
-                context.back()
+                context.back(from: subpage)
             } catch {
                 self?.subpage.show(problem: error.message, canAct: true)
                 self?.subpage.show(note: nil)
@@ -362,7 +365,9 @@ final class ClientCertificateAdder: ConnectionEditor {
             showState(problem: problem)
             return
         }
-        let (files, hosts, password, context) = (files, hosts, SettingsSubpage.text(passwordRow), context)
+        let (files, hosts, password, context, subpage) = (
+            files, hosts, SettingsSubpage.text(passwordRow), context, subpage
+        )
         isAdding = true
         gtk_widget_set_sensitive(subpage.actionButton, 0)
         Task { [weak self] in
@@ -377,7 +382,7 @@ final class ClientCertificateAdder: ConnectionEditor {
                     self?.showState(problem: state.problem ?? "Reqly couldn't keep the certificate.")
                     return
                 }
-                context.back()
+                context.back(from: subpage)
             } catch {
                 self?.isAdding = false
                 self?.showState(problem: error.message)
@@ -405,11 +410,11 @@ final class CertificateHostsEditor: ConnectionEditor {
         hostsRow = SettingsSubpage.entry("Hosts")
         adw_preferences_group_add(cast(group), hostsRow)
         subpage.add(group)
-        let id = certificate.id
+        let (id, subpage) = (certificate.id, subpage)
         let remove = SettingsSubpage.removeGroup("Remove") {
             Task {
                 context.use(await context.session.removeClientCertificate(id))
-                context.back()
+                context.back(from: subpage)
             }
         }
         subpage.add(remove.group)
@@ -433,11 +438,11 @@ final class CertificateHostsEditor: ConnectionEditor {
         let hosts = SettingsSubpage.text(hostsRow)
         let list = HostList(hosts)
         guard list.problem == nil, !list.patterns.isEmpty, hosts != saved else { return }
-        let (id, context) = (id, context)
+        let (id, context, subpage) = (id, context, subpage)
         Task { [weak self] in
             do throws(Problem) {
                 context.use(try await context.session.setClientCertificateHosts(id, hosts: hosts))
-                context.back()
+                context.back(from: subpage)
             } catch {
                 self?.subpage.show(problem: error.message, canAct: true)
             }

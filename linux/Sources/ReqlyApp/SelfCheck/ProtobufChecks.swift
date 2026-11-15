@@ -315,8 +315,31 @@ extension SelfCheck {
         try await until("the menu's two types again", seconds: 10) {
             SelfCheck.entries(of: view.typeMenu.menu).contains("weatherly.v1.Forecast")
         }
+        try await checkProtobufSettingsOverAnEditor(page)
         try await closeSettingsDialog()
         return opening
+    }
+
+    /// Protobuf Settings… while Settings shows a Connections editor, as from another window's
+    /// message type menu: the editor goes, Settings shows its Protobuf page, and the keyboard's
+    /// focus stays off the Connections page.
+    private func checkProtobufSettingsOverAnEditor(_ protobuf: ProtobufPage) async throws {
+        let settings = try present(window.settings, "Settings isn't open")
+        let connections = try present(settings.connectionsPage, "Settings has no Connections page")
+        adw_preferences_dialog_set_visible_page_name(cast(settings.dialog), ConnectionsPage.name)
+        try await until("Connections to show", seconds: 5) { gtk_widget_get_mapped(connections.page) != 0 }
+        connections.addCertificate()
+        let adder = try await shownEditor(connections, ClientCertificateAdder.self)
+        // What the action does, from a window with no dialog over it.
+        window.showProtobufSettings()
+        try await until("the editor to go, and Protobuf to show", seconds: 5) {
+            connections.editor == nil && gtk_widget_get_mapped(adder.subpage.page) == 0
+                && gtk_widget_get_mapped(protobuf.page) != 0
+        }
+        await settle()
+        let hidden = [connections.addCertificateButton, connections.addReverseButton, connections.upstreamRow]
+        try require(!hidden.contains(where: focusIsIn), "the focus went to the hidden Connections page")
+        note("Protobuf Settings… over New Client Certificate: the editor went, and the Protobuf page shows")
     }
 
     /// The live window's details, showing `id`'s Response page, once its body shows.

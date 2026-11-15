@@ -95,10 +95,13 @@ enum ProtobufCommands {
 }
 
 extension MainWindow {
-    /// Protobuf Settings…: Settings, on its Protobuf page, over the live window.
+    /// Protobuf Settings…: Settings, on its Protobuf page, over the live window, with any editor
+    /// Settings showed, such as New Reverse Proxy, gone, as from another window's message type
+    /// menu while Settings is open.
     func showProtobufSettings() {
         showSettings()
         if let settings {
+            adw_preferences_dialog_pop_subpage(cast(settings.dialog))
             adw_preferences_dialog_set_visible_page_name(cast(settings.dialog), ProtobufPage.name)
         }
     }

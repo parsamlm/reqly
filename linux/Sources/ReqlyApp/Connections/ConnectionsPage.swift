@@ -252,8 +252,10 @@ final class ConnectionsPage {
 
     // MARK: - Editors
 
+    /// Pushes `editor` over the page, while the page shows: not once Settings has closed, or you
+    /// went to another page or editor, as while Add Reverse Proxy waited for the session.
     private func open(_ editor: any ConnectionEditor, from opener: Widget, fallback: Widget) {
-        guard let settings, self.editor == nil else { return }
+        guard let settings, settings.isShowing, self.editor == nil, gtk_widget_get_mapped(page) != 0 else { return }
         self.editor = editor
         // Held while the editor shows, as its row may go with what it showed.
         g_object_ref(raw(opener))
@@ -263,7 +265,8 @@ final class ConnectionsPage {
     }
 
     /// The editor has gone: the row or button that opened it has the focus again, or the group's
-    /// Add button once its row has gone.
+    /// Add button once its row has gone. Neither while the page doesn't show, as when Protobuf
+    /// Settings… took Settings to its Protobuf page.
     private func editorWent() {
         editor = nil
         let went = opener
@@ -272,8 +275,12 @@ final class ConnectionsPage {
         guard let went else { return }
         // Once the page is back, unless the row went meanwhile, and the reference held till then.
         idle { [weak self] in
-            if let settings = self?.settings {
-                refocus(SettingsLists.isShown(went.widget) ? went.widget : went.fallback, in: settings.dialog)
+            if let settings = self?.settings,
+                let focus = [went.widget, went.fallback].first(where: {
+                    SettingsLists.isShown($0) && gtk_widget_get_mapped($0) != 0
+                })
+            {
+                refocus(focus, in: settings.dialog)
             }
             g_object_unref(raw(went.widget))
             return false
