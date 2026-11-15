@@ -283,6 +283,7 @@ final class AppModel {
     func openConnections(_ session: SessionHost) async {
         connections = await session.openConnections(
             folders.connectionsFile, secrets: folders.secretsFile, protectsSecrets: options.secretsStandIn == nil)
+        followCapturingForConnections()
     }
 
     /// A device's question was answered, or the devices read again: who still waits. There's no

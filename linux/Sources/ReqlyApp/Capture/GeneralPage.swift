@@ -8,10 +8,12 @@ extension SettingsDialog {
     static let ports = 1024...65535
 
     /// Settings › General: the port Reqly captures on, whether capturing starts when Reqly opens,
-    /// and which of your desktop's proxy settings it changes. Each change is saved at once.
+    /// and which of your desktop's proxy settings it changes. Each change is saved at once, but a
+    /// port a reverse proxy listens on, which Reqly refuses, as the Mac does.
     func generalPage() -> Widget {
         let page = adw_preferences_page_new()!
         adw_preferences_page_set_title(cast(page), "General")
+        adw_preferences_page_set_name(cast(page), "general")
         adw_preferences_page_set_icon_name(cast(page), "preferences-system-symbolic")
         let capture = adw_preferences_group_new()!
         adw_preferences_group_set_title(cast(capture), "Capture")
@@ -24,15 +26,34 @@ extension SettingsDialog {
         adw_spin_row_set_update_policy(cast(port), GTK_UPDATE_IF_VALID)
         adw_spin_row_set_value(cast(port), Double(model.settings.proxyPort))
         showPort(port, problem: nil)
+        // Each check counts up, so only the latest answer shows.
+        let checks = CheckCount()
         connect(port, "changed") { [weak self] in
-            let isPort = Int(string(gtk_editable_get_text(cast(port))) ?? "").map(Self.ports.contains) ?? false
-            let problem = "Enter a port from \(Self.ports.lowerBound) to \(Self.ports.upperBound)."
-            self?.showPort(port, problem: isPort ? nil : problem)
+            guard let self else { return }
+            let check = checks.next()
+            let text = string(gtk_editable_get_text(cast(port))) ?? ""
+            if let problem = ConnectionWords.portProblem(text, ports: Self.ports) {
+                showPort(port, problem: problem)
+                return
+            }
+            showPort(port, problem: nil)
+            // A reverse proxy may listen on it, as only the live session knows.
+            checkPort(text) { [weak self] _, problem in
+                guard checks.value == check, let problem else { return }
+                self?.showPort(port, problem: problem)
+            }
         }
         connect(port, "notify::value") { [weak self] in
+            guard let self else { return }
+            let check = checks.next()
             let value = Int(adw_spin_row_get_value(cast(port)))
-            self?.save { $0.proxyPort = value }
-            self?.showPort(port, problem: nil)
+            checkPort(String(value)) { [weak self] usable, problem in
+                guard checks.value == check else { return }
+                if usable != nil {
+                    self?.save { $0.proxyPort = value }
+                }
+                self?.showPort(port, problem: problem)
+            }
         }
         adw_preferences_group_add(cast(capture), port)
 
@@ -85,6 +106,21 @@ extension SettingsDialog {
             }
         }
         adw_action_row_set_subtitle(cast(row), subtitle)
+    }
+
+    /// Asks the live session whether Reqly can capture on the port typed, a number from 1024 to
+    /// 65535 that no reverse proxy uses, as the Mac checks it, then runs `body` with the port, or
+    /// with why not. Before the session has opened, only the number is checked.
+    private func checkPort(_ text: String, _ body: @escaping @MainActor (Int?, String?) -> Void) {
+        guard let session = model.session else {
+            let problem = ConnectionWords.portProblem(text, ports: Self.ports)
+            body(problem == nil ? Int(text.trimmingCharacters(in: .whitespaces)) : nil, problem)
+            return
+        }
+        Task {
+            let checked = await session.checkProxyPort(text)
+            body(checked.port, checked.problem)
+        }
     }
 
     private func save(_ change: (inout AppSettings) -> Void) {
