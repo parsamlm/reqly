@@ -442,7 +442,10 @@ extension SelfCheck {
                 && gtk_widget_get_mapped(page.banner.widget) != 0,
             "a change saved hid the secrets' problem: “\(page.banner.title ?? "")”")
         note("switched off and on, which saves Connections.json: the banner stays, as the secrets weren't read")
-        try kept.write(to: file)
+
+        // The key back as a debug build kept it, its chain in an array, which Linux's release
+        // program still reads: in XML, as that program can't write an array.
+        try Self.keepChainsInArrays(kept, to: file)
         let settings = try present(window.settings, "Settings isn't open")
         adw_preferences_dialog_set_visible_page_name(cast(settings.dialog), "general")
         try await until("General to show", seconds: 5) { gtk_widget_get_mapped(page.page) == 0 }
@@ -453,7 +456,33 @@ extension SelfCheck {
         try await until("the certificate's key to be back", seconds: 5) {
             row.lineTexts.last?.hasPrefix("Issued by") == true && gtk_widget_get_visible(row.warning) == 0
         }
-        note("back on the page, the connections opened again: no banner, the key back")
+        note("back on the page, the connections opened again: no banner, the key back, its chain read from an array")
+    }
+
+    /// Writes the secrets stand-in `kept` holds to `file`, with each certificate's key as builds
+    /// before Linux's own form kept it: its chain in an array under "chain", in an XML property
+    /// list, where Linux keeps each certificate under "chain0", "chain1" and on.
+    static func keepChainsInArrays(_ kept: Data, to file: URL) throws {
+        var secrets = try JSONDecoder().decode([String: String].self, from: kept)
+        for (name, value) in secrets where name.hasPrefix("Reqly Client Certificate/") {
+            guard let data = Data(base64Encoded: value),
+                let list = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Data],
+                let key = list["key"]
+            else { throw Failure("the certificate's key isn't kept as Linux keeps it") }
+            let chain = (0..<list.count - 1).compactMap { list["chain\($0)"] }
+            guard !chain.isEmpty, chain.count == list.count - 1 else {
+                throw Failure("the certificate's chain isn't kept as Linux keeps it: \(list.keys.sorted())")
+            }
+            let items = chain.map { "<data>\($0.base64EncodedString())</data>" }.joined()
+            let xml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+                <plist version="1.0"><dict><key>chain</key><array>\(items)</array>\
+                <key>key</key><data>\(key.base64EncodedString())</data></dict></plist>
+                """
+            secrets[name] = Data(xml.utf8).base64EncodedString()
+        }
+        try JSONEncoder().encode(secrets).write(to: file)
     }
 
     private func removeTheCertificate(_ page: ConnectionsPage) async throws {
