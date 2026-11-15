@@ -29,32 +29,18 @@ extension MainWindow {
     /// 2026-11-14 at 09.41.reqly"; then saves the window's session there.
     func saveSession() {
         guard model.session != nil, hasRequests else { return }
-        let alert: Widget = cast(adw_alert_dialog_new(SessionWords.saveTitle, SessionWords.saveBody))
-        let rows = gtk_list_box_new()!
-        gtk_widget_add_css_class(rows, "boxed-list")
-        gtk_list_box_set_selection_mode(cast(rows), GTK_SELECTION_NONE)
-        let hides = adw_switch_row_new()!
-        adw_preferences_row_set_title(cast(hides), SessionWords.hideSecrets)
-        adw_switch_row_set_active(cast(hides), cBool(model.settings.hidesSecretsInSessions))
-        gtk_list_box_append(cast(rows), hides)
-        adw_alert_dialog_set_extra_child(cast(alert), rows)
-        adw_alert_dialog_add_response(cast(alert), "cancel", "Cancel")
-        adw_alert_dialog_add_response(cast(alert), "save", "Save…")
-        adw_alert_dialog_set_response_appearance(cast(alert), "save", ADW_RESPONSE_SUGGESTED)
-        adw_alert_dialog_set_default_response(cast(alert), "save")
-        adw_alert_dialog_set_close_response(cast(alert), "cancel")
-        connect(alert, "response") { [weak self] (arguments: Arguments) in
-            guard arguments.string(1) == "save", let self else { return }
-            let hidesSecrets = adw_switch_row_get_active(cast(hides)) != 0
-            do {
-                try model.changeSettings { $0.hidesSecretsInSessions = hidesSecrets }
-            } catch {
-                AppLog.write("couldn't keep Save Session's choice: \(error)")
-            }
-            Task { await self.chooseWhereToSave(hidingSecrets: hidesSecrets) }
+        SaveSessionQuestion.show(over: self)
+    }
+
+    /// Save… in Save Session…'s question: its switch is remembered, then GTK's file dialog asks
+    /// where.
+    func saveSessionChosen(hidingSecrets: Bool) {
+        do {
+            try model.changeSettings { $0.hidesSecretsInSessions = hidingSecrets }
+        } catch {
+            AppLog.write("couldn't keep Save Session's choice: \(error)")
         }
-        connect(alert, "closed") { [weak self] in self?.keepFocusAfterDialog() }
-        adw_dialog_present(cast(alert), window)
+        Task { await chooseWhereToSave(hidingSecrets: hidingSecrets) }
     }
 
     /// Whether the window's session has requests to save or export.
@@ -86,6 +72,8 @@ extension MainWindow {
             let alert: Widget = cast(
                 adw_alert_dialog_new(SessionWords.saveFailed, SessionWords.saveProblem(error.message)))
             adw_alert_dialog_add_response(cast(alert), "close", "Close")
+            adw_alert_dialog_set_default_response(cast(alert), "close")
+            adw_alert_dialog_set_close_response(cast(alert), "close")
             connect(alert, "closed") { [weak self] in self?.keepFocusAfterDialog() }
             adw_dialog_present(cast(alert), window)
             return false
@@ -104,7 +92,7 @@ extension MainWindow {
             }
             guard !isClosed, visibleDialog(over: window) == nil else { return }
             let chosen = summary.flatMap { $0.kind == .http ? (id: $0.id, host: $0.host) : nil }
-            HARExportDialog(window: self, session: session, rows: rows, selected: chosen).present()
+            HARExportDialog.show(over: self, session: session, rows: rows, selected: chosen)
         }
     }
 

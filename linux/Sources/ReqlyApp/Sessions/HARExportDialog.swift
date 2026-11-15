@@ -14,6 +14,8 @@ import ReqlyModel
 /// The file is written beside the one you chose, under a short hidden name, then renamed over it,
 /// with the old file's permissions: the old file stays whole until the new one is, and a failure
 /// or Cancel leaves it as it was. See ``BesideTheFile``.
+///
+/// Each window keeps its own, made the first time and shown again each time: see ``KeptDialogs``.
 @MainActor
 final class HARExportDialog {
     /// What the dialog exports.
@@ -22,15 +24,19 @@ final class HARExportDialog {
     }
 
     let dialog: Widget
-    private unowned let window: MainWindow
-    private let session: SessionHost
+    /// The window it's over, while it lives.
+    private weak var window: MainWindow?
+    /// The window's session, which it doesn't keep after the window has gone.
+    private weak var session: SessionHost?
     /// The rows the list shows that a HAR file can hold, in order, and how many encrypted
     /// connections it shows besides.
-    private let readable: [ExchangeID]
-    private let encrypted: Int
+    private var readable: [ExchangeID] = []
+    private var encrypted = 0
     /// The request the dialog was opened on, when a HAR file can hold it, and its host.
-    private let selected: (id: ExchangeID, host: String)?
-    let selectedCheck: Widget?
+    private var selected: (id: ExchangeID, host: String)?
+    private let selectedRow: Widget
+    let selectedCheck: Widget
+    private let listRow: Widget
     let listCheck: Widget
     let bodiesRow: Widget
     let hidesRow: Widget
@@ -47,30 +53,37 @@ final class HARExportDialog {
     private let page: Widget
     let cancelButton: Widget
     let exportButton: Widget
-    /// While the file dialog is open, and while the export runs: where to, and how many.
+    /// While the file dialog is open, and while the export runs.
     private var isChoosing = false
     private var export: Task<Void, Never>?
     private var total = 0
     private var listener: Int?
-    /// Whether the dialog has closed: what its tasks finish later doesn't touch it.
-    private(set) var isClosed = false
+    /// Whether the dialog has closed, until it shows again: what its tasks finish meanwhile
+    /// changes nothing in it, nor does an export that ends once it has shown again.
+    private(set) var isClosed = true
+    private var shownTimes = 0
 
-    /// The dialogs that show, kept until they close, the latest last, as the self-check finds them.
-    private(set) static var shown: [HARExportDialog] = []
+    /// The dialog shown last, and how many times one has shown, for the self-check.
+    private(set) static weak var current: HARExportDialog?
+    private(set) static var presentations = 0
 
-    init(
-        window: MainWindow, session: SessionHost, rows: (readable: [ExchangeID], encrypted: Int),
+    /// Shows `window`'s Export as HAR…, made the first time, on `rows`, with `selected` chosen
+    /// when a HAR file can hold it.
+    static func show(
+        over window: MainWindow, session: SessionHost, rows: (readable: [ExchangeID], encrypted: Int),
         selected: (id: ExchangeID, host: String)?
     ) {
+        let kept = KeptDialogs.dialog(of: window) { HARExportDialog(window: window, session: session) }
+        kept.prepare(session: session, rows: rows, selected: selected)
+        kept.present()
+    }
+
+    private init(window: MainWindow, session: SessionHost) {
         self.window = window
         self.session = session
-        readable = rows.readable
-        encrypted = rows.encrypted
-        self.selected = selected
-        let settings = window.model.settings
 
         dialog = cast(adw_dialog_new())
-        // Held until this object goes, so its widgets are there for the tasks that finish later.
+        // Kept for as long as its window is: see KeptDialogs.
         g_object_ref_sink(raw(dialog))
         adw_dialog_set_title(cast(dialog), SessionWords.exportTitle)
         adw_dialog_set_content_width(cast(dialog), 500)
@@ -100,11 +113,8 @@ final class HARExportDialog {
             adw_preferences_group_add(cast(what), row)
             return (row, check)
         }
-        let selectedRow = selected.map { _ in checkRow(SessionWords.selectedRequest, joining: nil) }
-        selectedCheck = selectedRow?.check
-        listCheck = checkRow(SessionWords.allRequests(readable.count), joining: selectedRow?.check).check
-        // The request it was opened on, as on the Mac, or else the list.
-        gtk_check_button_set_active(cast(selectedCheck ?? listCheck), 1)
+        (selectedRow, selectedCheck) = checkRow(SessionWords.selectedRequest, joining: nil)
+        (listRow, listCheck) = checkRow(SessionWords.allRequests(0), joining: selectedCheck)
         encryptedNote = DetailsBlocks.note(SessionWords.encryptedNote)
         gtk_widget_set_margin_top(encryptedNote, 12)
         adw_preferences_group_add(cast(what), encryptedNote)
@@ -113,10 +123,8 @@ final class HARExportDialog {
         let how = adw_preferences_group_new()!
         bodiesRow = adw_switch_row_new()
         adw_preferences_row_set_title(cast(bodiesRow), SessionWords.includeBodies)
-        adw_switch_row_set_active(cast(bodiesRow), cBool(settings.harIncludesResponseBodies))
         hidesRow = adw_switch_row_new()
         adw_preferences_row_set_title(cast(hidesRow), SessionWords.hideSecrets)
-        adw_switch_row_set_active(cast(hidesRow), cBool(settings.hidesSecretsInHar))
         adw_preferences_group_add(cast(how), bodiesRow)
         adw_preferences_group_add(cast(how), hidesRow)
         let note = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10)!
@@ -150,13 +158,10 @@ final class HARExportDialog {
         gtk_widget_add_css_class(progressLabel, "numeric")
         gtk_box_append(cast(progressBox), progressBar)
         gtk_box_append(cast(progressBox), progressLabel)
-        gtk_widget_set_visible(progressBox, 0)
         problem = HTTPSWidgets.message("error")
         gtk_box_append(cast(below), progressBox)
-        gtk_widget_set_visible(below, 0)
         problemGroup = adw_preferences_group_new()
         adw_preferences_group_add(cast(problemGroup), problem)
-        gtk_widget_set_visible(problemGroup, 0)
         for group in [problemGroup, what, how] {
             adw_preferences_page_add(cast(page), cast(group))
         }
@@ -167,32 +172,66 @@ final class HARExportDialog {
         adw_toolbar_view_add_bottom_bar(cast(toolbar), below)
         adw_dialog_set_child(cast(dialog), toolbar)
         adw_dialog_set_default_widget(cast(dialog), exportButton)
-        adw_dialog_set_focus(cast(dialog), exportButton)
 
         connect(cancelButton, "clicked") { [weak self] in self?.close() }
         connect(exportButton, "clicked") { [weak self] in self?.chooseFile() }
-        for check in [selectedCheck, listCheck].compactMap({ $0 }) {
+        for check in [selectedCheck, listCheck] {
             connect(check, "toggled") { [weak self] in self?.showChoice() }
         }
         connect(hidesRow, "notify::active") { [weak self] in self?.showWarning() }
         connect(dialog, "closed") { [weak self] in self?.closed() }
-        showChoice()
-        showWarning()
     }
 
     isolated deinit {
         g_object_unref(raw(dialog))
     }
 
-    /// Shows the dialog over its window.
-    func present() {
-        Self.shown.append(self)
-        adw_dialog_present(cast(dialog), window.window)
+    /// Ready to show again, on `rows` and `selected`: its switches as you left them, nothing
+    /// exporting, and nothing said of the last time.
+    private func prepare(
+        session: SessionHost, rows: (readable: [ExchangeID], encrypted: Int), selected: (id: ExchangeID, host: String)?
+    ) {
+        self.session = session
+        readable = rows.readable
+        encrypted = rows.encrypted
+        self.selected = selected
+        adw_preferences_row_set_title(cast(listRow), SessionWords.allRequests(readable.count))
+        setAccessibleLabel(listCheck, SessionWords.allRequests(readable.count))
+        gtk_widget_set_visible(selectedRow, cBool(selected != nil))
+        // The request it was opened on, as on the Mac, or else the list.
+        gtk_check_button_set_active(cast(selected != nil ? selectedCheck : listCheck), 1)
+        if let settings = window?.model.settings {
+            adw_switch_row_set_active(cast(bodiesRow), cBool(settings.harIncludesResponseBodies))
+            adw_switch_row_set_active(cast(hidesRow), cBool(settings.hidesSecretsInHar))
+        }
+        for widget in [selectedCheck, listCheck, bodiesRow, hidesRow] {
+            gtk_widget_set_sensitive(widget, 1)
+        }
+        total = 0
+        isChoosing = false
+        HTTPSWidgets.say(problem, nil)
+        gtk_widget_set_visible(problemGroup, 0)
+        gtk_widget_set_visible(progressBox, 0)
+        gtk_widget_set_visible(below, 0)
+        adw_preferences_page_scroll_to_top(cast(page))
+        showChoice()
+        showWarning()
+    }
+
+    /// Shows the dialog over its window, with the keyboard's focus on Export….
+    private func present() {
+        guard let window else { return }
+        isClosed = false
+        shownTimes += 1
+        Self.current = self
+        Self.presentations += 1
+        presentKept(dialog, over: window.window)
+        adw_dialog_set_focus(cast(dialog), exportButton)
     }
 
     /// What's chosen now.
     var choice: Choice {
-        selectedCheck.map { gtk_check_button_get_active(cast($0)) != 0 } == true ? .selected : .list
+        selected != nil && gtk_check_button_get_active(cast(selectedCheck)) != 0 ? .selected : .list
     }
 
     /// The requests the choice exports.
@@ -218,7 +257,7 @@ final class HARExportDialog {
     /// Export…: the switches are remembered, then GTK's file dialog asks where, starting from the
     /// request's host or Reqly, and the time. Closed without choosing, this dialog stays.
     private func chooseFile() {
-        guard !isChoosing, export == nil, !chosen.isEmpty else { return }
+        guard let window, !isChoosing, export == nil, !chosen.isEmpty else { return }
         let includesBodies = adw_switch_row_get_active(cast(bodiesRow)) != 0
         let hides = adw_switch_row_get_active(cast(hidesRow)) != 0
         do {
@@ -249,22 +288,23 @@ final class HARExportDialog {
 
     /// Exports `ids` to `target`, through a hidden file beside it, and shows how far it's got.
     func start(_ ids: [ExchangeID], to target: URL, includesBodies: Bool, hidesSecrets: Bool) {
-        guard export == nil else { return }
+        guard let window, let session, export == nil, !isClosed else { return }
         total = ids.count
         HTTPSWidgets.say(problem, nil)
         gtk_widget_set_visible(problemGroup, 0)
         showProgress(done: 0)
         gtk_widget_set_visible(progressBox, 1)
         gtk_widget_set_visible(below, 1)
-        for widget in [selectedCheck, listCheck, bodiesRow, hidesRow].compactMap({ $0 }) {
+        for widget in [selectedCheck, listCheck, bodiesRow, hidesRow] {
             gtk_widget_set_sensitive(widget, 0)
         }
-        listener = window.model.listen { [weak self] event in
+        let model = window.model
+        listener = model.listen { [weak self] event in
             guard let self, export != nil, case .exportProgress(let done, _) = event else { return }
             showProgress(done: done)
         }
         let copy = BesideTheFile.copy(for: target)
-        let session = session
+        let shown = shownTimes
         export = Task { [weak self] in
             var failure: String?
             do {
@@ -291,23 +331,27 @@ final class HARExportDialog {
                 failure: failure.map {
                     $0.replacingOccurrences(of: copy.lastPathComponent, with: target.lastPathComponent)
                 },
-                cancelled: Task.isCancelled)
+                cancelled: Task.isCancelled, listenedTo: model, shown: shown)
         }
         showChoice()
     }
 
     /// The export ended: written, so the bar fills, then the dialog closes; or stopped, which says
-    /// why, unless you cancelled it.
-    private func finished(failure: String?, cancelled: Bool) {
+    /// why, unless you cancelled it. Once the dialog has shown again, only Export… comes back on.
+    private func finished(failure: String?, cancelled: Bool, listenedTo model: SessionModel, shown: Int) {
         if let listener {
-            window.model.stopListening(listener)
+            model.stopListening(listener)
             self.listener = nil
         }
         export = nil
         guard !isClosed else { return }
+        guard shown == shownTimes else {
+            showChoice()
+            return
+        }
         if let failure {
             gtk_widget_set_visible(progressBox, 0)
-            for widget in [selectedCheck, listCheck, bodiesRow, hidesRow].compactMap({ $0 }) {
+            for widget in [selectedCheck, listCheck, bodiesRow, hidesRow] {
                 gtk_widget_set_sensitive(widget, 1)
             }
             showChoice()
@@ -323,7 +367,7 @@ final class HARExportDialog {
         showProgress(done: total)
         timeout(350) { [weak self] in
             guard let self, !isClosed else { return false }
-            window.toast(SessionWords.exported)
+            window?.toast(SessionWords.exported)
             close()
             return false
         }
@@ -344,11 +388,89 @@ final class HARExportDialog {
         adw_dialog_close(cast(dialog))
     }
 
+    /// The dialog has closed: an export still running stops.
     private func closed() {
         isClosed = true
         export?.cancel()
-        Self.shown.removeAll { $0 === self }
-        window.keepFocusAfterDialog()
+        window?.keepFocusAfterDialog()
+    }
+}
+
+/// Save Session…'s question, over a window: whether to hide Authorization headers and cookies,
+/// remembered, off at first, then Save…, which asks where with GTK's file dialog. Each window keeps
+/// its own, made the first time and shown again each time: see ``KeptDialogs``.
+@MainActor
+final class SaveSessionQuestion {
+    let alert: Widget
+    let hides: Widget
+    private weak var window: MainWindow?
+
+    /// Shows `window`'s question, made the first time, its switch as you last left it.
+    static func show(over window: MainWindow) {
+        let kept = KeptDialogs.dialog(of: window) { SaveSessionQuestion(window: window) }
+        adw_switch_row_set_active(cast(kept.hides), cBool(window.model.settings.hidesSecretsInSessions))
+        presentKept(kept.alert, over: window.window)
+    }
+
+    private init(window: MainWindow) {
+        self.window = window
+        alert = cast(adw_alert_dialog_new(SessionWords.saveTitle, SessionWords.saveBody))
+        // Kept for as long as its window is: see KeptDialogs.
+        g_object_ref_sink(raw(alert))
+        let rows = gtk_list_box_new()!
+        gtk_widget_add_css_class(rows, "boxed-list")
+        gtk_list_box_set_selection_mode(cast(rows), GTK_SELECTION_NONE)
+        hides = adw_switch_row_new()
+        adw_preferences_row_set_title(cast(hides), SessionWords.hideSecrets)
+        gtk_list_box_append(cast(rows), hides)
+        adw_alert_dialog_set_extra_child(cast(alert), rows)
+        adw_alert_dialog_add_response(cast(alert), "cancel", "Cancel")
+        adw_alert_dialog_add_response(cast(alert), "save", "Save…")
+        adw_alert_dialog_set_response_appearance(cast(alert), "save", ADW_RESPONSE_SUGGESTED)
+        adw_alert_dialog_set_default_response(cast(alert), "save")
+        adw_alert_dialog_set_close_response(cast(alert), "cancel")
+        connect(alert, "response") { [weak self] (arguments: Arguments) in
+            guard arguments.string(1) == "save", let self, let window = self.window else { return }
+            window.saveSessionChosen(hidingSecrets: adw_switch_row_get_active(cast(hides)) != 0)
+        }
+        connect(alert, "closed") { [weak self] in self?.window?.keepFocusAfterDialog() }
+    }
+
+    isolated deinit {
+        g_object_unref(raw(alert))
+    }
+}
+
+/// The dialogs a window keeps, made the first time they show and shown again each time, rather
+/// than freed as they close: Export as HAR… and Save Session…'s question. Each opens GTK's file
+/// dialog while it shows, or as it closes, and once GTK's file dialog has been answered over such
+/// a dialog, freeing that dialog leaves GTK or libadwaita with something of it, which the window's
+/// next change of width that crosses a breakpoint reaches, and Reqly crashes: found with GTK
+/// 4.14, 4.18 and 4.22. A window's dialogs go once it has closed.
+@MainActor
+enum KeptDialogs {
+    /// A window's dialog, which doesn't keep the window.
+    private final class Entry {
+        weak var window: MainWindow?
+        let dialog: AnyObject
+
+        init(window: MainWindow, dialog: AnyObject) {
+            self.window = window
+            self.dialog = dialog
+        }
+    }
+
+    private static var kept: [Entry] = []
+
+    /// `window`'s dialog of type `Dialog`, made with `make` the first time.
+    static func dialog<Dialog: AnyObject>(of window: MainWindow, _ make: () -> Dialog) -> Dialog {
+        kept.removeAll { $0.window?.isClosed ?? true }
+        if let found = kept.first(where: { $0.window === window && $0.dialog is Dialog })?.dialog as? Dialog {
+            return found
+        }
+        let made = make()
+        kept.append(Entry(window: window, dialog: made))
+        return made
     }
 }
 
