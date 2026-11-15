@@ -52,6 +52,36 @@ import Testing
             protectsSecrets: false)
     }
 
+    #if os(Linux)
+        /// Linux opens the connections again as Settings › Connections shows after a reading that
+        /// failed: a certificate whose key it can read again is no longer missing, and one whose
+        /// key has gone is.
+        @Test func opensTheConnectionsAgainAfterAReadingThatFailed() async throws {
+            let folder = SessionAPITests.folder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let host = try await Self.open(folder)
+            _ = await Self.openConnections(host, in: folder)
+            let pem = folder.appending(path: "client.pem")
+            try Data((ConnectionsTests.certificate + ConnectionsTests.key).utf8).write(to: pem)
+            var state = try await host.addClientCertificate(files: [pem], hosts: "api.bank.dev")
+            #expect(state.clientCertificates.map(\.isMissing) == [false])
+            let secrets = folder.appending(path: "Secrets.json")
+            let kept = try Data(contentsOf: secrets)
+            try Data("not the secrets".utf8).write(to: secrets)
+            state = await Self.openConnections(host, in: folder)
+            #expect(state.problem?.hasPrefix("Reqly couldn't read the passwords and keys it keeps.") == true)
+            #expect(state.clientCertificates.map(\.isMissing) == [true])
+            try kept.write(to: secrets)
+            state = await Self.openConnections(host, in: folder)
+            #expect(state.problem == nil)
+            #expect(state.clientCertificates.map(\.isMissing) == [false])
+            try Data("{}".utf8).write(to: secrets)
+            state = await Self.openConnections(host, in: folder)
+            #expect(state.problem == nil && state.clientCertificates.map(\.isMissing) == [true])
+            await host.close()
+        }
+    #endif
+
     /// A system with no adb, which keeps ports below 1024 for administrators, as Linux does.
     @Test func takesAdbAndTheLowestPortFromTheSystemsParts() async throws {
         let folder = SessionAPITests.folder()

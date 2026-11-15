@@ -31,6 +31,13 @@ struct ConnectionsBook {
     ) {
         file = url
         self.secretFile = secretFile
+        #if os(Linux)
+            // Linux opens them again as Settings › Connections shows after a reading that failed,
+            // as when your keyring stayed locked, so a certificate whose key it reads now isn't
+            // missing any more. Windows and the Mac open them once.
+            missing = []
+            identities = [:]
+        #endif
         let read = ConnectionsFile.load(from: url)
         contents = read.contents
         problem = read.problem
