@@ -257,11 +257,17 @@ final class App {
 
     /// Shows the live window, made the first time, brought back once it was closed, or brought to
     /// the front, as every command for the live session does first, and returns it; while Reqly
-    /// quits, nothing.
+    /// quits, nothing. Shown behind another Reqly window, which asked for it, it gets a token to
+    /// come to the front with first: see ``ActivationToken``. A launch or a notification brings
+    /// its own.
     @discardableResult
     func presentLive() -> MainWindow? {
         guard !isQuitting else { return nil }
         if let liveWindow {
+            let isBehind = activeReqlyWindow.map { $0 != liveWindow.window } ?? false
+            if gtk_widget_get_mapped(liveWindow.window) != 0, isBehind {
+                ActivationToken.handOver(to: liveWindow.window)
+            }
             liveWindow.present()
             return liveWindow
         }

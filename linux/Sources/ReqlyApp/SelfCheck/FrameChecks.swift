@@ -164,8 +164,9 @@ extension SelfCheck {
     }
 
     /// A file's window, Mac 1.0.reqly's: its name as its title, no capture switch or Rules button,
-    /// Show Live Traffic in its main menu, saving and exporting on, the Request menu's entries in
-    /// its rows' menu, and Ctrl+W, pressed, closes it, but not the live window.
+    /// saving and exporting on, the Request menu's entries in its rows' menu, Show Live Traffic in
+    /// its main menu, which brings the live window to the front, and Ctrl+W, pressed, closes it,
+    /// but not the live window.
     private func checkFileWindow(_ window: MainWindow) async throws {
         app.open([try Self.macSession()])
         try await until("Mac 1.0.reqly's window") { app.fileWindows.first?.list.total ?? 0 > 0 }
@@ -201,6 +202,7 @@ extension SelfCheck {
         note("\(tunnel.host)'s encrypted connection: no Decrypt in the details' menu or the row's")
         file.list.select(id: nil)
         await settle()
+        try await checkLiveTrafficInFront(window, from: file)
 
         try FakeInput.press("Control_L", "w", in: window.window)
         await settle()
@@ -210,6 +212,43 @@ extension SelfCheck {
         try await until("Ctrl+W to close the file's window") { app.fileWindows.isEmpty }
         try require(window.isShowing && !app.isQuitting, "closing the file's window closed the live one")
         note("Ctrl+W: the live window stays; the file's window closes")
+        await settle()
+    }
+
+    /// Show Live Traffic, clicked in the file window's main menu, which F10 opens, brings the live
+    /// window, which shows behind it, to the front, with a token asked for first, as GNOME's
+    /// Wayland wants: here on the X screen, where GTK and GLib must take the calls without a word,
+    /// though only Wayland's display keeps the token. The file's window comes back to the front.
+    private func checkLiveTrafficInFront(_ window: MainWindow, from file: MainWindow) async throws {
+        gtk_window_present(cast(file.window))
+        try await until("the file's window in front") { gtk_window_is_active(cast(file.window)) != 0 }
+        try require(gtk_widget_get_mapped(window.window) != 0, "the live window doesn't show behind the file's")
+        ActivationToken.asksOnEveryDisplay = true
+        defer { ActivationToken.asksOnEveryDisplay = false }
+        let asked = ActivationToken.asked
+        try FakeInput.press("F10", in: file.window)
+        var menu: Widget?
+        try await until("F10 to open the file's main menu", seconds: 3) {
+            menu = allWidgets(under: file.window).first {
+                g_type_check_instance_is_a(cast($0), gtk_popover_menu_get_type()) != 0 && gtk_widget_get_mapped($0) != 0
+            }
+            return menu != nil
+        }
+        await settle(file.window)
+        let entry = try present(
+            allWidgets(under: try present(menu, "no main menu")).first {
+                g_type_check_instance_is_a(cast($0), gtk_label_get_type()) != 0
+                    && string(gtk_label_get_text(cast($0))) == "Show Live Traffic"
+            }, "the file's main menu has no Show Live Traffic")
+        try FakeInput.click(entry)
+        try await until("Show Live Traffic to bring the live window to the front") {
+            gtk_window_is_active(cast(window.window)) != 0
+        }
+        try require(ActivationToken.asked == asked + 1, "\(ActivationToken.asked - asked) tokens were asked for, not 1")
+        try require(menu.map { gtk_widget_get_mapped($0) == 0 } ?? true, "the main menu still shows")
+        note("Show Live Traffic in the file's main menu: the live window came to the front, with a token")
+        gtk_window_present(cast(file.window))
+        try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
         await settle()
     }
 
