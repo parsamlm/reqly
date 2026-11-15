@@ -330,18 +330,23 @@ extension SelfCheck {
         let entries = Self.entries(of: page.menu)
         try require(
             entries == ["Edit…", "Duplicate", "Move Up", "Move Down", "Delete"], "the row's menu has \(entries)")
-        g_action_group_activate_action(cast(page.actions), "duplicate", nil)
-        gtk_popover_popdown(cast(page.popover))
+        // As GTK shows them: each on but Move Up, on the first rule.
+        try await until("the first rule's menu items to be on, but Move Up") {
+            self.menuItemsOn(page) == ["Edit…", "Duplicate", "Move Down", "Delete"]
+        }
+        gtk_widget_activate(try menuItem("Duplicate", of: page))
         try await until("Duplicate to add a copy") { names() == [blocked, closed, "\(blocked) copy"] }
+        try await until("the menu to close") { !page.isMenuOpen }
 
         // Move Up, on the copy, which the menu can't move down.
         gtk_widget_grab_focus(page.slots[2].row)
         _ = page.openMenuOnFocus()
-        let canMoveDown = g_action_group_get_action_enabled(cast(page.actions), "move-down")
-        try require(canMoveDown == 0, "the last rule can move down")
-        g_action_group_activate_action(cast(page.actions), "move-up", nil)
-        gtk_popover_popdown(cast(page.popover))
+        try await until("the last rule's menu items to be on, but Move Down") {
+            self.menuItemsOn(page) == ["Edit…", "Duplicate", "Move Up", "Delete"]
+        }
+        gtk_widget_activate(try menuItem("Move Up", of: page))
         try await until("Move Up to move the copy") { names() == [blocked, "\(blocked) copy", closed] }
+        try await until("the menu to close") { !page.isMenuOpen }
         try await until("the copy's row to keep the focus") {
             gtk_root_get_focus(cast(rules.window)).map { $0 == page.slots[1].row } ?? false
         }
@@ -410,6 +415,22 @@ extension SelfCheck {
         try require(on.contains("Block") && !on.contains("Scripts"), "screen readers hear \(on) as on")
         await settle(rules.window)
         try await picturesInBothStyles("rules-block", of: rules.window, settling: rules.window)
+    }
+
+    /// The item `entry` of a rule's menu, as GTK shows it while the menu is open.
+    private func menuItem(_ entry: String, of page: RuleListPage) throws -> Widget {
+        try present(
+            RulesCheckKit.descendants(of: page.popover).first {
+                typeName(raw($0)) == "GtkModelButton" && stringProperty(raw($0), "text") == entry
+            }, "the row's menu has no \(entry)")
+    }
+
+    /// The items of a rule's menu that are on, as GTK shows them: an item whose action GTK can't
+    /// find is off.
+    private func menuItemsOn(_ page: RuleListPage) -> [String] {
+        RulesCheckKit.descendants(of: page.popover).filter {
+            typeName(raw($0)) == "GtkModelButton" && gtk_widget_get_sensitive($0) != 0
+        }.compactMap { stringProperty(raw($0), "text") }
     }
 
     // MARK: - Overview

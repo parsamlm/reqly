@@ -32,7 +32,8 @@ final class RuleListPage {
     /// The menu on a row, and the rule it's open on.
     let menu: OpaquePointer
     let popover: Widget
-    /// The menu's actions, `rule.<name>`, on the list.
+    /// The menu's actions, `rule.<name>`, on the menu's parent, where GTK looks for them from the
+    /// menu's items.
     let actions: OpaquePointer
     private var menuTarget: UUID?
     /// Whether the switches are being set to the rules, rather than by you.
@@ -92,7 +93,7 @@ final class RuleListPage {
         adw_preferences_group_add(cast(group), holder)
         adw_preferences_page_add(cast(widget), cast(group))
 
-        // The row's menu, on the list, for the row it opens on.
+        // The row's menu, for the row it opens on.
         menu = g_menu_new()
         let editing = g_menu_new()!
         g_menu_append(editing, "Edit…", "rule.edit")
@@ -126,7 +127,7 @@ final class RuleListPage {
             g_action_map_add_action(cast(actions), cast(action))
             g_object_unref(raw(action))
         }
-        gtk_widget_insert_action_group(list, "rule", cast(actions))
+        gtk_widget_insert_action_group(holder, "rule", cast(actions))
 
         connect(switchRow, "notify::active") { [weak self] in
             guard let self, !isShowing else { return }
@@ -143,6 +144,7 @@ final class RuleListPage {
 
     isolated deinit {
         g_object_unref(raw(menu))
+        g_object_unref(raw(actions))
     }
 
     // MARK: - Showing the rules
