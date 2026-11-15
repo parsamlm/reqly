@@ -171,12 +171,20 @@ final class PausedEditor: PausedEditing {
             }
             gtk_text_view_set_left_margin(cast(view), 8)
             gtk_text_view_set_right_margin(cast(view), 8)
-            gtk_widget_set_size_request(view, -1, 220)
-            gtk_widget_add_css_class(view, "card")
             gtk_widget_add_css_class(view, "paused-body")
             setAccessibleLabel(view, "Body")
             bodyView = view
-            gtk_box_append(cast(content), Self.section("Body", [view]).box)
+            // In a scroller of its own, as tall as the text and at least 220 px, so the page scrolls
+            // it: a text view outside a scroller has nothing to scroll with, which GTK 4.18 says
+            // as it keeps the caret in view.
+            let scroller = namedScroller("Body")
+            gtk_scrolled_window_set_policy(cast(scroller), GTK_POLICY_NEVER, GTK_POLICY_NEVER)
+            gtk_scrolled_window_set_propagate_natural_height(cast(scroller), 1)
+            gtk_widget_set_size_request(view, -1, 220)
+            gtk_scrolled_window_set_child(cast(scroller), view)
+            gtk_widget_add_css_class(scroller, "card")
+            gtk_widget_set_overflow(scroller, GTK_OVERFLOW_HIDDEN)
+            gtk_box_append(cast(content), Self.section("Body", [scroller]).box)
         }
 
         let clamp = adw_clamp_new()!
@@ -633,7 +641,7 @@ enum PausedStyles {
             provider,
             """
             entry.paused-changed { background-color: alpha(@accent_bg_color, 0.18); }
-            textview.paused-body { padding: 0; }
+            textview.paused-body, textview.paused-body > text { background-color: transparent; }
             .paused-bar { padding: 8px 12px; }
             """)
         gtk_style_context_add_provider_for_display(
