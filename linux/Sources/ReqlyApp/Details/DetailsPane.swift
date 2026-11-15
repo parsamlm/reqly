@@ -167,6 +167,9 @@ final class DetailsPane {
     private var listener: Int?
     private var observer: Int?
     private var httpsObserver: Int?
+    /// Whether its window has closed, or its widgets have gone, as a composer's go with its window:
+    /// what waited on the main loop for them does nothing.
+    private var isGone = false
 
     init(model: SessionModel) {
         self.model = model
@@ -320,7 +323,10 @@ final class DetailsPane {
         httpsObserver = model.https.observe { [weak self] in self?.httpsChanged() }
         // Its window gone, it hears nothing more, though the session lives on, as the live one does
         // after a composer, or a file's while it closes.
-        connect(widget, "destroy") { [weak self] in self?.stopHearing() }
+        connect(widget, "destroy") { [weak self] in
+            self?.isGone = true
+            self?.stopHearing()
+        }
         show(nil)
     }
 
@@ -331,6 +337,7 @@ final class DetailsPane {
     /// Its window has closed: it hears its session and HTTPS no more, as its widgets go with the
     /// window.
     func windowClosed() {
+        isGone = true
         stopHearing()
     }
 
@@ -625,8 +632,9 @@ final class DetailsPane {
             }
             g_object_unref(raw(view.widget))
         }
-        // Once the page is laid out again.
-        idle {
+        // Once the page is laid out again, while it's there.
+        idle { [weak self] in
+            guard self?.isGone == false else { return false }
             gtk_adjustment_set_value(adjustment, scrolled)
             if let place {
                 let focusables = Self.focusables(in: box)
