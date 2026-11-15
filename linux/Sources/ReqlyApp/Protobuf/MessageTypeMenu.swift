@@ -59,9 +59,8 @@ final class MessageTypeMenu {
         choices = model.app.messageTypeChoices
         menu = g_menu_new()
         button = gtk_menu_button_new()
-        // A label of its own, which a long type's name shortens, in narrow details.
+        // A label of its own, which a long type's name shortens, in narrow details: see show().
         buttonLabel = gtk_label_new(ProtobufWords.button(readAs: nil))
-        gtk_label_set_ellipsize(cast(buttonLabel), PANGO_ELLIPSIZE_END)
         gtk_label_set_max_width_chars(cast(buttonLabel), 18)
         gtk_menu_button_set_child(cast(button), buttonLabel)
         gtk_menu_button_set_always_show_arrow(cast(button), 1)
@@ -70,7 +69,10 @@ final class MessageTypeMenu {
         gtk_widget_set_valign(button, GTK_ALIGN_CENTER)
         gtk_widget_set_visible(button, 0)
 
-        hint = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6)
+        // The words beside the icon, and Add .proto Files… under them, so the words keep the
+        // width in narrow details.
+        hint = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6)
+        let words = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6)!
         let icon = gtk_image_new_from_icon_name("dialog-information-symbolic")!
         gtk_widget_set_valign(icon, GTK_ALIGN_START)
         setAccessibleHidden(icon, true)
@@ -79,12 +81,15 @@ final class MessageTypeMenu {
         gtk_label_set_wrap(cast(hintLabel), 1)
         gtk_widget_set_hexpand(hintLabel, 1)
         gtk_widget_add_css_class(hintLabel, "dim-label")
+        gtk_box_append(cast(words), icon)
+        gtk_box_append(cast(words), hintLabel)
         hintButton = gtk_button_new_with_label("Add .proto Files…")
-        gtk_widget_set_valign(hintButton, GTK_ALIGN_CENTER)
+        gtk_widget_set_halign(hintButton, GTK_ALIGN_START)
+        // Under the words, past the icon.
+        gtk_widget_set_margin_start(hintButton, 22)
         gtk_actionable_set_action_name(cast(hintButton), "body.add-proto-files")
-        for child in [icon, hintLabel, hintButton] {
-            gtk_box_append(cast(hint), child)
-        }
+        gtk_box_append(cast(hint), words)
+        gtk_box_append(cast(hint), hintButton)
         gtk_widget_set_visible(hint, 0)
 
         actions = cast(g_simple_action_group_new())
@@ -135,6 +140,11 @@ final class MessageTypeMenu {
         gtk_widget_set_visible(button, cBool(readsAsProtobuf))
         let label = ProtobufWords.button(readAs: readAs)
         gtk_label_set_text(cast(buttonLabel), label)
+        // A short name, such as "No Schema" or "Forecast", shows whole, as the body's summary
+        // shortens first; a long one shortens to no less than 12 characters.
+        let isShort = label.count <= 12
+        gtk_label_set_ellipsize(cast(buttonLabel), isShort ? PANGO_ELLIPSIZE_NONE : PANGO_ELLIPSIZE_END)
+        gtk_label_set_width_chars(cast(buttonLabel), isShort ? -1 : 12)
         let tooltip = ProtobufWords.tooltip(readAs: readAs)
         gtk_widget_set_tooltip_text(button, tooltip)
         setAccessibleLabel(button, "Message Type: \(label)")
