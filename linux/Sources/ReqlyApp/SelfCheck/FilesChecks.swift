@@ -26,6 +26,7 @@ extension SelfCheck {
             return
         }
         let window = window
+        try await closeLeftovers()
         _ = try await emptyTheList()
         try requireSavingIs(on: false, in: window, "the live window, empty")
         let folder = try scratchFolder("files")
@@ -38,6 +39,7 @@ extension SelfCheck {
             ("Export as HAR… of the list", { try await self.checkExportingTheList(window) }),
             ("cancelling an export", { try await self.checkCancellingAnExport(window) }),
             ("an export that fails", { try await self.checkAnExportThatFails(window) }),
+            ("the dialogs at 360 pixels", { try await self.checkNarrowDialogs(window) }),
             ("an empty file's window", { try await self.checkAnEmptyFile() }),
             ("the three systems' sessions", { try await self.checkTheSamples() }),
             ("files that don't open", { try await self.checkFilesThatDontOpenSay() }),
@@ -208,10 +210,10 @@ extension SelfCheck {
 
     /// The export dialog that shows over `window`, once Export as HAR… opens it.
     func openExportDialog(_ window: MainWindow) async throws -> HARExportDialog {
-        let before = HARExportDialog.shown.count
+        let before = HARExportDialog.presentations
         g_action_group_activate_action(cast(window.window), "export-har", nil)
-        try await until("Export as HAR… to open") { HARExportDialog.shown.count > before }
-        let dialog = try present(HARExportDialog.shown.last, "Export as HAR… didn't open")
+        try await until("Export as HAR… to open") { HARExportDialog.presentations > before }
+        let dialog = try present(HARExportDialog.current, "Export as HAR… didn't open")
         try await until("the export dialog to show") { gtk_widget_get_mapped(dialog.dialog) != 0 }
         await settle(window.window)
         return dialog
@@ -290,15 +292,20 @@ extension SelfCheck {
         let dialog = try await openExportDialog(window)
         gtk_check_button_set_active(cast(dialog.listCheck), 1)
         try require(dialog.choice == .list && dialog.chosen.count == 62, "the list isn't chosen, with its 62 requests")
+        // Heard as the label changes, with the bar's place then.
         let said = SaidInOrder()
-        let label = dialog.progressLabel
-        connect(raw(label), "notify::label") { said.all.append(string(gtk_label_get_text(cast(label))) ?? "") }
+        let fractions = SaidInOrder()
+        let (label, bar) = (dialog.progressLabel, dialog.progressBar)
+        let handler = connect(raw(label), "notify::label") {
+            said.all.append(string(gtk_label_get_text(cast(label))) ?? "")
+            fractions.all.append(String(gtk_progress_bar_get_fraction(cast(bar))))
+        }
+        defer { g_signal_handler_disconnect(raw(label), handler) }
         emit(raw(dialog.exportButton), "clicked")
         try await until("the export to end, and the dialog to close", seconds: 10) { dialog.isClosed }
         let expected = ["0 of 62 requests", "25 of 62 requests", "50 of 62 requests", "62 of 62 requests"]
         try require(said.all.filter { expected.contains($0) } == expected, "the bar said \(said.all)")
-        let fraction = gtk_progress_bar_get_fraction(cast(dialog.progressBar))
-        try require(fraction == 1, "the bar ended at \(fraction)")
+        try require(fractions.all.last == "1.0", "the bar ended at \(fractions.all.last ?? "nothing")")
         try require(try harEntries(file).count == 62, "the HAR file doesn't have the 62 requests")
         try requireAlone(file, mode: 0o640, startingWith: Data("{".utf8))
         note(
@@ -382,6 +389,42 @@ extension SelfCheck {
         dialog.close()
         try await until("the dialog to close") { dialog.isClosed && visibleDialog(over: window.window) == nil }
         note("an export into a folder Reqly can't write in: “\(problem)”, the old file whole; \(pictures)")
+    }
+
+    /// Save Session…'s question and Export as HAR… in GNOME's narrowest window, 360 pixels wide,
+    /// with the text at 1.25: they fit, and GTK warns of nothing; then the window as it was.
+    private func checkNarrowDialogs(_ window: MainWindow) async throws {
+        var width: Int32 = 0
+        var height: Int32 = 0
+        gtk_window_get_default_size(cast(window.window), &width, &height)
+        defer {
+            gtk_settings_reset_property(gtk_settings_get_default(), "gtk-xft-dpi")
+            gtk_window_set_default_size(cast(window.window), width, height)
+        }
+        try await resizeWindow(window.window, to: 360, text: 1.25)
+        g_action_group_activate_action(cast(window.window), "save-session", nil)
+        let alert = try await shownDialog(over: window.window, "AdwAlertDialog")
+        let alertPictures = try await picturesInBothStyles(
+            of: window.window, settling: window.window, "files-save-360-text-1.25")
+        emit(raw(try present(button(saying: "Cancel", under: alert), "Save Session… has no Cancel")), "clicked")
+        try await until("the question to close") { visibleDialog(over: window.window) == nil }
+        let dialog = try await openExportDialog(window)
+        let fit = contentFits(window.window)
+        try require(fit.fits, "at 360 pixels, with Export as HAR…, the window needs \(fit.needs) of \(fit.has)")
+        let exportPictures = try await picturesInBothStyles(
+            of: window.window, settling: window.window, "files-export-360-text-1.25")
+        dialog.close()
+        try await until("the export dialog to close") { dialog.isClosed && visibleDialog(over: window.window) == nil }
+        gtk_settings_reset_property(gtk_settings_get_default(), "gtk-xft-dpi")
+        adw_navigation_split_view_set_show_content(window.inner, 0)
+        gtk_window_set_default_size(cast(window.window), width, height)
+        await settle()
+        adw_overlay_split_view_set_show_sidebar(
+            window.outer, cBool(adw_overlay_split_view_get_collapsed(window.outer) == 0))
+        await settle()
+        note(
+            "at 360 pixels, with the text at 1.25: Save Session…'s question, \(alertPictures); Export as HAR…, "
+                + exportPictures)
     }
 
     /// An empty HAR file's window: its name as its title, "“Empty.har” has no requests in it.",

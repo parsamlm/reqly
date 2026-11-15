@@ -19,7 +19,7 @@ extension SelfCheck {
     /// Resend. GTK warns of nothing meanwhile.
     func checkResend() async throws {
         let window = window
-        try await closeComposers()
+        try await closeLeftovers()
         _ = try await emptyTheList()
         let traffic = try await startTraffic()
         defer { traffic.server.stop() }

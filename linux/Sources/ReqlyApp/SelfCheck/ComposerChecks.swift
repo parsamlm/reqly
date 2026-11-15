@@ -43,7 +43,7 @@ extension SelfCheck {
 
     /// The composer New Request opens, over the live window, with the keyboard's focus in its URL.
     private func openNewRequest(_ window: MainWindow) async throws -> ComposerWindow {
-        try await closeComposers()
+        try await closeLeftovers()
         activate("new-request")
         try await until("New Request's composer") {
             self.secondaries(ComposerWindow.self).first.map { gtk_widget_get_mapped($0.window) != 0 } ?? false
@@ -179,14 +179,6 @@ extension SelfCheck {
             try? await Task.sleep(for: .milliseconds(20))
         }
         throw Failure("request #\(id.rawValue) wasn't answered within 5 s")
-    }
-
-    /// Closes the composers an earlier part left open, as one that failed may.
-    func closeComposers() async throws {
-        for composer in secondaries(ComposerWindow.self) {
-            gtk_window_destroy(cast(composer.window))
-        }
-        try await until("the composers left open to close") { self.secondaries(ComposerWindow.self).isEmpty }
     }
 
     /// A composer on `draft`, as Edit and Resend… opens one, over the live window.

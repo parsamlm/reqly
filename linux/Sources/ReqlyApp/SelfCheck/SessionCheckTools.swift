@@ -115,6 +115,24 @@ extension SelfCheck {
         await settle(window)
     }
 
+    /// Closes what an earlier part that failed may have left open: GTK's file dialogs, the dialogs
+    /// over the live window, and its composers.
+    func closeLeftovers() async throws {
+        for window in shownWindows() where typeName(raw(window)).hasPrefix("GtkFileChooser") {
+            gtk_window_destroy(cast(window))
+        }
+        while let dialog = visibleDialog(over: self.window.window) {
+            adw_dialog_force_close(cast(dialog))
+            await settle()
+        }
+        for composer in secondaries(ComposerWindow.self) {
+            gtk_window_destroy(cast(composer.window))
+        }
+        try await until("what was left open to close") {
+            self.secondaries(ComposerWindow.self).isEmpty && visibleDialog(over: self.window.window) == nil
+        }
+    }
+
     /// Whether `window`'s content fits its width: what it needs, and what it has.
     func contentFits(_ window: Widget) -> (fits: Bool, needs: Int32, has: Int32) {
         guard let content = adw_application_window_get_content(cast(window)) else { return (false, 0, 0) }
@@ -142,6 +160,7 @@ struct FileChooser {
         -> gboolean
     private typealias SetString = @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Void
     private typealias Respond = @convention(c) (UnsafeMutableRawPointer?, Int32) -> Void
+    private typealias GetFile = @convention(c) (UnsafeMutableRawPointer?) -> OpaquePointer?
 
     private static func call<Function>(_ name: String, as type: Function.Type) throws -> Function {
         guard let function = Newer.lookup(name, as: type) else { throw SelfCheck.Failure("GTK has no \(name)") }
@@ -190,20 +209,63 @@ struct FileChooser {
 
     /// Saves as `name` in `folder`: chooses them, then Save, again until the dialog goes, as it may
     /// still read the folder.
+    ///
+    /// GTK 4.18 and later may keep the folder they started in for a moment after they're told
+    /// another, and save there, so the folder is chosen again until the dialog says it would save
+    /// to `folder`, for 3 s at the most.
     func save(as name: String, in folder: URL, check: SelfCheck) async throws {
+        let setFolder = try Self.call("gtk_file_chooser_set_current_folder", as: SetFile.self)
+        let setName = try Self.call("gtk_file_chooser_set_current_name", as: SetString.self)
+        let wanted = folder.appending(path: name).resolvingSymlinksInPath().path
         let file = g_file_new_for_path(folder.path)
         defer { g_object_unref(raw(file)) }
-        _ = try Self.call("gtk_file_chooser_set_current_folder", as: SetFile.self)(raw(window), file, nil)
-        try Self.call("gtk_file_chooser_set_current_name", as: SetString.self)(raw(window), name)
+        let deadline = monotonicMicroseconds() + 3_000_000
+        var chosen: String?
+        repeat {
+            _ = setFolder(raw(window), file, nil)
+            setName(raw(window), name)
+            try? await Task.sleep(for: .milliseconds(100))
+            chosen = try chosenFile()
+        } while chosen != wanted && monotonicMicroseconds() < deadline
+        let shown = try currentFolder() ?? "no folder"
+        try check.require(
+            chosen == wanted, "GTK's file dialog would save to \(chosen ?? "nothing"), in \(shown), not \(wanted)")
         try await accept(check)
+    }
+
+    /// The folder it shows.
+    func currentFolder() throws -> String? {
+        guard let folder = try Self.call("gtk_file_chooser_get_current_folder", as: GetFile.self)(raw(window)) else {
+            return nil
+        }
+        defer { g_object_unref(raw(folder)) }
+        return takeString(g_file_get_path(folder)).map { URL(filePath: $0).resolvingSymlinksInPath().path }
+    }
+
+    /// The file it would save to, or open, now.
+    func chosenFile() throws -> String? {
+        guard let file = try Self.call("gtk_file_chooser_get_file", as: GetFile.self)(raw(window)) else {
+            return nil
+        }
+        defer { g_object_unref(raw(file)) }
+        return takeString(g_file_get_path(file)).map { URL(filePath: $0).resolvingSymlinksInPath().path }
     }
 
     /// Opens `file`: chooses it, then Open, again until the dialog goes, as it reads its folder
     /// first.
     func open(_ file: URL, check: SelfCheck) async throws {
+        let setFile = try Self.call("gtk_file_chooser_set_file", as: SetFile.self)
+        let wanted = file.resolvingSymlinksInPath().path
         let chosen = g_file_new_for_path(file.path)
         defer { g_object_unref(raw(chosen)) }
-        _ = try Self.call("gtk_file_chooser_set_file", as: SetFile.self)(raw(window), chosen, nil)
+        let deadline = monotonicMicroseconds() + 3_000_000
+        var picked: String?
+        repeat {
+            _ = setFile(raw(window), chosen, nil)
+            try? await Task.sleep(for: .milliseconds(200))
+            picked = try chosenFile()
+        } while picked != wanted && monotonicMicroseconds() < deadline
+        try check.require(picked == wanted, "GTK's file dialog would open \(picked ?? "nothing"), not \(wanted)")
         try await accept(check)
     }
 
