@@ -663,6 +663,12 @@ final class DetailsPane {
         if bodies[part] == nil {
             bodies[part] = view
             asks[part, default: BodyAsks()].forget()
+            // As read with other `.proto` files, or as another message type.
+            view.onReadAgain = { [weak self] in
+                if self?.asks[part, default: BodyAsks()].again() == true {
+                    self?.present(part)
+                }
+            }
         }
         if asks[part, default: BodyAsks()].want(size) {
             present(part)

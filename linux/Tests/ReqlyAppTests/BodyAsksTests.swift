@@ -41,4 +41,20 @@ import Testing
         (answers, _) = Self.asks([100, nil], from: asks)
         #expect(answers == [false, true])
     }
+
+    /// Read again with other `.proto` files, the same size is asked for again: at once, or, while
+    /// a presentation is on its way, once it lands, and once only.
+    @Test func asksAgainForTheSameSize() {
+        var (answers, asks) = Self.asks([100, nil])
+        let first = asks.again()
+        let second = asks.again()
+        #expect(first && !second)
+        (answers, asks) = Self.asks([nil, nil], from: asks)
+        #expect(answers == [true, false])
+        let grown = asks.want(200)
+        let again = asks.again()
+        #expect(grown && !again)
+        (answers, _) = Self.asks([nil, nil], from: asks)
+        #expect(answers == [true, false])
+    }
 }

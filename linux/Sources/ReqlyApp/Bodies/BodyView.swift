@@ -32,6 +32,9 @@ final class BodyView {
     /// Runs when you choose another mode, so the page can choose it for the next body like this
     /// one.
     var onMode: ((BodyMode) -> Void)?
+    /// Runs when the body should be presented again, as read with other `.proto` files or as
+    /// another message type, though it hasn't grown.
+    var onReadAgain: (@MainActor () -> Void)?
 
     /// What the line says the body is, such as "JSON · 1.2 KB".
     let summary: Widget
@@ -45,6 +48,9 @@ final class BodyView {
     let showWhole: Widget
     /// The footnotes, under the body.
     let footnotes: Widget
+    /// A protobuf or gRPC body's message type menu, on its line, and the hint under a body read by
+    /// field number.
+    let typeMenu: MessageTypeMenu
     /// The views made so far for the body, by mode: a CodeHolder, TreeView, FormView, PreviewView
     /// or HexView.
     private(set) var views: [BodyMode: AnyObject] = [:]
@@ -72,6 +78,9 @@ final class BodyView {
     private var isShowingMode = false
     /// Counts the bodies shown, so work for one that's gone is dropped.
     private var shown = 0
+    /// Whether the next body shows whole, though it's the same size, as read again with other
+    /// `.proto` files, whose fields may have other names.
+    private var isReadAgain = false
 
     init(model: SessionModel, id: ExchangeID, part: MessagePart) {
         self.model = model
@@ -102,7 +111,9 @@ final class BodyView {
         gtk_widget_add_css_class(title, "heading")
         let line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6)!
         gtk_widget_add_css_class(line, "body-line")
-        for child in [title, summary, copyButton] {
+        typeMenu = MessageTypeMenu(model: model, id: id, part: part)
+        gtk_widget_insert_action_group(widget, "body", typeMenu.actions)
+        for child in [title, summary, typeMenu.button, copyButton] {
             gtk_box_append(cast(line), child)
         }
         gtk_widget_set_halign(modeSwitch, GTK_ALIGN_START)
@@ -125,8 +136,12 @@ final class BodyView {
         gtk_widget_set_visible(startLine, 0)
         footnotes = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2)
 
-        for child in [line, modeSwitch, note, stack, startLine, footnotes] {
+        for child in [line, modeSwitch, note, typeMenu.hint, stack, startLine, footnotes] {
             gtk_box_append(cast(widget), child)
+        }
+        typeMenu.onReadAgain = { [weak self] in
+            self?.isReadAgain = true
+            self?.onReadAgain?()
         }
         connect(copyButton, "clicked") { [weak self] in self?.copyBody() }
         connect(showWhole, "clicked") { [weak self] in self?.showWholeBody() }
@@ -163,7 +178,9 @@ final class BodyView {
     /// the modes do; a focus the new body took goes back to the same mode's view or button, or the
     /// mode that shows.
     func show(_ body: PresentedBody) {
-        if let old = self.body, Self.isSame(old.body, body.body) {
+        // Its menu and hint follow the files and the type chosen, which change no bytes.
+        typeMenu.show(body)
+        if !isReadAgain, let old = self.body, Self.isSame(old.body, body.body) {
             self.body = body
             return
         }
@@ -172,6 +189,7 @@ final class BodyView {
             return
         }
         waiting = nil
+        isReadAgain = false
         let place = focusPlace()
         let old = self.body?.body
         self.body = body

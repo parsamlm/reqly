@@ -27,6 +27,13 @@ struct BodyAsks {
         asked = nil
     }
 
+    /// The body is to be presented again at the size the page has it, as read with other `.proto`
+    /// files: now, or once the presentation on its way lands. Whether to ask now.
+    mutating func again() -> Bool {
+        asked = nil
+        return askNext()
+    }
+
     private mutating func askNext() -> Bool {
         guard !isAsking, let wanted, wanted != asked else { return false }
         asked = wanted
