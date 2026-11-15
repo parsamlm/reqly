@@ -35,7 +35,8 @@ import Testing
     }
 
     /// Capturing's state apart from the rest, the desktop's proxy and what to do, which the status
-    /// line puts after its notes.
+    /// line puts after its notes. "Desktop proxy not set" is short, and stays with the state, as
+    /// the Mac's "Mac proxy not set" and Windows' "PC proxy not set" come before their notes.
     @Test func keepsTheStateApart() {
         let gnome = CaptureStatus(
             capture: .capturing, port: 9090, problem: nil, proxySet: .gnome, chrome: .gnome,
@@ -53,7 +54,7 @@ import Testing
         let unset = CaptureStatus(
             capture: .capturing, port: 9090, problem: nil, proxySet: [], chrome: .gnome, terminalsKeepingProxy: [],
             openedTerminalsKeepProxy: false)
-        #expect(unset.parts.status == "Capturing on port 9090" && unset.parts.rest == "Desktop proxy not set")
+        #expect(unset.parts.status == "Capturing on port 9090 · Desktop proxy not set" && unset.parts.rest == nil)
         let problem = CaptureStatus(
             capture: .stopped, port: 9090, problem: "Reqly couldn't start capturing.", proxySet: [], chrome: .gnome,
             terminalsKeepingProxy: ["Ptyxis"], openedTerminalsKeepProxy: false)

@@ -110,10 +110,11 @@ struct CaptureStatus: Equatable {
 
     var text: String { [parts.status, parts.rest].compactMap { $0 }.joined(separator: " · ") }
 
-    /// What it says, in two parts: the state, short, such as "Capturing on port 9090", and the
-    /// rest, if any: which desktop's proxy points at Reqly and what to do, which can be long. The
-    /// status line puts its notes between them, so a window too narrow for all of it cuts the rest
-    /// first.
+    /// What it says, in two parts: the state, short, such as "Capturing on port 9090", or
+    /// "Capturing on port 9090 · Desktop proxy not set", as the Mac's and Windows' lines say it
+    /// before their notes, and the rest, if any: which desktop's proxy points at Reqly and what to
+    /// do, which can be long. The status line puts its notes between them, so a window too narrow
+    /// for all of it cuts the rest first.
     var parts: (status: String, rest: String?) {
         if let problem {
             return (problem, nil)
@@ -126,7 +127,7 @@ struct CaptureStatus: Equatable {
         case .capturing:
             let status = "Capturing on port \(port)"
             guard let desktops = proxySet.desktops else {
-                return (status, "Desktop proxy not set")
+                return ("\(status) · Desktop proxy not set", nil)
             }
             var rest = ["Proxy set for \(desktops)"]
             if !chrome.follows(proxySet) {
