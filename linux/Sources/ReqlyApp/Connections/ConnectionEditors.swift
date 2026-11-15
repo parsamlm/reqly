@@ -11,8 +11,8 @@ protocol ConnectionEditor: AnyObject {
     var subpage: SettingsSubpage { get }
 }
 
-/// What the editors share: the live session, the port Reqly captures on, and the page, which
-/// shows the connections as each change leaves them.
+/// What the editors share: the live session, the port Reqly's next capture uses, and the page,
+/// which shows the connections as each change leaves them.
 @MainActor
 struct ConnectionsContext {
     let model: AppModel
@@ -20,7 +20,9 @@ struct ConnectionsContext {
     /// Settings' dialog, which the editors' pages are pushed in and toast in.
     let dialog: Widget
 
-    var proxyPort: Int { model.port }
+    /// The port Settings › General has, which capturing uses once it starts again, as the Mac
+    /// checks against: not the one Reqly listens on now, which General may have changed since.
+    var proxyPort: Int { model.options.port ?? model.settings.proxyPort }
 
     /// The connections as a change left them, which the page and the status line show.
     func use(_ state: ConnectionsState) {
