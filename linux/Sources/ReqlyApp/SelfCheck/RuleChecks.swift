@@ -404,6 +404,10 @@ extension SelfCheck {
         try require(rows.count >= 3, "screen readers have \(rows.count) rule rows with what they match")
         let switches = tree.nodes.filter { $0.name == "Use This Rule" }
         try require(switches.count >= 3, "screen readers have \(switches.count) Use This Rule switches")
+        // A kind that's on says so in words, as its dot does in color.
+        let on = tree.nodes.filter { $0.role == "list item" && $0.description == "On" }.map(\.name)
+        note("kinds that screen readers hear are on: \(on)")
+        try require(on.contains("Block") && !on.contains("Scripts"), "screen readers hear \(on) as on")
         await settle(rules.window)
         try await picturesInBothStyles("rules-block", of: rules.window, settling: rules.window)
     }
