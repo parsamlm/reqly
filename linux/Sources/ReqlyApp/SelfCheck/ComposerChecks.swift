@@ -65,8 +65,12 @@ extension SelfCheck {
         try require(
             response == "nothing" && shownLabels(under: composer.window).contains(ComposerWords.nothingSent),
             "the composer's response says something before anything's sent")
+        // An empty boxed list would draw as a bar under "Headers".
+        try require(gtk_widget_get_visible(composer.headersList) == 0, "with no headers, their list shows")
         let pictures = try await picturesInBothStyles(of: composer.window, settling: composer.window, "composer-new")
-        note("New Request: “\(title)”, GET \(url), focused in the URL, “\(ComposerWords.nothingSent)”; \(pictures)")
+        note(
+            "New Request: “\(title)”, GET \(url), focused in the URL, no headers' list, “\(ComposerWords.nothingSent)”; "
+                + pictures)
         return composer
     }
 
@@ -100,6 +104,7 @@ extension SelfCheck {
         emit(raw(composer.addHeaderButton), "clicked")
         emit(raw(composer.addHeaderButton), "clicked")
         try require(composer.headerRows.count == 2, "Add Header made \(composer.headerRows.count) rows")
+        try require(gtk_widget_get_visible(composer.headersList) != 0, "with two headers, their list is hidden")
         let (sent, left) = (composer.headerRows[0], composer.headerRows[1])
         gtk_editable_set_text(cast(sent.nameEntry), "X-Weather")
         gtk_editable_set_text(cast(sent.valueEntry), "Rain")

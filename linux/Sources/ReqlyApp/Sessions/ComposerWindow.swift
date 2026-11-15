@@ -123,6 +123,8 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         gtk_widget_add_css_class(headersList, "boxed-list")
         gtk_list_box_set_selection_mode(cast(headersList), GTK_SELECTION_NONE)
         setAccessibleLabel(headersList, "Headers")
+        // Hidden while there are none, as an empty boxed list draws as a bar.
+        gtk_widget_set_visible(headersList, 0)
         addHeaderButton = gtk_button_new()
         let addContent = adw_button_content_new()!
         adw_button_content_set_icon_name(cast(addContent), "list-add-symbolic")
@@ -390,6 +392,7 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         }
         headerRows.append(row)
         gtk_list_box_append(cast(headersList), row.widget)
+        gtk_widget_set_visible(headersList, 1)
         return row
     }
 
@@ -399,6 +402,7 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         guard let index = headerRows.firstIndex(where: { $0 === row }) else { return }
         headerRows.remove(at: index)
         gtk_list_box_remove(cast(headersList), row.widget)
+        gtk_widget_set_visible(headersList, cBool(!headerRows.isEmpty))
         showCount()
         let next = headerRows.indices.contains(index) ? headerRows[index] : headerRows.last
         gtk_widget_grab_focus(next?.nameEntry ?? addHeaderButton)
