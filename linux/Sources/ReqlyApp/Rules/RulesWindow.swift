@@ -207,8 +207,6 @@ final class RulesWindow: SecondaryWindow {
         gtk_stack_set_visible_child_name(cast(stack), kind.rawValue)
         adw_navigation_page_set_title(cast(contentPage), kind.title)
         gtk_widget_set_visible(addButton, cBool(kind != .slowNetwork))
-        gtk_widget_set_tooltip_text(addButton, kind == .script ? "Add Script" : "Add Rule")
-        setAccessibleLabel(addButton, kind == .script ? "Add Script" : "Add Rule")
     }
 
     /// Gives the keyboard's focus to the page's first row, its kind's switch.
