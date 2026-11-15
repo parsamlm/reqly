@@ -434,7 +434,10 @@ final class DetailsPane {
     /// Request Selected".
     private func showPaused() {
         let isHeld = shown.map { id in model.isLive && model.app.paused.contains { $0.id == id } } ?? false
+        var hadEditorsFocus = false
         if !isHeld, let editor = pausedEditor {
+            let focus = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
+            hadEditorsFocus = focus.map { gtk_widget_is_ancestor($0, editor.widget) != 0 } ?? false
             pausedEditor = nil
             gtk_box_remove(cast(pausedSlot), editor.widget)
         }
@@ -455,6 +458,10 @@ final class DetailsPane {
         gtk_widget_set_visible(heading, cBool(showsPages && details != nil && summary != nil))
         if made, hadFocus, let editor = pausedEditor {
             gtk_widget_child_focus(editor.widget, GTK_DIR_TAB_FORWARD)
+        }
+        // Once the request goes on, the focus its editor had goes to the page's tab.
+        if hadEditorsFocus {
+            _ = focusTab()
         }
     }
 
