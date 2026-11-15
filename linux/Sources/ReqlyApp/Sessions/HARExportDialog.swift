@@ -40,8 +40,11 @@ final class HARExportDialog {
     let progressBar: Widget
     let progressLabel: Widget
     let problem: Widget
-    /// The bar and what went wrong, hidden while neither shows.
+    /// Under the page, where it always shows: the bar, while it exports.
     private let below: Widget
+    /// What went wrong, at the page's top, which wraps, hidden while nothing did.
+    private let problemGroup: Widget
+    private let page: Widget
     let cancelButton: Widget
     let exportButton: Widget
     /// While the file dialog is open, and while the export runs: where to, and how many.
@@ -81,7 +84,7 @@ final class HARExportDialog {
         adw_header_bar_pack_end(cast(header), exportButton)
 
         // What to export.
-        let page = adw_preferences_page_new()!
+        page = adw_preferences_page_new()
         let what = adw_preferences_group_new()!
         adw_preferences_group_set_description(cast(what), SessionWords.exportIntro)
         func checkRow(_ title: String, joining group: Widget?) -> (row: Widget, check: Widget) {
@@ -131,9 +134,12 @@ final class HARExportDialog {
         gtk_box_append(cast(note), warning)
         adw_preferences_group_add(cast(how), note)
 
-        // How far it's got, and what went wrong.
-        below = adw_preferences_group_new()
-        let progress = below
+        // How far it's got, under the page, where it always shows, and what went wrong, at its top.
+        below = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6)
+        gtk_widget_set_margin_start(below, 12)
+        gtk_widget_set_margin_end(below, 12)
+        gtk_widget_set_margin_top(below, 12)
+        gtk_widget_set_margin_bottom(below, 12)
         progressBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12)
         progressBar = gtk_progress_bar_new()
         gtk_widget_set_valign(progressBar, GTK_ALIGN_CENTER)
@@ -146,16 +152,19 @@ final class HARExportDialog {
         gtk_box_append(cast(progressBox), progressLabel)
         gtk_widget_set_visible(progressBox, 0)
         problem = HTTPSWidgets.message("error")
-        adw_preferences_group_add(cast(progress), progressBox)
-        adw_preferences_group_add(cast(progress), problem)
-        gtk_widget_set_visible(progress, 0)
-        for group in [what, how, progress] {
+        gtk_box_append(cast(below), progressBox)
+        gtk_widget_set_visible(below, 0)
+        problemGroup = adw_preferences_group_new()
+        adw_preferences_group_add(cast(problemGroup), problem)
+        gtk_widget_set_visible(problemGroup, 0)
+        for group in [problemGroup, what, how] {
             adw_preferences_page_add(cast(page), cast(group))
         }
 
         let toolbar = adw_toolbar_view_new()!
         adw_toolbar_view_add_top_bar(cast(toolbar), header)
         adw_toolbar_view_set_content(cast(toolbar), page)
+        adw_toolbar_view_add_bottom_bar(cast(toolbar), below)
         adw_dialog_set_child(cast(dialog), toolbar)
         adw_dialog_set_default_widget(cast(dialog), exportButton)
         adw_dialog_set_focus(cast(dialog), exportButton)
@@ -243,6 +252,7 @@ final class HARExportDialog {
         guard export == nil else { return }
         total = ids.count
         HTTPSWidgets.say(problem, nil)
+        gtk_widget_set_visible(problemGroup, 0)
         showProgress(done: 0)
         gtk_widget_set_visible(progressBox, 1)
         gtk_widget_set_visible(below, 1)
@@ -301,11 +311,13 @@ final class HARExportDialog {
                 gtk_widget_set_sensitive(widget, 1)
             }
             showChoice()
+            gtk_widget_set_visible(below, 0)
             if !cancelled, !failure.isEmpty {
                 HTTPSWidgets.say(problem, failure)
+                gtk_widget_set_visible(problemGroup, 1)
+                adw_preferences_page_scroll_to_top(cast(page))
                 announce(dialog, failure)
             }
-            gtk_widget_set_visible(below, gtk_widget_get_visible(problem))
             return
         }
         showProgress(done: total)
