@@ -139,4 +139,17 @@ import Testing
         #expect(ComposerWords.editableText(Data([0x00, 0x00, 0x00, 0x00, 0x05, 0x0A, 0x03, 0x61, 0x62, 0x63])) == nil)
         #expect(ComposerWords.editableText(Data("a\u{0}b".utf8)) == nil)
     }
+
+    /// A body past a text view's limits, a line or the lines, is too big to edit, and says how big.
+    @Test func keepsABodyTooBigToEdit() {
+        #expect(!ComposerWords.isTooBigToEdit(Data(repeating: 0x61, count: CodeText.byteLimit)))
+        #expect(ComposerWords.isTooBigToEdit(Data(repeating: 0x61, count: CodeText.byteLimit + 1)))
+        let lines = { (count: Int) in Data(String(repeating: "a\n", count: count).utf8) }
+        #expect(!ComposerWords.isTooBigToEdit(lines(CodeText.lineLimit - 1)))
+        #expect(ComposerWords.isTooBigToEdit(lines(CodeText.lineLimit)))
+        #expect(!ComposerWords.isTooBigToEdit(Data()))
+        let words = ComposerWords.bigBody(1_200_000)
+        #expect(words.hasPrefix("This body is too big to edit here: ") && words.hasSuffix(". It's sent as it was."))
+        #expect(words.contains(Format.size(1_200_000)) && words.contains("MB"))
+    }
 }

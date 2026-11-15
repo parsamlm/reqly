@@ -11,7 +11,7 @@ import ReqlyModel
 /// - "Request": the method, the URL, monospace, starting as "https://", and Send, linked, with
 ///   what's wrong with the URL under them, in red; the headers, each with a check that sends it,
 ///   its name and value, and Remove Header, then Add Header; and the body, editable, or for one
-///   that isn't text, what it is, with Remove Body.
+///   that isn't text or is too big to edit, what it is, with Remove Body.
 /// - "Response": "Nothing Sent Yet", then the details of the request sent, which follow it as its
 ///   row changes in the live session, as the live window's do, with the paused editor while a
 ///   breakpoint holds it.
@@ -45,8 +45,10 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
     let bodyStack: Widget
     let binaryNote: Widget
     let removeBodyButton: Widget
-    /// A body that isn't text, sent as it was, unless you remove it.
+    /// A body kept as it came, as it isn't text or is too big to edit, sent as it was, unless you
+    /// remove it, and what it is.
     private(set) var binaryBody: Data?
+    private var keptWords = ""
     /// The body as it came, text, and its bytes, sent as they are while the text is unchanged.
     private var originalText: String
     private var originalBody: Data
@@ -239,9 +241,11 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         adw_application_window_add_breakpoint(cast(window), collapses)
 
         let text = ComposerWords.editableText(draft.body)
-        originalText = text ?? ""
+        let isTooBig = text != nil && ComposerWords.isTooBigToEdit(draft.body)
+        originalText = isTooBig ? "" : text ?? ""
         originalBody = draft.body
-        binaryBody = text == nil ? draft.body : nil
+        binaryBody = text == nil || isTooBig ? draft.body : nil
+        keptWords = isTooBig ? ComposerWords.bigBody(draft.body.count) : ComposerWords.binaryBody(draft.body.count)
         gtk_text_buffer_set_text(bodyBuffer, originalText, -1)
         // What came isn't an edit to undo.
         gtk_text_buffer_set_enable_undo(bodyBuffer, 0)
@@ -346,15 +350,15 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
     }
 
     private func showBody() {
-        if let binaryBody {
-            gtk_label_set_text(cast(binaryNote), ComposerWords.binaryBody(binaryBody.count))
+        if binaryBody != nil {
+            gtk_label_set_text(cast(binaryNote), keptWords)
             gtk_stack_set_visible_child_name(cast(bodyStack), "binary")
         } else {
             gtk_stack_set_visible_child_name(cast(bodyStack), "text")
         }
     }
 
-    /// Remove Body: a body that isn't text goes, and an empty one can be written in its place.
+    /// Remove Body: a body kept as it came goes, and an empty one can be written in its place.
     private func removeBody() {
         binaryBody = nil
         originalText = ""

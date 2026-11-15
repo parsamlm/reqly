@@ -193,6 +193,20 @@ enum ComposerWords {
         "This body isn't text: \(BodyWords.bytes(count, locale: locale)). It's sent as it was."
     }
 
+    /// Whether a body's text is more than the composer's editor holds without keeping the window
+    /// waiting, as JSON sent on one line often is: a text view lays out every line it holds, and
+    /// the speed part found more than ``CodeText/lineLimit`` lines, or a line longer than
+    /// ``CodeText/byteLimit``, keeps the window waiting past the Mac's 70 ms. The composer keeps
+    /// such a body as it came, to send as it was.
+    static func isTooBigToEdit(_ body: Data) -> Bool {
+        body.count > CodeText.byteLimit || body.lazy.filter { $0 == 0x0A }.count >= CodeText.lineLimit
+    }
+
+    /// A body too big to edit: "This body is too big to edit here: 1.2 MB. It's sent as it was."
+    static func bigBody(_ count: Int) -> String {
+        "This body is too big to edit here: \(Format.size(Int64(count))). It's sent as it was."
+    }
+
     static let headersNote = "Reqly sets Host and Content-Length from the URL and the body."
     static let nothingSent = "Nothing Sent Yet"
     static let nothingSentBody = "Send the request to see its response here. Reqly records it in the list too."

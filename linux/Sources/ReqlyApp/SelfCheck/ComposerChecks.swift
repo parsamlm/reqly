@@ -205,7 +205,8 @@ extension SelfCheck {
     }
 
     /// A body that isn't text: what it is, sent as it was; Remove Body leaves an empty one to write.
-    /// A gRPC frame, UTF-8 but with NULs, is kept as it came too, and sent byte for byte.
+    /// A gRPC frame, UTF-8 but with NULs, and JSON on one line, too big to edit, are kept as they
+    /// came too, and sent byte for byte.
     private func checkBinaryBody(to server: TestServer) async throws {
         let bytes = Data([0x00, 0x01, 0xFE, 0xFF])
         let composer = try await openComposer(RequestDraft(method: "PUT", url: server.url(.ok), body: bytes))
@@ -229,18 +230,31 @@ extension SelfCheck {
 
         // A gRPC frame: UTF-8, but its NULs would end the text in a text buffer, so it's kept.
         let frame = Data([0x00, 0x00, 0x00, 0x00, 0x05, 0x0A, 0x03, 0x61, 0x62, 0x63])
-        let grpc = try await openComposer(RequestDraft(method: "POST", url: server.url(.ok), body: frame))
-        let said = string(gtk_label_get_text(cast(grpc.binaryNote))) ?? ""
-        try require(
-            said == ComposerWords.binaryBody(frame.count)
-                && string(gtk_stack_get_visible_child_name(cast(grpc.bodyStack))) == "binary",
-            "a gRPC frame shows “\(said)”")
-        emit(raw(grpc.sendButton), "clicked")
-        try await until("the gRPC frame to be sent") { grpc.sent != nil }
-        let sent = try await finishedRequest(try present(grpc.sent, "nothing was sent"))
-        try require(sent.requestBody == frame, "the gRPC frame went as \(Array(sent.requestBody))")
-        try await close(grpc)
+        let said = try await checkKeptBody(frame, ComposerWords.binaryBody(frame.count), "a gRPC frame", to: server)
         self.note("a gRPC frame, UTF-8 with NULs: “\(said)”, sent byte for byte")
+        // JSON on one line, 1 MB: more than a text view lays out without keeping the window waiting.
+        let json = Data(("{\"days\":[" + (1...80_000).map { #"{"n":\#($0)}"# }.joined(separator: ",") + "]}").utf8)
+        let big = try await checkKeptBody(json, ComposerWords.bigBody(json.count), "JSON on one line", to: server)
+        self.note("JSON on one line, \(BodyWords.bytes(json.count)): “\(big)”, sent byte for byte")
+    }
+
+    /// A composer on `body`, which keeps it as it came, saying `words`, and sends it byte for byte.
+    /// What it says.
+    private func checkKeptBody(_ body: Data, _ words: String, _ what: String, to server: TestServer) async throws
+        -> String
+    {
+        let composer = try await openComposer(RequestDraft(method: "POST", url: server.url(.ok), body: body))
+        let said = string(gtk_label_get_text(cast(composer.binaryNote))) ?? ""
+        try require(
+            said == words && string(gtk_stack_get_visible_child_name(cast(composer.bodyStack))) == "binary"
+                && composer.bodyText.isEmpty,
+            "\(what) shows “\(said)”")
+        emit(raw(composer.sendButton), "clicked")
+        try await until("\(what) to be sent") { composer.sent != nil }
+        let sent = try await finishedRequest(try present(composer.sent, "nothing was sent"))
+        try require(sent.requestBody == body, "\(what) went as \(sent.requestBody.count) other bytes")
+        try await close(composer)
+        return said
     }
 
     /// A body with \r\n line ends goes as it came, and edited, with \r\n throughout, though Enter
