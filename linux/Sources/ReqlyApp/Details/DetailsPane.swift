@@ -430,12 +430,12 @@ final class DetailsPane {
 
     /// While a breakpoint holds the request shown, in the live session, its paused editor takes the
     /// place of the heading, the tabs and the pages, as on the Mac, and goes once the request goes
-    /// on. A focus that was in the pages goes to the editor. Otherwise the pages show, or "No
-    /// Request Selected".
+    /// on, or once the pane shows another, held or not. A focus that was in the pages, or in the
+    /// editor before, goes to the editor. Otherwise the pages show, or "No Request Selected".
     private func showPaused() {
         let isHeld = shown.map { id in model.isLive && model.app.paused.contains { $0.id == id } } ?? false
         var hadEditorsFocus = false
-        if !isHeld, let editor = pausedEditor {
+        if let editor = pausedEditor, !isHeld || editor.id != shown {
             let focus = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
             hadEditorsFocus = focus.map { gtk_widget_is_ancestor($0, editor.widget) != 0 } ?? false
             pausedEditor = nil
@@ -456,11 +456,10 @@ final class DetailsPane {
         adw_header_bar_set_show_title(cast(headerBar), cBool(showsPages))
         gtk_widget_set_visible(switcherBar, cBool(showsPages))
         gtk_widget_set_visible(heading, cBool(showsPages && details != nil && summary != nil))
-        if made, hadFocus, let editor = pausedEditor {
+        if made, hadFocus || hadEditorsFocus, let editor = pausedEditor {
             gtk_widget_child_focus(editor.widget, GTK_DIR_TAB_FORWARD)
-        }
-        // Once the request goes on, the focus its editor had goes to the page's tab.
-        if hadEditorsFocus {
+        } else if hadEditorsFocus {
+            // Once the request goes on, the focus its editor had goes to the page's tab.
             _ = focusTab()
         }
     }

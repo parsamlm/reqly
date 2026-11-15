@@ -11,6 +11,8 @@ import ReqlyModel
 protocol PausedEditing: AnyObject {
     /// What takes the place of the pane's heading, tabs and pages.
     var widget: Widget { get }
+    /// The request or the response it edits.
+    var id: ExchangeID { get }
 }
 
 extension DetailsPane {

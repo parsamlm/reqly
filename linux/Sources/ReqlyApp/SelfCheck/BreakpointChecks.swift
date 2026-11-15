@@ -17,9 +17,11 @@ extension SelfCheck {
     /// in the live window's details, with its banner, its line, its fields and its headers; the
     /// same edit in a second details pane, as the composer's response shows it, until part A's
     /// composer is here: a header added there shows here, marked "Changed" for screen readers too,
-    /// a header removed there goes here; a bad URL's problem in both; Continue with Ctrl+Return and
-    /// an edited URL, and both editors go. A held response, its status changed; Cancel Request;
-    /// Continue All, with Ctrl+Alt+Return from the composer's window; Clear while held, the editor
+    /// a header removed there goes here, a body typed there shows here once the typing stops; a
+    /// bad URL's problem in both; Continue with Ctrl+Return and an edited URL, and both editors go.
+    /// A held response, its status and body changed; Cancel Request; two held, each shown in turn,
+    /// the banner saying two are held; one hidden by the search, shown at once; Continue All, with
+    /// Ctrl+Alt+Return from the composer's window; Clear while held, the editor
     /// gone within 8 s, as Windows checks; a narrow window's banner and Show; and capturing stopped
     /// with a request held, as the live window hides. GTK warns of nothing meanwhile.
     func checkBreakpoints() async throws {
@@ -44,6 +46,8 @@ extension SelfCheck {
                 ("a held request in both editors", { try await self.checkHeldRequest(traffic) }),
                 ("a held response", { try await self.checkHeldResponse(traffic) }),
                 ("Cancel Request", { try await self.checkCancelRequest(traffic) }),
+                ("two held, each shown", { try await self.checkTwoHeld(traffic) }),
+                ("held, hidden by the search", { try await self.checkHiddenWhileHeld(traffic) }),
                 ("Continue All", { try await self.checkContinueAll(traffic) }),
                 ("Clear while held", { try await self.checkClearWhileHeld(traffic) }),
                 ("a narrow window", { try await self.checkNarrowWhileHeld(traffic) }),
@@ -82,7 +86,7 @@ extension SelfCheck {
     private func liveEditor(of id: ExchangeID) async throws -> PausedEditor {
         let details = window.details
         try await until("the live window's details to show the paused editor of #\(id.rawValue)") {
-            details.shown == id && details.pausedEditor is PausedEditor
+            details.shown == id && (details.pausedEditor as? PausedEditor)?.id == id
         }
         return try present(details.pausedEditor as? PausedEditor, "the paused editor isn't one")
     }
@@ -267,6 +271,99 @@ extension SelfCheck {
             outcome = "had no answer"
         }
         note("Cancel Request: the editor went; the app \(outcome)")
+    }
+
+    // MARK: - Two held
+
+    /// Two held: the first's editor stays as the second pauses, and the banner says two are held,
+    /// with Show, which shows the second's. Each selected in turn shows its own editor, its line and
+    /// URL; Continue in the second's lets it go, and the first stays held, the banner showing it.
+    private func checkTwoHeld(_ traffic: Traffic) async throws {
+        let port = traffic.server.port
+        let first = sending(traffic.client, "http://127.0.0.1:\(port)/held/one")
+        let held1 = try await held("the first request")
+        _ = try await liveEditor(of: held1.id)
+        let second = sending(traffic.client, "http://127.0.0.1:\(port)/held/two")
+        try await until("a breakpoint to hold the second") { self.model.paused.count == 2 }
+        let held2 = try present(model.paused.first { $0.id != held1.id }, "the second isn't held")
+        try await until("the banner to say two are held, as the details show the first") {
+            self.window.pausedBanner.title == "2 paused by breakpoints"
+        }
+        try require(window.details.shown == held1.id, "the second held request took the first's place")
+        emit(raw(window.pausedBanner.widget), "button-clicked")
+        func check(_ id: ExchangeID, _ path: String) async throws {
+            let editor = try await liveEditor(of: id)
+            try await until("\(path)'s line") { editor.requestLine.path == path }
+            let url = RulesCheckKit.text(editor.fieldWidgets.second)
+            try require(url == "http://127.0.0.1:\(port)\(path)", "\(path)'s editor has the URL \(url)")
+        }
+        try await check(held2.id, "/held/two")
+        try await until("the banner to stay, for the first") {
+            self.window.pausedBanner.title == "2 paused by breakpoints"
+        }
+        window.list.select(id: held1.id)
+        try await check(held1.id, "/held/one")
+        window.list.select(id: held2.id)
+        try await check(held2.id, "/held/two")
+        let editor = try await liveEditor(of: held2.id)
+        emit(raw(editor.continueButton), "clicked")
+        let secondStatus = try await second.value.status
+        try require(secondStatus == 200, "the second's app got \(secondStatus)")
+        try await until("the second to go on, and the first to stay held") {
+            self.model.paused.map(\.id) == [held1.id] && !self.window.details.showsPausedEditor
+        }
+        try await until("the banner to show the first") { self.window.pausedBanner.title == "Request paused" }
+        emit(raw(window.pausedBanner.widget), "button-clicked")
+        let firstEditor = try await liveEditor(of: held1.id)
+        try await until("the banner to go") { !self.window.pausedBanner.isShowing }
+        emit(raw(firstEditor.continueButton), "clicked")
+        let firstStatus = try await first.value.status
+        try require(firstStatus == 200, "the first's app got \(firstStatus)")
+        try await until("the editor to go") { !self.window.details.showsPausedEditor }
+        note(
+            "two held: the banner said “2 paused by breakpoints” beside the first's editor; Show, then each "
+                + "selected, showed its own; Continue in the second's let it go, then the first's")
+    }
+
+    // MARK: - Hidden
+
+    /// A search that hides what pauses: it's selected at once, with no row, and its editor shows,
+    /// rather than after the wait for a row that won't come; so does a second's, with Show.
+    private func checkHiddenWhileHeld(_ traffic: Traffic) async throws {
+        let session = try await session()
+        let port = traffic.server.port
+        window.search.open()
+        defer { window.search.close() }
+        RulesCheckKit.type("forecast-nothing-matches", in: window.search.entry)
+        try await until("the search to hide every row") { self.window.list.count == 0 }
+        let started = monotonicMicroseconds()
+        let first = sending(traffic.client, "http://127.0.0.1:\(port)/held/hidden")
+        let held1 = try await held("the hidden request") { $0.edit.url.hasSuffix("/held/hidden") }
+        _ = try await liveEditor(of: held1.id)
+        let seconds = Double(monotonicMicroseconds() - started) / 1_000_000
+        try require(seconds < 3, String(format: "the hidden request's editor took %.1f s", seconds))
+        let second = sending(traffic.client, "http://127.0.0.1:\(port)/held/hidden-too")
+        try await until("a breakpoint to hold the second") { self.model.paused.count == 2 }
+        let held2 = try present(model.paused.first { $0.id != held1.id }, "the second isn't held")
+        try await until("the banner") { self.window.pausedBanner.isShowing }
+        let shown = monotonicMicroseconds()
+        emit(raw(window.pausedBanner.widget), "button-clicked")
+        let editor2 = try await liveEditor(of: held2.id)
+        let showSeconds = Double(monotonicMicroseconds() - shown) / 1_000_000
+        try require(showSeconds < 3, String(format: "Show took %.1f s to show the hidden request", showSeconds))
+        emit(raw(editor2.continueButton), "clicked")
+        _ = try await second.value
+        window.list.select(id: held1.id)
+        let editor = try await liveEditor(of: held1.id)
+        emit(raw(editor.continueButton), "clicked")
+        _ = try await first.value
+        try await until("both to go") { self.model.paused.isEmpty }
+        window.search.close()
+        await session.setSearch("")
+        note(
+            String(
+                format: "hidden by the search: the editor in %.2f s; a second's with Show in %.2f s", seconds,
+                showSeconds))
     }
 
     // MARK: - Continue All
