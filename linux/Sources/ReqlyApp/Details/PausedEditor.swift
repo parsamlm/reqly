@@ -55,6 +55,13 @@ final class PausedEditor: PausedEditing {
     private var appObserver: Int?
     /// Whether a Continue or a Cancel is on its way.
     private var isDeciding = false
+    /// The body you type goes to the app's edit, and to the other editors, once you stop for a
+    /// moment, so a key doesn't copy a large body, nor lay it out again in every other editor. It
+    /// goes at once as anything else changes, as the focus leaves the editor, or as you continue.
+    private var bodyWaits = false
+    private var bodyTimer: UInt32?
+    /// The body as the editor last had it from the edit, or gave it.
+    private var shownBody = ""
 
     /// One header's row: its name, its value, and Remove Header.
     private struct HeaderRow {
@@ -277,7 +284,9 @@ final class PausedEditor: PausedEditing {
             setText(headerRows[index].value, header.value)
         }
         showChanges()
-        if let bodyBuffer, text(of: bodyBuffer) != edit.body {
+        // Compared with what it had, rather than read from the buffer each time.
+        if let bodyBuffer, edit.body != shownBody {
+            shownBody = edit.body
             gtk_text_buffer_set_text(bodyBuffer, edit.body, -1)
         }
         showProblem()
@@ -373,8 +382,7 @@ final class PausedEditor: PausedEditing {
         if let bodyBuffer {
             connect(raw(bodyBuffer), "changed") { [weak self] in
                 guard let self, !isShowing else { return }
-                let text = text(of: bodyBuffer)
-                change { $0.edit.body = text }
+                bodyChanged()
             }
         }
         connect(cancelButton, "clicked") { [weak self] in self?.cancel() }
@@ -400,6 +408,7 @@ final class PausedEditor: PausedEditing {
         connect(focus, "leave") { [weak self] in
             guard let self else { return }
             hasFocus = false
+            keepBody()
             if redrawsOnLeaving {
                 redrawsOnLeaving = false
                 showTheEdit()
@@ -427,16 +436,44 @@ final class PausedEditor: PausedEditing {
         connect(widget, "destroy") { [weak self] in self?.stopHearing() }
     }
 
-    /// Shows the app's edit, as another editor left it.
+    /// Shows the app's edit, as another editor left it, with the body typed here kept first.
     private func showTheEdit() {
+        keepBody()
         guard let latest = model.app.pausedEdits.draft(id, in: model.app) else { return }
         show(latest)
     }
 
+    /// You typed in the body: it goes to the app's edit once you stop for a moment.
+    private func bodyChanged() {
+        bodyWaits = true
+        if let bodyTimer {
+            g_source_remove(bodyTimer)
+        }
+        bodyTimer = timeout(300) { [weak self] in
+            self?.bodyTimer = nil
+            self?.keepBody()
+            return false
+        }
+    }
+
+    /// The body you typed, when it waits to, in the app's edit, for the other editors.
+    private func keepBody() {
+        if let bodyTimer {
+            g_source_remove(bodyTimer)
+            self.bodyTimer = nil
+        }
+        guard bodyWaits, let bodyBuffer else { return }
+        bodyWaits = false
+        let text = text(of: bodyBuffer)
+        shownBody = text
+        change { $0.edit.body = text }
+    }
+
     /// Changes the edit, as you did in a field, and keeps it for the other editors.
     /// The change goes on the app's edit as it is, so what another editor changed meanwhile, which
-    /// this one may not show yet, stays.
+    /// this one may not show yet, stays, and so does the body typed here.
     private func change(_ body: (inout PausedEdits.Draft) -> Void) {
+        keepBody()
         var latest = model.app.pausedEdits.draft(id, in: model.app) ?? draft
         body(&latest)
         latest.problem = nil
@@ -517,6 +554,7 @@ final class PausedEditor: PausedEditing {
     /// `resumed` lets the editors go.
     func continueOn() {
         guard let session = model.session, !isDeciding else { return }
+        keepBody()
         // The app's edit, with what the other editor changed, though this one may not show it yet.
         let edit = model.app.pausedEdits.draft(id, in: model.app)?.edit ?? draft.edit
         let id = id
@@ -558,6 +596,10 @@ final class PausedEditor: PausedEditing {
     // MARK: - Helpers
 
     private func stopHearing() {
+        if let bodyTimer {
+            g_source_remove(bodyTimer)
+            self.bodyTimer = nil
+        }
         if let editsObserver {
             model.app.pausedEdits.stopObserving(editsObserver)
         }

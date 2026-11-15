@@ -195,6 +195,17 @@ extension SelfCheck {
         }
         try await picturesInBothStyles("paused-editor-composer", of: composer.window, settling: composer.window)
 
+        // The body typed there shows here once the typing stops, not with each key.
+        let otherBody = try present(other.body, "the composer's editor has no body")
+        let typed = #"{"typed":"in the composer"}"#
+        gtk_text_buffer_set_text(gtk_text_view_get_buffer(cast(otherBody)), typed, -1)
+        try require(live.bodyText != typed, "the body went to the other editor with the key")
+        try await until("the live window's editor to show the body typed in the composer", seconds: 3) {
+            live.bodyText == typed
+        }
+        gtk_text_buffer_set_text(gtk_text_view_get_buffer(cast(otherBody)), "", -1)
+        try await until("the body emptied there to empty here", seconds: 3) { live.bodyText == "" }
+
         // A URL that isn't one: both editors say so, and it stays held.
         RulesCheckKit.type("ftp://nowhere", in: live.fieldWidgets.second)
         emit(raw(live.continueButton), "clicked")
@@ -246,11 +257,19 @@ extension SelfCheck {
         try require(cancel == "Cancel Response", "the response's cancel says \(cancel)")
         RulesCheckKit.type("203", in: editor.fieldWidgets.first)
         RulesCheckKit.type("Changed Here", in: editor.fieldWidgets.second)
+        // A body typed just before Continue goes on with it, though the other editors would hear
+        // of it only once the typing stopped.
+        let body = try present(editor.body, "the response's editor has no body")
+        gtk_text_buffer_set_text(gtk_text_view_get_buffer(cast(body)), "Typed just now.", -1)
         emit(raw(editor.continueButton), "clicked")
         let answer = try await pending.value
-        try require(answer.status == 203, "the app got \(answer.status)")
+        try require(
+            answer.status == 203 && answer.text == "Typed just now.",
+            "the app got \(answer.status), “\(answer.text.prefix(40))”")
         try await until("the editor to go") { !self.window.details.showsPausedEditor }
-        note("a held response: 200 OK, changed to 203 Changed Here, which the app got")
+        note(
+            "a held response: 200 OK, changed to 203 Changed Here, its body typed just before Continue, which the "
+                + "app got")
     }
 
     // MARK: - Cancel Request
