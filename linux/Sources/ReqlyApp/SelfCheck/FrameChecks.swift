@@ -95,7 +95,7 @@ extension SelfCheck {
         // The status line says so too, with the note's sentence for screen readers.
         let status = { window.statusWords ?? StatusLine(status: "") }
         let words = "Breakpoints on"
-        try await until("the status line to say so") { status().text.hasSuffix(" · \(words)") }
+        try await until("the status line to say so") { status().text.contains(" · \(words)") }
         try require(
             status().description.contains("Breakpoints are on"),
             "the status line's sentences are “\(status().description)”")

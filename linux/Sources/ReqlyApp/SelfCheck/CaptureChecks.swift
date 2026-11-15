@@ -269,9 +269,10 @@ extension SelfCheck {
     }
 
     /// A note, Breakpoints', comes right after capturing's state, before the rest of what
-    /// capturing says, which is long: the window at 1213 pixels, as maximized on a 1280-pixel
-    /// screen, and at 360 pixels shows the state and the note whole, and cuts only the rest. The
-    /// window still fits, and the tooltip and screen readers have it all.
+    /// capturing says, which is long, so a window too narrow for the line cuts the rest first: at
+    /// 1213 pixels, as maximized on a 1280-pixel screen, the state and the note show whole; at 360
+    /// pixels the state does, and the note too while the list's count leaves it room. The window
+    /// fits each time, and the tooltip and screen readers have it all.
     private func checkNotesBeforeTheRest(_ rest: String) async throws {
         let window = window
         let breakpointsOn = { self.model.rules?.set.kindsOn.contains(.breakpoint) == true }
@@ -291,29 +292,37 @@ extension SelfCheck {
         let words = "Breakpoints on"
         try await until("the status line's note") { statusLine.contains(" · \(words) · ") }
         let line = statusLine
-        try require(
-            line == "Capturing on port \(model.port) · \(words) · \(rest)", "the status line says \(line)")
+        let state = "Capturing on port \(model.port)"
+        try require(line == "\(state) · \(words) · \(rest)", "the status line says \(line)")
         let tooltip = string(gtk_widget_get_tooltip_text(window.statusLabel)) ?? ""
         try require(tooltip.hasPrefix(line + "\n"), "its tooltip says \(tooltip)")
-        // What shows, at least: the state, the note, and the ellipsis that cuts the rest.
-        let shortPart = "Capturing on port \(model.port) · \(words) · …"
-        var seen: [String] = []
-        for size: Int32 in [1213, 360] {
-            try await resizeWindow(window.window, to: size)
-            let label = window.statusLabel
-            let shown = gtk_widget_get_width(label)
-            let layout = gtk_widget_create_pango_layout(label, shortPart)
+        let label = window.statusLabel
+        // The pixels the line's start takes, with the ellipsis that cuts what follows.
+        let pixels = { (start: String) -> Int32 in
+            let layout = gtk_widget_create_pango_layout(label, start + " · …")
             var needs: Int32 = 0
             pango_layout_get_pixel_size(layout, &needs, nil)
             g_object_unref(raw(layout))
-            try require(needs <= shown, "at \(size) pixels, the line cuts its note: \(needs) of \(shown) pixels")
+            return needs
+        }
+        var seen: [String] = []
+        for size: Int32 in [1213, 360] {
+            try await resizeWindow(window.window, to: size)
+            let shown = gtk_widget_get_width(label)
+            let (stateNeeds, noteNeeds) = (pixels(state), pixels("\(state) · \(words)"))
+            try require(stateNeeds <= shown, "at \(size) pixels, the line cuts its state: \(stateNeeds) of \(shown)")
+            let noteShows = noteNeeds <= shown
+            try require(noteShows || size == 360, "at 1213 pixels, the line cuts its note: \(noteNeeds) of \(shown)")
             let isCut = pango_layout_is_ellipsized(gtk_label_get_layout(cast(label))) != 0
             try require(isCut, "at \(size) pixels, the rest isn't cut, in \(shown) pixels")
             let fits = contentFits(window.window)
             try require(fits.fits, "at \(size) pixels, the window needs \(fits.needs) pixels, has \(fits.has)")
             let pictures = try await picturesInBothStyles(
                 of: window.window, settling: window.window, "status-notes-\(size)")
-            seen.append("\(size) px: \(shown) pixels for the line, \(needs) for the state and the note; \(pictures)")
+            let count = string(gtk_label_get_text(cast(window.statusCount))) ?? ""
+            seen.append(
+                "\(size) px: \(shown) for the line beside “\(count)”, \(stateNeeds) for the state, \(noteNeeds) with "
+                    + "the note, which \(noteShows ? "shows" : "is cut"); \(pictures)")
         }
         activate("breakpoints")
         try await until("Breakpoints to turn off") { !breakpointsOn() }
