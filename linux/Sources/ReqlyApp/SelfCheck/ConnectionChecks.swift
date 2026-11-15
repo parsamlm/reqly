@@ -142,10 +142,12 @@ extension SelfCheck {
         }
         let listeners = Self.listeners(on: port)
         try require(listeners == ["127.0.0.1"], "port \(port) listens on \(listeners), not on 127.0.0.1 alone")
-        let answer = try await Self.fetch("/json", from: port)
+        // A target of its own, as earlier parts' requests to /json may still be in the list.
+        let target = "/json?reverse-proxy=\(port)"
+        let answer = try await Self.fetch(target, from: port)
         try require(
             answer.status == 200 && answer.text.contains("Tehran"), "the reverse proxy answered \(answer.status)")
-        let id = try await newestExchange(session) { $0.target.hasPrefix("/json") }
+        let id = try await newestExchange(session) { $0.target == target }
         let details = try await session.details(id)
         try require(
             details.exchange.reverseProxy == "localhost:\(port)",

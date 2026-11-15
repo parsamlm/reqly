@@ -17,7 +17,8 @@ extension SelfCheck {
     /// body read as it; Protobuf Settings… opening Settings on the Protobuf page, with the folder,
     /// its count, the summary, and a file with a mistake under Problems once reloaded; then the
     /// folder removed, and both bodies by number again. Pictures of the body and the page in light
-    /// and dark. Every step fails on any warning from GTK, libadwaita or GLib.
+    /// and dark. Every step fails on any warning from GTK, libadwaita or GLib but the one it gives
+    /// for choosing a folder with no file portal.
     func checkProtobuf() async throws {
         let session = try await session()
         try await until("the .proto files to be read", seconds: 10) { model.protobuf != nil }
@@ -31,14 +32,20 @@ extension SelfCheck {
 
         let traffic = try await startTraffic()
         defer { traffic.server.stop() }
-        let answer = try await traffic.client.send(traffic.server.url(.protobuf))
+        // A target of its own, as other parts may ask for /protobuf too.
+        let answer = try await traffic.client.send(traffic.server.url(.protobuf, "part=protobuf"))
         try await stopTraffic()
         try require(answer.status == 200, "the test server answered \(answer.status)")
-        let id = try await newestExchange(session) { $0.target.hasPrefix("/protobuf") }
+        let id = try await newestExchange(session) { $0.target == "/protobuf?part=protobuf" }
 
         let other = try await OtherDetails.open(over: window.window, model: model.live)
-        defer { other.close() }
-        try await withoutWarnings(but: Self.noFolderPortal) {
+        defer {
+            other.close()
+            // The list back, if the details went over it.
+            _ = window.goBack()
+        }
+        let opening = Opening()
+        try await withoutWarnings(during: { opening.times }) {
             let view = try await showResponse(id)
             let second = try await other.showResponse(id, in: self)
             try checkByNumber(view, hasTypes: false)
@@ -125,7 +132,7 @@ extension SelfCheck {
             note("Forecast chosen from the menu: both bodies read as weatherly.v1.Forecast, city Tehran, no hint")
             try await bodyPictures(view, "protobuf-forecast")
 
-            try await checkProtobufPage(folder: folder, path: folderPath, view: view)
+            opening.times = try await checkProtobufPage(folder: folder, path: folderPath, view: view)
 
             // The folder removed: by number again, in both windows.
             await model.removeProtobufSource(folderPath)
@@ -145,17 +152,47 @@ extension SelfCheck {
     /// there's no file portal, or one older than version 3, as in the self-check's container. On a
     /// desktop the portal asks.
     static let noFolderPortal = "GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER is not supported by GtkFileChooserNativePortal"
+    /// What GTK 4.14 says, once for each of a few widgets, as Settings, which Reqly keeps, opens
+    /// again after another window was active and a screen reader read Reqly's windows while it was
+    /// closed: 6 times with Step 4's General and HTTPS pages alone, 8 with all four.
+    static let settingsOpenedAgain = "gtk_at_context_set_accessible_role: assertion '!self->realized' failed"
 
-    /// Runs `body`, and fails if GTK, libadwaita or GLib warned meanwhile, apart from `allowed`.
-    private func withoutWarnings(but allowed: String, _ body: () async throws -> Void) async throws {
+    /// Runs `body`, and fails if GTK, libadwaita or GLib warned meanwhile, apart from GTK's for
+    /// choosing a folder with no file portal, and GTK 4.14's as Settings opened again, while
+    /// `opening` was, by the times GLib's messages give.
+    private func withoutWarnings(
+        during opening: () -> ClosedRange<String>?, _ body: () async throws -> Void
+    ) async throws {
         let lines = try await standardError(during: body).lines
         let warnings = lines.filter { $0.contains("-WARNING") || $0.contains("-CRITICAL") }
-        let others = warnings.filter { !$0.contains(allowed) }
-        if warnings.count > others.count {
-            note("GTK said, with no file portal here: “\(allowed)…”")
+        let portal = warnings.filter { $0.contains(Self.noFolderPortal) }
+        let reopened = warnings.filter { line in
+            guard line.contains(Self.settingsOpenedAgain), let opening = opening() else { return false }
+            return Self.time(of: line).map(opening.contains) ?? false
+        }
+        let others = warnings.filter { !$0.contains(Self.noFolderPortal) && !reopened.contains($0) }
+        if !portal.isEmpty {
+            note("GTK said, with no file portal here: “\(Self.noFolderPortal)…”")
+        }
+        if !reopened.isEmpty {
+            note("GTK said \(reopened.count) times as Settings opened again: “\(Self.settingsOpenedAgain)”")
         }
         note("GTK's other warnings meanwhile: \(others.isEmpty ? "none" : others.joined(separator: " | "))")
         try require(others.isEmpty, "GTK warned \(others.count) times: \(others.prefix(3).joined(separator: " | "))")
+    }
+
+    /// The time on a GLib message, such as "08:13:18.499", or now, as it would be.
+    static func time(of line: String? = nil) -> String? {
+        guard let line else {
+            var now = timeval()
+            gettimeofday(&now, nil)
+            var parts = tm()
+            var seconds = now.tv_sec
+            localtime_r(&seconds, &parts)
+            return String(
+                format: "%02d:%02d:%02d.%03d", parts.tm_hour, parts.tm_min, parts.tm_sec, Int(now.tv_usec / 1000))
+        }
+        return line.range(of: #"\d\d:\d\d:\d\d\.\d\d\d"#, options: .regularExpression).map { String(line[$0]) }
     }
 
     /// The body, read by field number: "No Schema" and its tooltip, and the hint, with Add .proto
@@ -197,12 +234,15 @@ extension SelfCheck {
     /// Settings › Protobuf, opened by the menu's Protobuf Settings…: the folder, with its path and
     /// count, Open Containing Folder and Remove named, the summary; a file with a mistake under
     /// Problems once reloaded.
-    private func checkProtobufPage(folder: URL, path: String, view: BodyView) async throws {
+    /// When Settings opened, by the clock GLib's messages give.
+    private func checkProtobufPage(folder: URL, path: String, view: BodyView) async throws -> ClosedRange<String>? {
+        let start = Self.time()
         activate("protobuf-settings")
         try await until("Settings › Protobuf to open", seconds: 5) {
             window.settings?.protobufPage.map { gtk_widget_get_mapped($0.page) != 0 } ?? false
         }
         await settle()
+        let opening = start.flatMap { start in Self.time().map { start...$0 } }
         let page = try present(window.settings?.protobufPage, "Settings has no Protobuf page")
         try require(page.sourceRows.count == 1, "the page lists \(page.sourceRows.count) sources")
         let source = page.sourceRows[0]
@@ -263,6 +303,7 @@ extension SelfCheck {
             SelfCheck.entries(of: view.typeMenu.menu).contains("weatherly.v1.Forecast")
         }
         try await closeSettingsDialog()
+        return opening
     }
 
     /// The live window's details, showing `id`'s Response page, once its body shows.
@@ -296,6 +337,12 @@ extension SelfCheck {
         }
         note("pictures: \(files.joined(separator: ", "))")
     }
+}
+
+/// When Settings opened, as the part goes.
+@MainActor
+private final class Opening {
+    var times: ClosedRange<String>?
 }
 
 /// A second window's details, as a file window's or a composer's, which hears the app's Protobuf
