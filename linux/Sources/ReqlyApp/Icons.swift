@@ -70,7 +70,7 @@ enum Icons {
         let icons = folder.appending(path: "hicolor/scalable/actions", directoryHint: .isDirectory)
         do {
             try FileManager.default.createDirectory(at: icons, withIntermediateDirectories: true)
-            for icon in symbolic {
+            for icon in symbolic + RuleIcons.symbolic {
                 let file = icons.appending(path: "\(icon.name).svg")
                 let data = Data(icon.svg.utf8)
                 // Another Reqly, such as a test run, may be reading them.
