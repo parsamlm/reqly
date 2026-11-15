@@ -1,0 +1,357 @@
+import CGtk
+import CoreInterface
+import Foundation
+import GtkBinding
+import ReqlyModel
+
+/// Export as HAR…, over a window: the selected request, or every request the list shows that a HAR
+/// file can hold, with the note that encrypted connections are left out, whether to include the
+/// responses' bodies and to hide Authorization headers and cookies, both remembered, and the
+/// warning that follows the hide switch, as the Mac's sheet has them. Export… asks where to save,
+/// with GTK's file dialog, then the dialog stays open with a bar and "120 of 400 requests" as the
+/// session says how far it's got, and closes once the file is whole. Cancel stops it.
+///
+/// The file is written beside the one you chose, under a short hidden name, then renamed over it,
+/// with the old file's permissions: the old file stays whole until the new one is, and a failure
+/// or Cancel leaves it as it was. See ``BesideTheFile``.
+@MainActor
+final class HARExportDialog {
+    /// What the dialog exports.
+    enum Choice {
+        case selected, list
+    }
+
+    let dialog: Widget
+    private unowned let window: MainWindow
+    private let session: SessionHost
+    /// The rows the list shows that a HAR file can hold, in order, and how many encrypted
+    /// connections it shows besides.
+    private let readable: [ExchangeID]
+    private let encrypted: Int
+    /// The request the dialog was opened on, when a HAR file can hold it, and its host.
+    private let selected: (id: ExchangeID, host: String)?
+    let selectedCheck: Widget?
+    let listCheck: Widget
+    let bodiesRow: Widget
+    let hidesRow: Widget
+    let encryptedNote: Widget
+    let warning: Widget
+    let progressBox: Widget
+    let progressBar: Widget
+    let progressLabel: Widget
+    let problem: Widget
+    /// The bar and what went wrong, hidden while neither shows.
+    private let below: Widget
+    let cancelButton: Widget
+    let exportButton: Widget
+    /// While the file dialog is open, and while the export runs: where to, and how many.
+    private var isChoosing = false
+    private var export: Task<Void, Never>?
+    private var total = 0
+    private var listener: Int?
+    /// Whether the dialog has closed: what its tasks finish later doesn't touch it.
+    private(set) var isClosed = false
+
+    /// The dialogs that show, kept until they close, the latest last, as the self-check finds them.
+    private(set) static var shown: [HARExportDialog] = []
+
+    init(
+        window: MainWindow, session: SessionHost, rows: (readable: [ExchangeID], encrypted: Int),
+        selected: (id: ExchangeID, host: String)?
+    ) {
+        self.window = window
+        self.session = session
+        readable = rows.readable
+        encrypted = rows.encrypted
+        self.selected = selected
+        let settings = window.model.settings
+
+        dialog = cast(adw_dialog_new())
+        // Held until this object goes, so its widgets are there for the tasks that finish later.
+        g_object_ref_sink(raw(dialog))
+        adw_dialog_set_title(cast(dialog), SessionWords.exportTitle)
+        adw_dialog_set_content_width(cast(dialog), 500)
+        let header = adw_header_bar_new()!
+        adw_header_bar_set_show_start_title_buttons(cast(header), 0)
+        adw_header_bar_set_show_end_title_buttons(cast(header), 0)
+        cancelButton = gtk_button_new_with_label("Cancel")
+        exportButton = gtk_button_new_with_label("Export…")
+        gtk_widget_add_css_class(exportButton, "suggested-action")
+        adw_header_bar_pack_start(cast(header), cancelButton)
+        adw_header_bar_pack_end(cast(header), exportButton)
+
+        // What to export.
+        let page = adw_preferences_page_new()!
+        let what = adw_preferences_group_new()!
+        adw_preferences_group_set_description(cast(what), SessionWords.exportIntro)
+        func checkRow(_ title: String, joining group: Widget?) -> (row: Widget, check: Widget) {
+            let row = HTTPSWidgets.row(title)
+            let check = gtk_check_button_new()!
+            gtk_widget_set_valign(check, GTK_ALIGN_CENTER)
+            setAccessibleLabel(check, title)
+            if let group {
+                gtk_check_button_set_group(cast(check), cast(group))
+            }
+            adw_action_row_add_prefix(cast(row), check)
+            adw_action_row_set_activatable_widget(cast(row), check)
+            adw_preferences_group_add(cast(what), row)
+            return (row, check)
+        }
+        let selectedRow = selected.map { _ in checkRow(SessionWords.selectedRequest, joining: nil) }
+        selectedCheck = selectedRow?.check
+        listCheck = checkRow(SessionWords.allRequests(readable.count), joining: selectedRow?.check).check
+        // The request it was opened on, as on the Mac, or else the list.
+        gtk_check_button_set_active(cast(selectedCheck ?? listCheck), 1)
+        encryptedNote = DetailsBlocks.note(SessionWords.encryptedNote)
+        gtk_widget_set_margin_top(encryptedNote, 12)
+        adw_preferences_group_add(cast(what), encryptedNote)
+
+        // How.
+        let how = adw_preferences_group_new()!
+        bodiesRow = adw_switch_row_new()
+        adw_preferences_row_set_title(cast(bodiesRow), SessionWords.includeBodies)
+        adw_switch_row_set_active(cast(bodiesRow), cBool(settings.harIncludesResponseBodies))
+        hidesRow = adw_switch_row_new()
+        adw_preferences_row_set_title(cast(hidesRow), SessionWords.hideSecrets)
+        adw_switch_row_set_active(cast(hidesRow), cBool(settings.hidesSecretsInHar))
+        adw_preferences_group_add(cast(how), bodiesRow)
+        adw_preferences_group_add(cast(how), hidesRow)
+        let note = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10)!
+        gtk_widget_add_css_class(note, "card")
+        gtk_widget_set_margin_top(note, 12)
+        let icon = DetailsBlocks.icon("dialog-information-symbolic")
+        gtk_widget_set_margin_start(icon, 12)
+        gtk_widget_set_margin_top(icon, 12)
+        warning = DetailsBlocks.label("")
+        gtk_widget_set_hexpand(warning, 1)
+        gtk_widget_set_margin_top(warning, 12)
+        gtk_widget_set_margin_bottom(warning, 12)
+        gtk_widget_set_margin_end(warning, 12)
+        gtk_box_append(cast(note), icon)
+        gtk_box_append(cast(note), warning)
+        adw_preferences_group_add(cast(how), note)
+
+        // How far it's got, and what went wrong.
+        below = adw_preferences_group_new()
+        let progress = below
+        progressBox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12)
+        progressBar = gtk_progress_bar_new()
+        gtk_widget_set_valign(progressBar, GTK_ALIGN_CENTER)
+        gtk_widget_set_hexpand(progressBar, 1)
+        setAccessibleLabel(progressBar, "Exporting")
+        progressLabel = gtk_label_new(nil)
+        gtk_widget_add_css_class(progressLabel, "dim-label")
+        gtk_widget_add_css_class(progressLabel, "numeric")
+        gtk_box_append(cast(progressBox), progressBar)
+        gtk_box_append(cast(progressBox), progressLabel)
+        gtk_widget_set_visible(progressBox, 0)
+        problem = HTTPSWidgets.message("error")
+        adw_preferences_group_add(cast(progress), progressBox)
+        adw_preferences_group_add(cast(progress), problem)
+        gtk_widget_set_visible(progress, 0)
+        for group in [what, how, progress] {
+            adw_preferences_page_add(cast(page), cast(group))
+        }
+
+        let toolbar = adw_toolbar_view_new()!
+        adw_toolbar_view_add_top_bar(cast(toolbar), header)
+        adw_toolbar_view_set_content(cast(toolbar), page)
+        adw_dialog_set_child(cast(dialog), toolbar)
+        adw_dialog_set_default_widget(cast(dialog), exportButton)
+        adw_dialog_set_focus(cast(dialog), exportButton)
+
+        connect(cancelButton, "clicked") { [weak self] in self?.close() }
+        connect(exportButton, "clicked") { [weak self] in self?.chooseFile() }
+        for check in [selectedCheck, listCheck].compactMap({ $0 }) {
+            connect(check, "toggled") { [weak self] in self?.showChoice() }
+        }
+        connect(hidesRow, "notify::active") { [weak self] in self?.showWarning() }
+        connect(dialog, "closed") { [weak self] in self?.closed() }
+        showChoice()
+        showWarning()
+    }
+
+    isolated deinit {
+        g_object_unref(raw(dialog))
+    }
+
+    /// Shows the dialog over its window.
+    func present() {
+        Self.shown.append(self)
+        adw_dialog_present(cast(dialog), window.window)
+    }
+
+    /// What's chosen now.
+    var choice: Choice {
+        selectedCheck.map { gtk_check_button_get_active(cast($0)) != 0 } == true ? .selected : .list
+    }
+
+    /// The requests the choice exports.
+    var chosen: [ExchangeID] {
+        if choice == .selected, let selected {
+            return [selected.id]
+        }
+        return readable
+    }
+
+    /// The encrypted connections' note shows while the list holds some and is chosen; Export… is
+    /// on while there's something to export, and the dialog isn't exporting already.
+    private func showChoice() {
+        gtk_widget_set_visible(encryptedNote, cBool(encrypted > 0 && choice == .list))
+        gtk_widget_set_sensitive(exportButton, cBool(!chosen.isEmpty && export == nil && !isChoosing))
+    }
+
+    private func showWarning() {
+        let hides = adw_switch_row_get_active(cast(hidesRow)) != 0
+        gtk_label_set_text(cast(warning), SessionWords.warning(hidesSecrets: hides))
+    }
+
+    /// Export…: the switches are remembered, then GTK's file dialog asks where, starting from the
+    /// request's host or Reqly, and the time. Closed without choosing, this dialog stays.
+    private func chooseFile() {
+        guard !isChoosing, export == nil, !chosen.isEmpty else { return }
+        let includesBodies = adw_switch_row_get_active(cast(bodiesRow)) != 0
+        let hides = adw_switch_row_get_active(cast(hidesRow)) != 0
+        do {
+            try window.model.changeSettings {
+                $0.harIncludesResponseBodies = includesBodies
+                $0.hidesSecretsInHar = hides
+            }
+        } catch {
+            AppLog.write("couldn't keep Export as HAR's choices: \(error)")
+        }
+        let ids = chosen
+        let name = SessionWords.harName(host: choice == .selected ? selected?.host : nil, at: Date())
+        isChoosing = true
+        showChoice()
+        Task {
+            let chosen = await SaveTarget.ask(
+                title: SessionWords.exportTitle, over: window.window, name: name, filters: SessionWords.harFilters)
+            isChoosing = false
+            guard !isClosed else { return }
+            showChoice()
+            guard let chosen else { return }
+            let target = SessionWords.named(chosen, endingIn: ".har") {
+                FileManager.default.fileExists(atPath: $0.path)
+            }
+            start(ids, to: target, includesBodies: includesBodies, hidesSecrets: hides)
+        }
+    }
+
+    /// Exports `ids` to `target`, through a hidden file beside it, and shows how far it's got.
+    func start(_ ids: [ExchangeID], to target: URL, includesBodies: Bool, hidesSecrets: Bool) {
+        guard export == nil else { return }
+        total = ids.count
+        HTTPSWidgets.say(problem, nil)
+        showProgress(done: 0)
+        gtk_widget_set_visible(progressBox, 1)
+        gtk_widget_set_visible(below, 1)
+        for widget in [selectedCheck, listCheck, bodiesRow, hidesRow].compactMap({ $0 }) {
+            gtk_widget_set_sensitive(widget, 0)
+        }
+        listener = window.model.listen { [weak self] event in
+            guard let self, export != nil, case .exportProgress(let done, _) = event else { return }
+            showProgress(done: done)
+        }
+        let copy = BesideTheFile.copy(for: target)
+        let session = session
+        export = Task { [weak self] in
+            var failure: String?
+            do {
+                _ = try await session.exportHAR(
+                    to: copy, ids: ids, includesResponseBodies: includesBodies, hidesSecrets: hidesSecrets,
+                    creatorVersion: App.version)
+                // Cancelled as it finished, the old file stays.
+                if Task.isCancelled {
+                    throw CancellationError()
+                }
+                try BesideTheFile.replace(target, with: copy)
+            } catch let problem as Problem {
+                failure = problem.message
+            } catch is CancellationError {
+                failure = ""
+            } catch {
+                failure = error.localizedDescription
+            }
+            if failure != nil {
+                try? FileManager.default.removeItem(at: copy)
+            }
+            // The file's own name, rather than the hidden copy's, in what went wrong.
+            self?.finished(
+                failure: failure.map {
+                    $0.replacingOccurrences(of: copy.lastPathComponent, with: target.lastPathComponent)
+                },
+                cancelled: Task.isCancelled)
+        }
+        showChoice()
+    }
+
+    /// The export ended: written, so the bar fills, then the dialog closes; or stopped, which says
+    /// why, unless you cancelled it.
+    private func finished(failure: String?, cancelled: Bool) {
+        if let listener {
+            window.model.stopListening(listener)
+            self.listener = nil
+        }
+        export = nil
+        guard !isClosed else { return }
+        if let failure {
+            gtk_widget_set_visible(progressBox, 0)
+            for widget in [selectedCheck, listCheck, bodiesRow, hidesRow].compactMap({ $0 }) {
+                gtk_widget_set_sensitive(widget, 1)
+            }
+            showChoice()
+            if !cancelled, !failure.isEmpty {
+                HTTPSWidgets.say(problem, failure)
+                announce(dialog, failure)
+            }
+            gtk_widget_set_visible(below, gtk_widget_get_visible(problem))
+            return
+        }
+        showProgress(done: total)
+        timeout(350) { [weak self] in
+            guard let self, !isClosed else { return false }
+            window.toast(SessionWords.exported)
+            close()
+            return false
+        }
+    }
+
+    private func showProgress(done: Int) {
+        guard !isClosed else { return }
+        gtk_progress_bar_set_fraction(cast(progressBar), SessionWords.fraction(done: done, total: total))
+        gtk_label_set_text(cast(progressLabel), SessionWords.progress(done: done, total: total))
+    }
+
+    /// Whether it's exporting now.
+    var isExporting: Bool { export != nil }
+
+    /// Cancel, Escape or the export's end: the dialog closes, and an export still running stops.
+    func close() {
+        guard !isClosed else { return }
+        adw_dialog_close(cast(dialog))
+    }
+
+    private func closed() {
+        isClosed = true
+        export?.cancel()
+        Self.shown.removeAll { $0 === self }
+        window.keepFocusAfterDialog()
+    }
+}
+
+/// Where Save Session… and Export as HAR… save: the file you choose in GTK's file dialog, or in a
+/// self-check, the stand-in's answer.
+@MainActor
+enum SaveTarget {
+    /// A self-check's stand-in for the file dialog: given the dialog's title and the name it starts
+    /// from, the file to save to, or `nil` as when the dialog is closed.
+    static var standIn: ((_ title: String, _ name: String) -> URL?)?
+
+    static func ask(title: String, over window: Widget, name: String, filters: [FileDialogs.Filter]) async -> URL? {
+        if let standIn {
+            return standIn(title, name)
+        }
+        return await FileDialogs.save(title: title, over: window, name: name, filters: filters)
+    }
+}
