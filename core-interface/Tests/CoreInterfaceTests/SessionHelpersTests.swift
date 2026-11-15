@@ -70,14 +70,51 @@ import Testing
             try Data("not the secrets".utf8).write(to: secrets)
             state = await Self.openConnections(host, in: folder)
             #expect(state.problem?.hasPrefix("Reqly couldn't read the passwords and keys it keeps.") == true)
-            #expect(state.clientCertificates.map(\.isMissing) == [true])
+            #expect(state.clientCertificates.map(\.isMissing) == [true] && state.secretsUnread)
             try kept.write(to: secrets)
             state = await Self.openConnections(host, in: folder)
-            #expect(state.problem == nil)
+            #expect(state.problem == nil && !state.secretsUnread)
             #expect(state.clientCertificates.map(\.isMissing) == [false])
             try Data("{}".utf8).write(to: secrets)
             state = await Self.openConnections(host, in: folder)
             #expect(state.problem == nil && state.clientCertificates.map(\.isMissing) == [true])
+            await host.close()
+        }
+
+        /// Linux keeps the secrets' problem through the changes saved after it, as they still
+        /// weren't read, until the connections open again and read them. A problem saving the
+        /// settings isn't one: opening them again would lose the changes that couldn't be saved.
+        @Test func keepsTheSecretsProblemUntilTheyAreRead() async throws {
+            let folder = SessionAPITests.folder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let host = try await Self.open(folder)
+            _ = await Self.openConnections(host, in: folder)
+            let pem = folder.appending(path: "client.pem")
+            try Data((ConnectionsTests.certificate + ConnectionsTests.key).utf8).write(to: pem)
+            var state = try await host.addClientCertificate(files: [pem], hosts: "api.bank.dev")
+            let id = try #require(state.clientCertificates.first?.certificate.id)
+            let secrets = folder.appending(path: "Secrets.json")
+            let kept = try Data(contentsOf: secrets)
+            try Data("not the secrets".utf8).write(to: secrets)
+            state = await Self.openConnections(host, in: folder)
+            let unread = "Reqly couldn't read the passwords and keys it keeps."
+            #expect(state.secretsUnread && state.problem?.hasPrefix(unread) == true)
+            // Switched off, which saves Connections.json, and only that.
+            state = await host.setClientCertificateOn(id, isOn: false)
+            #expect(state.secretsUnread && state.problem?.hasPrefix(unread) == true)
+            #expect(state.clientCertificates.map(\.isMissing) == [true])
+            try kept.write(to: secrets)
+            state = await Self.openConnections(host, in: folder)
+            #expect(!state.secretsUnread && state.problem == nil)
+            #expect(state.clientCertificates.map(\.isMissing) == [false])
+
+            // Connections.json can't be saved: the problem says so, and the secrets were read.
+            let file = folder.appending(path: "Connections.json")
+            try FileManager.default.removeItem(at: file)
+            try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+            state = await host.setClientCertificateOn(id, isOn: true)
+            #expect(state.problem != nil && state.problem?.hasPrefix(unread) == false && !state.secretsUnread)
+            #expect(state.clientCertificates.map(\.certificate.isOn) == [true])
             await host.close()
         }
     #endif

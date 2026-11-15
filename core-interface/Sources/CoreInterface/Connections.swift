@@ -13,6 +13,9 @@ struct ConnectionsBook {
     private(set) var missing: Set<UUID> = []
     /// Why the settings couldn't be read or saved, if they couldn't.
     private(set) var problem: String?
+    /// Why the secrets couldn't be read as the settings last opened, if they couldn't: until they
+    /// open again and read them, a certificate may show as missing its key though it's kept.
+    private var secretsProblem: String?
     private var identities: [UUID: ClientIdentity] = [:]
     private var file: URL?
     private var secretFile: (any SecretStorage)?
@@ -41,11 +44,13 @@ struct ConnectionsBook {
         let read = ConnectionsFile.load(from: url)
         contents = read.contents
         problem = read.problem
+        secretsProblem = nil
         do {
             secrets = try (loaded ?? Result { try secretFile.load() }).get()
         } catch {
             secrets = [:]
-            problem = "Reqly couldn't read the passwords and keys it keeps. \(error.localizedDescription)"
+            secretsProblem = "Reqly couldn't read the passwords and keys it keeps. \(error.localizedDescription)"
+            problem = secretsProblem
         }
         // Keys of certificates no longer listed, such as one removed while its key couldn't be
         // read, go with the next save.
@@ -167,6 +172,11 @@ struct ConnectionsBook {
         do {
             try ConnectionsFile.save(saved, to: file)
             problem = nil
+            #if os(Linux)
+                // The secrets still weren't read: Linux opens the connections again for them as
+                // Settings › Connections shows, and the banner says so till then.
+                problem = secretsProblem
+            #endif
         } catch {
             problem = ConnectionsFile.saveProblem(error)
         }
@@ -195,7 +205,7 @@ struct ConnectionsBook {
             clientCertificates: contents.clientCertificates.map {
                 ConnectionsState.ClientCertificateRow(certificate: $0, isMissing: missing.contains($0.id))
             },
-            problem: problem)
+            problem: problem, secretsUnread: secretsProblem != nil)
     }
 }
 
@@ -233,16 +243,21 @@ public struct ConnectionsState: Sendable, Equatable {
     /// In the order they're tried: the first one for a host is the one presented.
     public var clientCertificates: [ClientCertificateRow]
     public var problem: String?
+    /// Whether the secrets couldn't be read as the connections last opened, as when your keyring
+    /// stayed locked, so a certificate may show as missing its key though it's kept, until they
+    /// open again. Not a problem saving them, which opening again would lose.
+    public var secretsUnread: Bool
 
     public init(
         upstreamProxy: UpstreamProxyDraft, activeUpstreamProxy: UpstreamProxy? = nil, reverseProxies: [ReverseProxyRow],
-        clientCertificates: [ClientCertificateRow], problem: String? = nil
+        clientCertificates: [ClientCertificateRow], problem: String? = nil, secretsUnread: Bool = false
     ) {
         self.upstreamProxy = upstreamProxy
         self.activeUpstreamProxy = activeUpstreamProxy
         self.reverseProxies = reverseProxies
         self.clientCertificates = clientCertificates
         self.problem = problem
+        self.secretsUnread = secretsUnread
     }
 }
 

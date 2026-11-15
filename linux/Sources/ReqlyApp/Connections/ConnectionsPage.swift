@@ -8,10 +8,11 @@ import ReqlyModel
 /// Settings › Connections: how Reqly's own connections go, as the Mac's Upstream Proxy, Reverse
 /// Proxy and Client Certificates panes say, on one page: the upstream proxy's row, the reverse
 /// proxies and the client certificates, each opening its editor as a subpage. The connections'
-/// problem shows at the top, as a banner. Each time the page shows while there's a problem, as
-/// when your keyring stayed locked as Reqly opened them, the connections open again, which reads
-/// their file and secrets anew; otherwise the reverse proxies are asked again, as they listen only
-/// while Reqly captures.
+/// problem shows at the top, as a banner. Each time the page shows while the secrets couldn't be
+/// read, as when your keyring stayed locked as Reqly opened them, the connections open again,
+/// which reads their file and secrets anew; otherwise the reverse proxies are asked again, as they
+/// listen only while Reqly captures. A problem saving them doesn't open them again, which would
+/// lose the changes that couldn't be saved.
 @MainActor
 final class ConnectionsPage {
     static let name = "connections"
@@ -224,12 +225,12 @@ final class ConnectionsPage {
 
     // MARK: - Opening again
 
-    /// The page shows. While the connections have a problem, they open again; otherwise the
-    /// reverse proxies are asked again, as they listen only while Reqly captures.
+    /// The page shows. While the secrets couldn't be read, the connections open again; otherwise
+    /// the reverse proxies are asked again, as they listen only while Reqly captures.
     private func pageShows() {
         show()
         guard editor == nil, !isReopening else { return }
-        guard model.connections?.problem != nil else {
+        guard model.connections?.secretsUnread == true else {
             model.readConnectionsAgain()
             return
         }

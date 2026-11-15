@@ -428,6 +428,20 @@ extension SelfCheck {
         }
         note("secrets that can't be read: the banner “\(page.banner.title ?? "")”, the key missing")
         try await settingsPictures("connections-problem")
+
+        // Switched off and on, which saves Connections.json: the secrets still weren't read, so
+        // the banner stays, and the page will open the connections again.
+        for isOn in [false, true] {
+            gtk_switch_set_active(cast(row.toggle), cBool(isOn))
+            try await until("the certificate to be \(isOn ? "on" : "off")", seconds: 5) {
+                model.connections?.clientCertificates.first?.certificate.isOn == isOn
+            }
+        }
+        try require(
+            model.connections?.secretsUnread == true && (page.banner.title?.hasPrefix(problem) ?? false)
+                && gtk_widget_get_mapped(page.banner.widget) != 0,
+            "a change saved hid the secrets' problem: “\(page.banner.title ?? "")”")
+        note("switched off and on, which saves Connections.json: the banner stays, as the secrets weren't read")
         try kept.write(to: file)
         let settings = try present(window.settings, "Settings isn't open")
         adw_preferences_dialog_set_visible_page_name(cast(settings.dialog), "general")
