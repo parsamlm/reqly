@@ -96,54 +96,26 @@ extension MainWindow {
         }
     }
 
-    /// Copy URL: the request's URL, as text.
+    /// Copy URL: the request's URL, as text. See ``Copies``.
     func copyURL(of summary: ExchangeSummary) {
-        guard let url = summary.url?.absoluteString else { return }
-        gdk_clipboard_set_text(gtk_widget_get_clipboard(window), url)
-        toast("Copied")
+        copies.url(of: summary)
     }
 
     /// Copy as cURL: a curl command that sends the request again, as the core writes it.
     func copyCurl(of id: ExchangeID) {
-        guard let session = model.session else { return }
-        Task {
-            do {
-                let command = try await session.curl(id)
-                guard !isClosed else { return }
-                gdk_clipboard_set_text(gtk_widget_get_clipboard(window), command)
-                toast("Copied")
-            } catch {
-                toast(Self.words(error))
-            }
-        }
+        copies.curl(of: id)
     }
 
     /// Copy Response Body: the response's body, unpacked, as text when it's text, as a picture
     /// when it's one, or else its first megabyte as hex.
     func copyResponseBody(of id: ExchangeID) {
-        guard let session = model.session else { return }
-        Task {
-            do {
-                let body = try await session.copyableBody(id)
-                guard !isClosed else { return }
-                let clipboard = gtk_widget_get_clipboard(window)
-                switch body {
-                case .text(let text), .hex(let text):
-                    gdk_clipboard_set_text(clipboard, text)
-                case .image(let data):
-                    let bytes = data.withUnsafeBytes { g_bytes_new($0.baseAddress, gsize($0.count)) }
-                    defer { g_bytes_unref(bytes) }
-                    guard let texture = gdk_texture_new_from_bytes(bytes, nil) else {
-                        toast(BodyWords.unreadablePicture)
-                        return
-                    }
-                    gdk_clipboard_set_texture(clipboard, texture)
-                    g_object_unref(raw(texture))
-                }
-                toast("Copied")
-            } catch {
-                toast(Self.words(error))
-            }
+        copies.responseBody(of: id)
+    }
+
+    /// The copies from this window's session, which say so in its toasts.
+    var copies: Copies {
+        Copies(window: window, session: model.session, isGone: { [weak self] in self?.isClosed ?? true }) {
+            [weak self] words in self?.toast(words)
         }
     }
 
@@ -196,6 +168,83 @@ extension MainWindow {
         let composer = ComposerWindow(app: app, draft: draft)
         app.addSecondary(composer)
         composer.present()
+    }
+}
+
+/// The Request menu's copies, from a window, which says "Copied", or what went wrong, in its own
+/// toasts: a main window, from its session, or a composer, from the live session.
+@MainActor
+final class Copies {
+    /// The window whose clipboard takes the copy.
+    let window: Widget
+    let session: SessionHost?
+    /// Whether the window has gone: a copy that finishes later does nothing.
+    let isGone: @MainActor () -> Bool
+    let say: @MainActor (String) -> Void
+
+    init(
+        window: Widget, session: SessionHost?, isGone: @escaping @MainActor () -> Bool,
+        say: @escaping @MainActor (String) -> Void
+    ) {
+        self.window = window
+        self.session = session
+        self.isGone = isGone
+        self.say = say
+    }
+
+    /// Copy URL: the request's URL, as text.
+    func url(of summary: ExchangeSummary) {
+        guard let url = summary.url?.absoluteString else { return }
+        gdk_clipboard_set_text(gtk_widget_get_clipboard(window), url)
+        say("Copied")
+    }
+
+    /// Copy as cURL: a curl command that sends the request again, as the core writes it.
+    func curl(of id: ExchangeID) {
+        guard let session else { return }
+        Task {
+            do {
+                let command = try await session.curl(id)
+                guard !isGone() else { return }
+                gdk_clipboard_set_text(gtk_widget_get_clipboard(window), command)
+                say("Copied")
+            } catch {
+                say(MainWindow.words(error))
+            }
+        }
+    }
+
+    /// Copy Response Body: the response's body, unpacked, as the core gives it. See ``copy(_:)``.
+    func responseBody(of id: ExchangeID) {
+        guard let session else { return }
+        Task {
+            do {
+                await copy(try await session.copyableBody(id))
+            } catch {
+                say(MainWindow.words(error))
+            }
+        }
+    }
+
+    /// Puts `body` on the clipboard, as Copy Response Body does: text as text, and a picture as
+    /// one.
+    func copy(_ body: CopyableBody) async {
+        guard !isGone() else { return }
+        let clipboard = gtk_widget_get_clipboard(window)
+        switch body {
+        case .text(let text), .hex(let text):
+            gdk_clipboard_set_text(clipboard, text)
+        case .image(let data):
+            let bytes = data.withUnsafeBytes { g_bytes_new($0.baseAddress, gsize($0.count)) }
+            defer { g_bytes_unref(bytes) }
+            guard let texture = gdk_texture_new_from_bytes(bytes, nil) else {
+                say(BodyWords.unreadablePicture)
+                return
+            }
+            gdk_clipboard_set_texture(clipboard, texture)
+            g_object_unref(raw(texture))
+        }
+        say("Copied")
     }
 }
 

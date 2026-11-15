@@ -48,6 +48,13 @@ extension SelfCheck {
         }.compactMap { string(gtk_label_get_text(cast($0))) }
     }
 
+    /// The words of the toasts that show in `window`.
+    func toastWords(in window: Widget) -> [String] {
+        allWidgets(under: window).filter { typeName(raw($0)) == "AdwToastWidget" }
+            .flatMap { allWidgets(under: $0) }.filter { typeName(raw($0)) == "GtkLabel" }
+            .compactMap { string(gtk_label_get_text(cast($0))) }
+    }
+
     /// The text Reqly last put on the clipboard.
     func copiedWords() -> String? {
         guard let display = gdk_display_get_default(),

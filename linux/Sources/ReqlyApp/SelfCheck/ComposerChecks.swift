@@ -159,9 +159,23 @@ extension SelfCheck {
             try require(names.contains(name), "the composer has nothing named \(name): \(names.sorted().prefix(40))")
         }
         let pictures = try await picturesInBothStyles(of: composer.window, settling: composer.window, "composer-sent")
+
+        // The copies say so here, where you are, rather than in the live window behind.
+        let url = try present(summary.url?.absoluteString, "the request sent has no URL")
+        try FakeInput.press("Control_L", "Shift_L", "c", in: composer.window)
+        try await until("Shift+Ctrl+C to copy the URL, and say so in the composer") {
+            self.copiedWords() == url && self.toastWords(in: composer.window).contains("Copied")
+        }
+        guard case .text(let answer) = try await session.copyableBody(id) else {
+            throw Failure("the answer isn't text")
+        }
+        g_action_group_activate_action(cast(composer.details.actions), "copy-response-body", nil)
+        try await until("the details' Copy Response Body to copy the answer") { self.copiedWords() == answer }
+        try require(!toastWords(in: window.window).contains("Copied"), "the live window said “Copied” too")
         note(
             "Ctrl+Return: POST /json, X-Weather sent and X-Left-Out not, the body as written, 200 from Reqly, "
                 + "its details beside, “200 OK” heard; every control named; \(pictures)")
+        note("    Shift+Ctrl+C and the details' Copy Response Body copy, and say “Copied” in the composer")
 
         // Remove Header: the row goes, and the focus goes to the one before's name.
         emit(raw(left.removeButton), "clicked")

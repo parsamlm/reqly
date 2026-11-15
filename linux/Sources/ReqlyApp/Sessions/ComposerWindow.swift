@@ -267,7 +267,7 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         connect(raw(manager), "notify::dark", whileAlive: raw(bodyBuffer)) { [weak self] in self?.restyle() }
         connect(window, "notify::focus-widget") { [weak self] in self?.details.focusMoved() }
         connect(window, "destroy") { [weak self] in self?.gone() }
-        details.onCommand = { [weak self] command, summary in self?.app.liveWindow?.run(command, on: summary) }
+        details.onCommand = { [weak self] command, summary in self?.run(command, on: summary) }
         addKeys()
         addActions()
         listener = app.model.live.listen { [weak self] event in
@@ -535,10 +535,31 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
             let action = g_simple_action_new(name, nil)!
             connect(action, "activate") { [weak self] in
                 guard let self, !showsDialog(window), let summary = details.summary, summary.id == sent else { return }
-                app.liveWindow?.run(command, on: summary)
+                run(command, on: summary)
             }
             g_action_map_add_action(cast(window), cast(action))
             g_object_unref(raw(action))
+        }
+    }
+
+    /// A command from the details' menu, or a shortcut, on the request sent: the copies here, from
+    /// the live session, saying "Copied", or what went wrong, in this window, where you are; the
+    /// others through the live window.
+    private func run(_ command: RequestCommand, on summary: ExchangeSummary) {
+        guard command.isAvailable(for: summary) else { return }
+        switch command {
+        case .copyURL: copies.url(of: summary)
+        case .copyCurl: copies.curl(of: summary.id)
+        case .copyResponseBody: copies.responseBody(of: summary.id)
+        default: app.liveWindow?.run(command, on: summary)
+        }
+    }
+
+    private var copies: Copies {
+        Copies(window: window, session: app.model.session, isGone: { [weak self] in self?.isGone ?? true }) {
+            [weak self] words in
+            guard let self, !isGone else { return }
+            DetailsBlocks.toast(words, from: toasts)
         }
     }
 
