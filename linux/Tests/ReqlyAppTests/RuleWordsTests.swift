@@ -167,7 +167,10 @@ import Testing
         #expect(PausedWords.cancel(.request) == "Cancel Request")
         #expect(PausedWords.cancel(.response) == "Cancel Response")
         #expect(PausedWords.hint == "Ctrl+Return to continue")
-        #expect(PausedWords.binary(2_000) == "This body isn't text: 2.0 KB. It goes on as it is.")
+        // Its exact size, as on the Mac.
+        let english = Locale(identifier: "en_US")
+        #expect(PausedWords.binary(2_000, locale: english) == "This body isn't text: 2,000 bytes. It goes on as it is.")
+        #expect(PausedWords.binary(1, locale: english) == "This body isn't text: 1 byte. It goes on as it is.")
         #expect(PausedWords.origin(host: "api.weatherly.dev", app: "Weatherly") == "api.weatherly.dev · Weatherly")
         #expect(PausedWords.origin(host: "api.weatherly.dev", app: nil) == "api.weatherly.dev")
     }

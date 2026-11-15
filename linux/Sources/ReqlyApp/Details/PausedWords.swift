@@ -36,9 +36,10 @@ enum PausedWords {
     /// The bar's hint while there's no problem: GNOME's Ctrl+Return, where the Mac says ⌘↩.
     static let hint = "Ctrl+Return to continue"
 
-    /// A body that isn't text, which goes on as it came.
-    static func binary(_ bytes: Int) -> String {
-        "This body isn't text: \(Format.size(Int64(bytes))). It goes on as it is."
+    /// A body that isn't text, which goes on as it came, with its exact size, as on the Mac.
+    static func binary(_ bytes: Int, locale: Locale = .current) -> String {
+        let size = bytes == 1 ? "1 byte" : "\(Format.count(bytes, locale: locale)) bytes"
+        return "This body isn't text: \(size). It goes on as it is."
     }
 
     static let headersNote = "Reqly sets Content-Length from the body."
