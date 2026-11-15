@@ -611,10 +611,18 @@ final class RuleEditor {
             guard let parent = window?.window,
                 let url = await FileDialogs.save(title: "Save the Response", over: parent, name: file.suggestedName)
             else { return }
-            do {
-                try file.data.write(to: url, options: .atomic)
-            } catch {
-                showProblem("Reqly couldn't save the response. \(error.localizedDescription)")
+            // Written away from GTK's thread, as a response may be large.
+            let data = file.data
+            let failure = await Task.detached { () -> String? in
+                do {
+                    try data.write(to: url, options: .atomic)
+                    return nil
+                } catch {
+                    return error.localizedDescription
+                }
+            }.value
+            if let failure {
+                showProblem("Reqly couldn't save the response. \(failure)")
                 return
             }
             setText(kindRows["file"]!, Self.withTilde(url.path))
