@@ -682,6 +682,8 @@ final class DetailsPane {
         guard let id = shown, let session = model.session else { return }
         let generation = generation
         let delay = presentationDelay
+        // Whether it's read with the `.proto` files as they are now, or before they changed.
+        let reads = bodies[part]?.reads.asked
         Task { [weak self] in
             if delay > .zero {
                 try? await Task.sleep(for: delay)
@@ -689,7 +691,7 @@ final class DetailsPane {
             let presented = try? await session.presentBody(id, part: part == .request ? .request : .response)
             guard let self, generation == self.generation else { return }
             if let presented {
-                bodies[part]?.show(presented)
+                bodies[part]?.show(presented, asked: reads)
             }
             if asks[part, default: BodyAsks()].landed() {
                 present(part)

@@ -41,3 +41,28 @@ struct BodyAsks {
         return true
     }
 }
+
+/// When a body is to be read again, as with other `.proto` files or as another message type,
+/// though it hasn't grown: each time it's asked, the count goes up, and a presentation shows
+/// whole, though it looks the same as what shows, once it was asked for after the latest of those
+/// that has shown. One asked for before, on its way as the files changed, doesn't use it up.
+struct BodyReads {
+    /// How many times the body was asked to be read again.
+    private(set) var asked = 0
+    /// The count the presentation shown last was asked for at.
+    private var shown = 0
+
+    mutating func askAgain() {
+        asked += 1
+    }
+
+    /// Whether a presentation asked for at `count` is read anew, as asked since the one that shows.
+    func isNewer(_ count: Int) -> Bool {
+        count > shown
+    }
+
+    /// A presentation asked for at `count` shows.
+    mutating func show(_ count: Int) {
+        shown = max(shown, count)
+    }
+}

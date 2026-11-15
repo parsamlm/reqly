@@ -39,8 +39,11 @@ final class MessageTypeMenu {
     private let id: ExchangeID
     private let part: MessagePart
     private let typeAction: OpaquePointer
-    /// Whether the body shown is read as protobuf, so it's read again when the files change.
+    /// Whether the body shown is read as protobuf, so it's read again when the files change, and
+    /// whether one has shown: until then, the presentation on its way may be read with the files
+    /// as they were.
     private var readsAsProtobuf = false
+    private var hasShown = false
     /// The files' version and the choices made, as the body was last read with them.
     private var version: Int?
     private var choices: Int
@@ -125,6 +128,7 @@ final class MessageTypeMenu {
     /// protobuf, and the hint while that's by field number.
     func show(_ body: PresentedBody) {
         let presented = body.body
+        hasShown = true
         readsAsProtobuf = presented.readsAsProtobuf && presented.wireSize > 0
         readAs = presented.protobufType
         chosen = body.chosenType
@@ -207,7 +211,8 @@ final class MessageTypeMenu {
     }
 
     /// The app changed: once the `.proto` files have been read again, or a type was chosen for
-    /// bodies, a protobuf body is read again, with the new files or the choice.
+    /// bodies, a protobuf body is read again, with the new files or the choice, as is a body that
+    /// hasn't shown yet, which may be read as protobuf.
     private func appChanged() {
         let app = model.app
         let newVersion = app.protobuf?.version
@@ -219,7 +224,7 @@ final class MessageTypeMenu {
         if let types = app.protobuf?.types, gtk_widget_get_visible(button) != 0 {
             makeMenu(types: types)
         }
-        if readsAsProtobuf {
+        if readsAsProtobuf || !hasShown {
             readCount += 1
             onReadAgain?()
         }

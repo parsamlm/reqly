@@ -78,9 +78,11 @@ final class BodyView {
     private var isShowingMode = false
     /// Counts the bodies shown, so work for one that's gone is dropped.
     private var shown = 0
-    /// Whether the next body shows whole, though it's the same size, as read again with other
-    /// `.proto` files, whose fields may have other names.
-    private var isReadAgain = false
+    /// When the body is read again with other `.proto` files, whose fields may have other names,
+    /// or as another type: a presentation asked for since shows whole, though it's the same size.
+    private(set) var reads = BodyReads()
+    /// The count the body waiting to show was asked for at.
+    private var waitingReads = 0
 
     init(model: SessionModel, id: ExchangeID, part: MessagePart) {
         self.model = model
@@ -140,7 +142,7 @@ final class BodyView {
             gtk_box_append(cast(widget), child)
         }
         typeMenu.onReadAgain = { [weak self] in
-            self?.isReadAgain = true
+            self?.reads.askAgain()
             self?.onReadAgain?()
         }
         connect(copyButton, "clicked") { [weak self] in self?.copyBody() }
@@ -176,20 +178,23 @@ final class BodyView {
     /// that view is made, waits until you close it. Code that still shows gets the new text in the
     /// same view, so the keyboard's focus and the caret in it stay, and the mode switch stays while
     /// the modes do; a focus the new body took goes back to the same mode's view or button, or the
-    /// mode that shows.
-    func show(_ body: PresentedBody) {
+    /// mode that shows. `asked` is ``reads``' count as it was asked for, which shows it whole once
+    /// the body was asked to be read again before.
+    func show(_ body: PresentedBody, asked: Int? = nil) {
+        let asked = asked ?? reads.asked
         // Its menu and hint follow the files and the type chosen, which change no bytes.
         typeMenu.show(body)
-        if !isReadAgain, let old = self.body, Self.isSame(old.body, body.body) {
+        if !reads.isNewer(asked), let old = self.body, Self.isSame(old.body, body.body) {
             self.body = body
             return
         }
         guard whole == nil, !opensWhole else {
             waiting = body
+            waitingReads = asked
             return
         }
         waiting = nil
-        isReadAgain = false
+        reads.show(asked)
         let place = focusPlace()
         let old = self.body?.body
         self.body = body
@@ -588,7 +593,7 @@ final class BodyView {
             opensWhole = false
             guard self.shown == shown, whole == nil else {
                 if let waiting {
-                    show(waiting)
+                    show(waiting, asked: waitingReads)
                 }
                 return
             }
@@ -600,7 +605,7 @@ final class BodyView {
                     // The body that grew meanwhile shows now. Show Whole Body stays while its code
                     // does, or else goes until its code is laid out, and Copy Body has the focus till
                     // then.
-                    show(waiting)
+                    show(waiting, asked: waitingReads)
                     if gtk_widget_get_mapped(showWhole) != 0 {
                         gtk_widget_grab_focus(showWhole)
                     } else if gtk_widget_get_visible(copyButton) != 0 {

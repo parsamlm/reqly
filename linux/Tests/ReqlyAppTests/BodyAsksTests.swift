@@ -57,4 +57,26 @@ import Testing
         (answers, _) = Self.asks([nil, nil], from: asks)
         #expect(answers == [true, false])
     }
+
+    /// A body read again as the `.proto` files changed while a presentation was on its way: that
+    /// one, read with the files before, doesn't use up the reading, and the next one shows whole.
+    @Test func keepsAReadingAskedForWhileOneIsOnItsWay() {
+        var reads = BodyReads()
+        let first = reads.asked
+        reads.askAgain()
+        // The one on its way lands first, read with the files as they were.
+        #expect(!reads.isNewer(first))
+        reads.show(first)
+        let next = reads.asked
+        #expect(reads.isNewer(next))
+        reads.show(next)
+        #expect(!reads.isNewer(next) && !reads.isNewer(reads.asked))
+        // Two changes, then one presentation asked for after both, which uses up both.
+        reads.askAgain()
+        reads.askAgain()
+        let last = reads.asked
+        #expect(reads.isNewer(last))
+        reads.show(last)
+        #expect(!reads.isNewer(last))
+    }
 }
