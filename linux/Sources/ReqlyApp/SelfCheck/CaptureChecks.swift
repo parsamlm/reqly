@@ -272,7 +272,8 @@ extension SelfCheck {
     /// capturing says, which is long, so a window too narrow for the line cuts the rest first: at
     /// 1213 pixels, as maximized on a 1280-pixel screen, the state and the note show whole; at 360
     /// pixels the state does, and the note too while the list's count leaves it room. The window
-    /// fits each time, and the tooltip and screen readers have it all.
+    /// fits each time, and the tooltip and screen readers have it all. A window that opens with
+    /// Breakpoints, as the Rules window does while there are none, to add one, closes first.
     private func checkNotesBeforeTheRest(_ rest: String) async throws {
         let window = window
         let breakpointsOn = { self.model.rules?.set.kindsOn.contains(.breakpoint) == true }
@@ -287,8 +288,23 @@ extension SelfCheck {
                 activate("breakpoints")
             }
         }
+        let before = app.secondaries.map(\.window)
         activate("breakpoints")
         try await until("Breakpoints to turn on") { breakpointsOn() }
+        let opened = app.secondaries.map(\.window).filter { !before.contains($0) }
+        if !opened.isEmpty {
+            for secondary in opened {
+                await settle(secondary)
+                gtk_window_close(cast(secondary))
+            }
+            try await until("the windows Breakpoints opened to close") {
+                self.app.secondaries.allSatisfy { before.contains($0.window) }
+            }
+            gtk_window_present(cast(window.window))
+            try await until("the live window in front again") { gtk_window_is_active(cast(window.window)) != 0 }
+            await settle()
+            note("Breakpoints opened \(opened.map { typeName(raw($0)) }.joined(separator: ", ")), closed")
+        }
         let words = "Breakpoints on"
         try await until("the status line's note") { statusLine.contains(" · \(words) · ") }
         let line = statusLine
