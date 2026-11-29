@@ -334,11 +334,15 @@ final class DetailsPane {
         stopHearing()
     }
 
-    /// Its window has closed: it hears its session and HTTPS no more, as its widgets go with the
-    /// window.
+    /// Its window has closed: it hears its session and HTTPS no more, nor reads the request again,
+    /// as its widgets go with the window.
     func windowClosed() {
         isGone = true
         stopHearing()
+        if let liveTimer {
+            g_source_remove(liveTimer)
+            self.liveTimer = nil
+        }
     }
 
     /// Stops hearing the session's events and changes, and HTTPS's.
@@ -437,11 +441,14 @@ final class DetailsPane {
 
     /// While a breakpoint holds the request shown, in the live session, its paused editor takes the
     /// place of the heading, the tabs and the pages, as on the Mac, and goes once the request goes
-    /// on. A focus that was in the pages goes to the editor. Otherwise the pages show, or "No
-    /// Request Selected".
+    /// on, or once the pane shows another, held or not. A focus that was in the pages, or in the
+    /// editor before, goes to the editor. Otherwise the pages show, or "No Request Selected".
     private func showPaused() {
         let isHeld = shown.map { id in model.isLive && model.app.paused.contains { $0.id == id } } ?? false
-        if !isHeld, let editor = pausedEditor {
+        var hadEditorsFocus = false
+        if let editor = pausedEditor, !isHeld || editor.id != shown {
+            let focus = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
+            hadEditorsFocus = focus.map { gtk_widget_is_ancestor($0, editor.widget) != 0 } ?? false
             pausedEditor = nil
             gtk_box_remove(cast(pausedSlot), editor.widget)
         }
@@ -460,8 +467,11 @@ final class DetailsPane {
         adw_header_bar_set_show_title(cast(headerBar), cBool(showsPages))
         gtk_widget_set_visible(switcherBar, cBool(showsPages))
         gtk_widget_set_visible(heading, cBool(showsPages && details != nil && summary != nil))
-        if made, hadFocus, let editor = pausedEditor {
+        if made, hadFocus || hadEditorsFocus, let editor = pausedEditor {
             gtk_widget_child_focus(editor.widget, GTK_DIR_TAB_FORWARD)
+        } else if hadEditorsFocus {
+            // Once the request goes on, the focus its editor had goes to the page's tab.
+            _ = focusTab()
         }
     }
 
@@ -470,7 +480,7 @@ final class DetailsPane {
     /// Reads the request's row, and its details when anything but its pin, color or comment has
     /// changed since, then shows them.
     private func read() {
-        guard let id = shown, let session = model.session else { return }
+        guard let id = shown, let session = model.session, !isGone else { return }
         guard !isReading else {
             readsAgain = true
             return
@@ -489,7 +499,7 @@ final class DetailsPane {
             }
             guard let self else { return }
             isReading = false
-            if generation == self.generation, let summary {
+            if generation == self.generation, let summary, !isGone {
                 apply(summary, read)
             }
             if readsAgain || generation != self.generation {
@@ -632,8 +642,15 @@ final class DetailsPane {
             }
             g_object_unref(raw(view.widget))
         }
-        // Once the page is laid out again, while it's there.
+        // Once the page is laid out again, while it's there: held till then, as the pane's window
+        // may go first.
+        g_object_ref(raw(adjustment))
+        g_object_ref(raw(box))
         idle { [weak self] in
+            defer {
+                g_object_unref(raw(adjustment))
+                g_object_unref(raw(box))
+            }
             guard self?.isGone == false else { return false }
             gtk_adjustment_set_value(adjustment, scrolled)
             if let place {

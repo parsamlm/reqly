@@ -76,7 +76,7 @@ extension SelfCheck {
 
     /// The Rules button, in the list's header bar, opens the Rules menu; Breakpoints' switch and
     /// Shift+Ctrl+B turn the kind on and off in the live session, and the button's name and icon
-    /// follow.
+    /// follow. With no breakpoints, turning them on opens the Rules window on them.
     private func checkRulesButton(_ window: MainWindow) async throws {
         try await until("the live session's rules") { model.rules != nil }
         try require(
@@ -89,6 +89,12 @@ extension SelfCheck {
         try require(!breakpointsOn(), "Breakpoints are on as the check starts")
         activate("breakpoints")
         try await until("Breakpoints to turn on") { breakpointsOn() }
+        // With no breakpoints yet, the Rules window opens on them, to add one, as on the Mac.
+        try await until("the Rules window to open on Breakpoints") { self.app.rulesWindow?.kind == .breakpoint }
+        let rules = try present(app.rulesWindow, "there's no Rules window")
+        await settle(rules.window)
+        gtk_window_close(cast(rules.window))
+        try await until("the Rules window to close") { self.app.rulesWindow == nil }
         try await until("the Rules button to say so") { name() == "Rules, Breakpoints on" }
         let icon = string(gtk_menu_button_get_icon_name(cast(window.rulesButton))) ?? ""
         try require(icon == RulesMenu.onIcon, "the Rules button's icon is \(icon)")

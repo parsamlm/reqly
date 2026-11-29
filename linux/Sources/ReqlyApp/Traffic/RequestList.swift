@@ -429,6 +429,9 @@ final class RequestList {
     /// Whether a request waits to be selected once its row shows.
     var isAwaitingARow: Bool { awaited != nil }
 
+    /// The request that waits to be selected once its row shows.
+    var awaitedID: ExchangeID? { awaited?.id }
+
     /// After a change to the rows: the request that waits is selected once its row shows.
     private func selectAwaited() {
         if let awaited, shown.contains(awaited.id) {

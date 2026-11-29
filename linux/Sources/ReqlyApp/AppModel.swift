@@ -86,6 +86,8 @@ final class AppModel {
     private(set) var paused: [Paused] = [] {
         didSet { changed() }
     }
+    /// The edits of what breakpoints hold, one for each, which every paused editor of it shares.
+    let pausedEdits = PausedEdits()
     /// The latest device that asked to use Reqly. There's no event once it's answered: whoever
     /// answers, or reads the devices again, sets ``devices``, which says who still waits.
     private(set) var waitingDevice: WaitingDevice? {

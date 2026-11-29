@@ -11,13 +11,15 @@ import ReqlyModel
 protocol PausedEditing: AnyObject {
     /// What takes the place of the pane's heading, tabs and pages.
     var widget: Widget { get }
+    /// The request or the response it edits.
+    var id: ExchangeID { get }
 }
 
 extension DetailsPane {
     /// The paused editor of `id`, a request or a response a breakpoint holds in the live session,
-    /// for the pane's slot, made as the pane shows it held, and let go once it goes on. None yet:
-    /// it's filled in with the editor.
+    /// for the pane's slot, made as the pane shows it held, and let go once it goes on: see
+    /// ``PausedEditor``.
     func makePausedEditor(for id: ExchangeID) -> (any PausedEditing)? {
-        nil
+        PausedEditor(id: id, model: model)
     }
 }

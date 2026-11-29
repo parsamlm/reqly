@@ -48,6 +48,24 @@ enum FakeInput {
         return (rootX, rootY)
     }
 
+    /// Drags with the left button from the middle of `source` to `target`, `fraction` of its height
+    /// down, in steps, past GTK's drag threshold, as a hand drags a row onto another.
+    static func drag(_ source: Widget, to target: Widget, at fraction: Double) throws {
+        let x = try X.shared()
+        let (startX, startY) = try middle(of: source, x)
+        let (endX, middleY) = try middle(of: target, x)
+        let endY = middleY + Int32((fraction - 0.5) * Double(gtk_widget_get_height(target)))
+        _ = x.fakeMotion(x.display, -1, startX, startY, 0)
+        _ = x.fakeButton(x.display, 1, 1, 30)
+        for step in Int32(1)...12 {
+            _ = x.fakeMotion(
+                x.display, -1, startX + (endX - startX) * step / 12, startY + (endY - startY) * step / 12, 30)
+        }
+        _ = x.fakeMotion(x.display, -1, endX, endY, 80)
+        _ = x.fakeButton(x.display, 1, 0, 150)
+        _ = x.flush(x.display)
+    }
+
     /// Moves the pointer to the middle of `widget`, which shows, with no button down.
     static func hover(_ widget: Widget) throws {
         let x = try X.shared()
