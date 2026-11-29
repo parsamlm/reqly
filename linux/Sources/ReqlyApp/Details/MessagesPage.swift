@@ -277,6 +277,8 @@ final class MessagesPage {
         g_object_unref(raw(widget))
         g_object_unref(raw(selection))
         g_object_unref(raw(numbers))
+        // The list holds its own reference.
+        g_object_unref(raw(actions))
     }
 
     // MARK: - Reading
