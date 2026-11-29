@@ -62,6 +62,11 @@ final class PhonesPage {
     private let knownRows: KeyedRows
     /// Each device you let in's Forget, by its ID.
     private var forgetButtons: [String: Widget] = [:]
+    /// Each waiting device's row, by its ID.
+    private var waitingButtonsRows: [String: ButtonsRow] = [:]
+    /// Whether the window is narrow, so the code goes over its words and a waiting device's
+    /// buttons under its address.
+    private(set) var isNarrow = false
     private var isShowing = false
     /// Runs as you turn Allow Devices on This Network on or off, Allow or Don't Allow a device,
     /// Forget one, or Start Capturing.
@@ -226,23 +231,41 @@ final class PhonesPage {
     private func showWaiting(_ waiting: [DevicesBook.Request]) {
         gtk_widget_set_visible(waitingGroup, cBool(!waiting.isEmpty))
         waitingRows.update(keys: waiting.map(\.id)) { [weak self] key in
+            guard let self else { return HTTPSWidgets.row("") }
             let request = waiting.first { $0.id == key }!
-            let row = HTTPSWidgets.row(DeviceWords.waiting(at: request.address))
-            adw_action_row_add_prefix(cast(row), Self.icon("phone-symbolic", style: "accent"))
             let dontAllow = HTTPSWidgets.suffixButton(DeviceWords.dontAllow)
             gtk_widget_add_css_class(dontAllow, "flat")
             let allow = HTTPSWidgets.suffixButton(DeviceWords.allow)
             gtk_widget_add_css_class(allow, "suggested-action")
+            let row = ButtonsRow(
+                buttons: [dontAllow, allow], prefix: Self.icon("phone-symbolic", style: "accent"), isNarrow: isNarrow)
+            row.show(title: DeviceWords.waiting(at: request.address), subtitle: "")
             for button in [dontAllow, allow] {
                 // Said with the device, as the buttons' words don't say which.
                 setAccessibleDescription(button, DeviceWords.waiting(at: request.address))
-                adw_action_row_add_suffix(cast(row), button)
             }
             connect(dontAllow, "clicked") { [weak self] in self?.onDecide?(request, false) }
             connect(allow, "clicked") { [weak self] in self?.onDecide?(request, true) }
-            return row
+            waitingButtonsRows[key] = row
+            return row.row
         } fill: { _, _ in
         }
+        waitingButtonsRows = waitingButtonsRows.filter { key, _ in waiting.contains { $0.id == key } }
+    }
+
+    /// Puts the code over its words, and each waiting device's buttons under its address, while the
+    /// window is narrow, or beside them.
+    func narrow(_ isNarrow: Bool) {
+        self.isNarrow = isNarrow
+        code.narrow(isNarrow)
+        for row in waitingButtonsRows.values {
+            row.narrow(isNarrow)
+        }
+    }
+
+    /// The row of the waiting device with `id`, for checks.
+    func waitingRow(_ id: String) -> ButtonsRow? {
+        waitingButtonsRows[id]
     }
 
     private func showCertificate(_ name: String?) {

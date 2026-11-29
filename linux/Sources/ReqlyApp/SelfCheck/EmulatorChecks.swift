@@ -88,10 +88,10 @@ extension SelfCheck {
             let page = devices.emulators
             let serial = "emulator-5554"
             try await until("the stand-in's emulator", seconds: 10) { page.row(of: serial) != nil }
-            let row = try present(page.row(of: serial), "the emulator has no row")
+            let row = try present(page.buttonsRow(of: serial), "the emulator has no row")
             let buttons = try present(page.buttons(of: serial), "the emulator has no buttons")
-            func subtitle() -> String { string(adw_action_row_get_subtitle(cast(row))) ?? "" }
-            let name = string(adw_preferences_row_get_title(cast(row))) ?? ""
+            @MainActor func subtitle() -> String { row.subtitle }
+            let name = row.title
             try require(
                 name == "Pixel 9 Pro" && subtitle() == "Doesn't use Reqly", "the emulator says \(name), \(subtitle())")
             try require(gtk_widget_get_sensitive(buttons.copy) == 0, "Copy Certificate is on before HTTPS is set up")
@@ -125,14 +125,52 @@ extension SelfCheck {
             }
             let pictures = try await picturesInBothStyles(
                 of: devices.window, settling: devices.window, "emulators-stand-in")
+            let narrow = try await checkNarrowEmulators(devices, row)
             try FakeInput.click(buttons.useReqly)
             try await until("Stop Using Reqly", seconds: 10) {
                 subtitle() == "Doesn't use Reqly"
                     && string(gtk_button_get_label(cast(buttons.useReqly))) == EmulatorWords.useReqly
             }
             note(
-                "the stand-in's \(name): Refresh in \(refreshed) ms, Use Reqly, Copy Certificate, Stop Using Reqly; \(pictures)"
-            )
+                "the stand-in's \(name): Refresh in \(refreshed) ms, Use Reqly, Copy Certificate, Stop Using Reqly; "
+                    + "\(pictures); \(narrow)")
         }
+    }
+
+    /// The emulator's row at 360 pixels, and at 360 with the text at 1.25: the content fits, the
+    /// buttons under its name, and a toast stays over the page, clear of the tabs at the bottom;
+    /// then at 880 again, the buttons beside its name.
+    private func checkNarrowEmulators(_ devices: DevicesWindow, _ row: ButtonsRow) async throws -> String {
+        var said: [String] = []
+        for text in [1.0, 1.25] {
+            try await resizeWindow(devices.window, to: 360, text: text)
+            let fits = contentFits(devices.window)
+            try require(fits.fits, "at 360 pixels and text \(text), the content needs \(fits.needs) of \(fits.has)")
+            try require(row.isNarrow, "at 360 pixels and text \(text), the emulator's buttons are beside its name")
+            devices.toast("Copied")
+            var toast = graphene_rect_t()
+            var tabs = graphene_rect_t()
+            try await until("the toast at 360 pixels") {
+                guard
+                    let widget = allWidgets(under: devices.window).first(where: {
+                        typeName(raw($0)) == "AdwToastWidget" && gtk_widget_get_mapped($0) != 0
+                    })
+                else { return false }
+                return gtk_widget_compute_bounds(widget, devices.window, &toast) != 0
+            }
+            try require(
+                gtk_widget_compute_bounds(devices.switcherBar, devices.window, &tabs) != 0,
+                "the tabs at the bottom have no place")
+            try require(
+                toast.origin.y + toast.size.height <= tabs.origin.y,
+                "the toast, down to \(toast.origin.y + toast.size.height), covers the tabs from \(tabs.origin.y)")
+            let name = "emulators-stand-in-360-\(Int(text * 100))"
+            said.append(try await picturesInBothStyles(of: devices.window, settling: devices.window, name))
+        }
+        try await resizeWindow(devices.window, to: 880)
+        try require(!row.isNarrow, "back at 880 pixels, the emulator's buttons are under its name")
+        return
+            "at 360 pixels, and with the text at 1.25, it fits, its buttons under its name, a toast clear of the tabs: "
+            + said.joined(separator: "; ")
     }
 }

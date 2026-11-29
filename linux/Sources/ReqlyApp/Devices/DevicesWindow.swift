@@ -111,7 +111,7 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
         adw_application_window_set_content(cast(window), toolbar)
 
         // Two tabs and the window's buttons fit from about 500 pixels; narrower, the code goes
-        // over its words too.
+        // over its words too, and a device's or an emulator's buttons under its words.
         narrow = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 550sp"))!
         let setters: [(Widget, String, Bool)] = [
             (switcherBar, "reveal", true), (switcher, "visible", false), (title, "visible", true),
@@ -120,8 +120,12 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
             Value.bool(value).with { adw_breakpoint_add_setter(narrow, cast(object), property, $0) }
         }
         adw_application_window_add_breakpoint(cast(window), narrow)
-        connect(narrow, "apply") { [weak self] in self?.phones.code.narrow(true) }
-        connect(narrow, "unapply") { [weak self] in self?.phones.code.narrow(false) }
+        for (signal, isNarrow) in [("apply", true), ("unapply", false)] {
+            connect(narrow, signal) { [weak self] in
+                self?.phones.narrow(isNarrow)
+                self?.emulators.narrow(isNarrow)
+            }
+        }
 
         phones.onAllow = { [weak self] allows in self?.allow(allows) }
         phones.onDecide = { [weak self] request, allows in self?.decide(request, allows: allows) }

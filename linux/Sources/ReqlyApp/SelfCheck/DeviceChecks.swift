@@ -1,4 +1,5 @@
 import CGtk
+import Capture
 import CoreInterface
 import Foundation
 import GtkBinding
@@ -135,6 +136,11 @@ extension SelfCheck {
                 SystemParts.Address(interface: "Ethernet", address: "192.0.2.1"),
                 SystemParts.Address(interface: "Wi-Fi", address: "192.0.2.2"),
             ])
+        // Two devices that wait, one with a long address, whose buttons go under it when narrow.
+        state.waiting = [
+            DevicesBook.Request(id: "preview-1", address: "192.0.2.61"),
+            DevicesBook.Request(id: "preview-2", address: "2001:db8::1234:5678:9abc:def0"),
+        ]
         state.isCapturing = false
         state.certificateName = nil
         state.ufwIsOn = true
@@ -191,6 +197,9 @@ extension SelfCheck {
                 gtk_orientable_get_orientation(cast(phones.code.widget)) == GTK_ORIENTATION_VERTICAL,
                 "at \(width) pixels, the code isn't over its words")
             try require(
+                ["preview-1", "preview-2"].allSatisfy { phones.waitingRow($0)?.isNarrow == true },
+                "at \(width) pixels, a waiting device's buttons aren't under its address")
+            try require(
                 adw_view_switcher_bar_get_reveal(cast(devices.switcherBar)) != 0,
                 "at \(width) pixels, the tabs aren't at the bottom")
             narrow.append(
@@ -199,8 +208,9 @@ extension SelfCheck {
         }
         try await resizeWindow(devices.window, to: 880)
         try require(
-            gtk_orientable_get_orientation(cast(phones.code.widget)) == GTK_ORIENTATION_HORIZONTAL,
-            "back at 880 pixels, the code isn't beside its words")
+            gtk_orientable_get_orientation(cast(phones.code.widget)) == GTK_ORIENTATION_HORIZONTAL
+                && phones.waitingRow("preview-1")?.isNarrow == false,
+            "back at 880 pixels, the code or a waiting device's buttons aren't beside their words")
 
         // Capturing, with a certificate.
         state.isCapturing = true
@@ -328,10 +338,9 @@ extension SelfCheck {
         }
         devices.present(on: .phones)
         await settle(devices.window)
-        let row = try present(
-            actionRows(under: devices.phones.waitingGroup).first {
-                string(adw_preferences_row_get_title(cast($0))) == "A device at 192.0.2.23"
-            }, "Waiting for You has no “A device at 192.0.2.23”")
+        let waiting = try present(devices.phones.waitingRow("made-up-3"), "Waiting for You has no row for the device")
+        try require(waiting.title == "A device at 192.0.2.23", "the waiting device's row says \(waiting.title)")
+        let row = waiting.row
         let dontAllow = try present(button(saying: "Don't Allow", under: row), "the device has no Don't Allow")
         try require(button(saying: "Allow", under: row) != nil, "the device has no Allow")
         try FakeInput.click(dontAllow)

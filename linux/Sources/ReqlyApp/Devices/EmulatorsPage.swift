@@ -37,8 +37,10 @@ final class EmulatorsPage {
     /// What it shows now.
     private(set) var shown = State()
     private let emulatorRows: KeyedRows
-    /// Each emulator's buttons and spinner, by serial.
-    private var parts: [String: (useReqly: Widget, copy: Widget, spinner: Widget)] = [:]
+    /// Each emulator's row, buttons and spinner, by serial.
+    private var parts: [String: (row: ButtonsRow, useReqly: Widget, copy: Widget, spinner: Widget)] = [:]
+    /// Whether the window is narrow, so each emulator's buttons go under its name.
+    private(set) var isNarrow = false
     /// Runs as you press Refresh, Use Reqly or Stop Using Reqly, or Copy Certificate.
     var onRefresh: (() -> Void)?
     var onUseReqly: ((AndroidEmulator, Bool) -> Void)?
@@ -109,10 +111,17 @@ final class EmulatorsPage {
         parts = parts.filter { serial, _ in rows.contains { $0.emulator.id == serial } }
     }
 
+    /// Puts each emulator's buttons under its name, while the window is narrow, or beside it.
+    func narrow(_ isNarrow: Bool) {
+        self.isNarrow = isNarrow
+        for part in parts.values {
+            part.row.narrow(isNarrow)
+        }
+    }
+
     /// An emulator's row: its name and status, and at its end a spinner, Use Reqly and Copy
     /// Certificate.
     private func makeRow(_ serial: String) -> Widget {
-        let row = HTTPSWidgets.row("")
         let spinner = HTTPSWidgets.spinner()
         gtk_widget_set_valign(spinner, GTK_ALIGN_CENTER)
         // In a box of its own, so it shows and hides without GTK 4.14's complaint about a spinner
@@ -122,10 +131,8 @@ final class EmulatorsPage {
         gtk_widget_set_visible(spinnerBox, 0)
         let useReqly = HTTPSWidgets.suffixButton(EmulatorWords.useReqly)
         let copy = HTTPSWidgets.suffixButton(EmulatorWords.copyCertificate)
-        for part in [spinnerBox, useReqly, copy] {
-            adw_action_row_add_suffix(cast(row), part)
-        }
-        parts[serial] = (useReqly, copy, spinnerBox)
+        let row = ButtonsRow(buttons: [useReqly, copy], spinner: spinnerBox, isNarrow: isNarrow)
+        parts[serial] = (row, useReqly, copy, spinnerBox)
         connect(useReqly, "clicked") { [weak self] in
             guard let self, let row = shown.emulators?.emulators.first(where: { $0.emulator.id == serial }) else {
                 return
@@ -138,15 +145,16 @@ final class EmulatorsPage {
             }
             onCopyCertificate?(row.emulator)
         }
-        return row
+        return row.row
     }
 
     private func fill(_ row: Widget, _ emulator: Emulators.Row, _ state: State) {
         let serial = emulator.emulator.id
         guard let parts = parts[serial] else { return }
         let status = EmulatorWords.status(of: emulator.emulator, usesReqly: emulator.usesReqly)
-        adw_preferences_row_set_title(cast(row), emulator.emulator.name)
-        adw_action_row_set_subtitle(cast(row), [status, state.notes[serial]].compactMap { $0 }.joined(separator: "\n"))
+        parts.row.show(
+            title: emulator.emulator.name,
+            subtitle: [status, state.notes[serial]].compactMap { $0 }.joined(separator: "\n"))
         let isBusy = state.busy.contains(serial)
         gtk_widget_set_visible(parts.spinner, cBool(isBusy))
         gtk_button_set_label(
@@ -171,6 +179,11 @@ final class EmulatorsPage {
     /// The row of the emulator with `serial`, for checks.
     func row(of serial: String) -> Widget? {
         emulatorRows.row(serial)
+    }
+
+    /// The emulator with `serial`'s row, with its words, for checks.
+    func buttonsRow(of serial: String) -> ButtonsRow? {
+        parts[serial]?.row
     }
 
     /// A paragraph in a group, outside its list.
