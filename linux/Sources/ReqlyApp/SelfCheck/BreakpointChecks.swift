@@ -194,7 +194,9 @@ extension SelfCheck {
         }
         let other = try present(composer.details.pausedEditor as? PausedEditor, "no editor in the composer")
         await settle(composer.window)
-        try require(other.requestLine.method == "GET", "the composer's editor has no request line")
+        try await until("the composer's editor's request line") {
+            other.requestLine.method == "GET" && other.requestLine.path == "/held/composed"
+        }
         let before = live.headerWidgets.count
         emit(raw(other.addHeaderButton), "clicked")
         let added = try present(other.headerWidgets.last, "Add Header added no row")
@@ -417,6 +419,9 @@ extension SelfCheck {
     /// pressed in the composer's window, lets both go.
     private func checkContinueAll(_ traffic: Traffic) async throws {
         let port = traffic.server.port
+        // Opened first, as the apps wait 5 s at most for their answers.
+        let composer = try await openComposer(RequestDraft(url: "https://"))
+        defer { destroy(composer) }
         let first = sending(traffic.client, "http://127.0.0.1:\(port)/held/one")
         let held1 = try await held("the first request")
         let editor = try await liveEditor(of: held1.id)
@@ -427,8 +432,6 @@ extension SelfCheck {
         }
         await settle()
         try require(window.details.shown == held1.id, "the second held request took the first's place")
-        let composer = try await openComposer(RequestDraft(url: "https://"))
-        defer { destroy(composer) }
         try FakeInput.press("Control_L", "Alt_L", "Return", in: composer.window)
         try await until("Ctrl+Alt+Return to let both go") { self.model.paused.isEmpty }
         let answers = [try await first.value.status, try await second.value.status]
