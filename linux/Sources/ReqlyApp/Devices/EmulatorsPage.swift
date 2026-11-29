@@ -102,7 +102,8 @@ final class EmulatorsPage {
         gtk_widget_set_visible(problemRow, cBool(problem != nil))
         gtk_widget_set_visible(installButton, cBool(state.emulators?.hasAdb == false))
         let rows = problem == nil ? state.emulators?.emulators ?? [] : []
-        gtk_widget_set_visible(noneRow, cBool(state.emulators != nil && problem == nil && rows.isEmpty))
+        // Meanwhile too, as the Mac's, while adb is first asked, which can take a while.
+        gtk_widget_set_visible(noneRow, cBool(problem == nil && rows.isEmpty))
         // On while it refreshes, which a second press doesn't start again, so it keeps the focus.
         gtk_widget_set_sensitive(refreshButton, cBool(state.emulators?.hasAdb != false))
         emulatorRows.update(keys: rows.map(\.emulator.id)) { [weak self] serial in

@@ -21,6 +21,12 @@ extension SelfCheck {
 
     func checkEmulators() async throws {
         try await closeLeftovers()
+        // Before adb has answered, the page says none runs, as the Mac's does.
+        let fresh = EmulatorsPage()
+        g_object_ref_sink(raw(fresh.page))
+        let meanwhile = gtk_widget_get_visible(fresh.noneRow) != 0
+        g_object_unref(raw(fresh.page))
+        try require(meanwhile, "before adb has answered, “\(EmulatorWords.none)” is hidden")
         try await withoutComplaints("Android Emulators with no adb") { try await checkNoAdb() }
         try await closeDevicesWindow()
         let folder = try scratchFolder("adb")
