@@ -167,6 +167,9 @@ struct DecryptionNote: Hashable {
     var action: Action?
     /// Whether the button is the one to press, as for an encrypted connection Reqly could decrypt.
     var isSuggested = false
+    /// Whether it offers Set Up Device…, which opens Devices, as a device that rejected Reqly's
+    /// certificate may trust an earlier one.
+    var setsUpDevice = false
     let host: String
 
     /// `isDecrypting` says whether Reqly decrypts `host` now, or is `nil` when this session
@@ -199,6 +202,7 @@ struct DecryptionNote: Hashable {
             look = .unlocked
         case (.certificateRejected, true):
             // A device keeps the certificate it was given, so a new one here needs installing there too.
+            setsUpDevice = device != nil
             text =
                 device.map {
                     "\($0) may trust an earlier Reqly certificate. Install the current one on it, or stop decrypting \(host) to let its traffic through, encrypted."
@@ -211,6 +215,9 @@ struct DecryptionNote: Hashable {
             action = .decrypt
         }
     }
+
+    /// The title of the button that opens Devices, when it offers one.
+    static let setUpDevice = "Set Up Device…"
 
     /// Its button's title: "Decrypt api.weatherly.dev" or "Stop Decrypting api.weatherly.dev".
     var actionTitle: String? {

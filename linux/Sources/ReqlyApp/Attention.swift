@@ -207,7 +207,7 @@ extension App {
         guard let window = presentLive(fromDesktop: fromDesktop) else { return }
         switch attention.subject {
         case .paused(let id, _, _): window.showPaused(id)
-        case .deviceWaiting: window.reviewWaitingDevice()
+        case .deviceWaiting: window.reviewWaitingDevice(fromDesktop: fromDesktop)
         }
     }
 

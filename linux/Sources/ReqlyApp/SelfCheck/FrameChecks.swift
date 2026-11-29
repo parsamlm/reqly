@@ -156,11 +156,18 @@ extension SelfCheck {
         let before = toplevels()
         try FakeInput.press("Shift_L", "Control_L", "d", in: window.window)
         try await until("Shift+Ctrl+D to run Devices") { runs.count == 1 }
+        // The Devices window, and nothing else, such as the Inspector's.
+        try await until("the Devices window") { app.devicesWindow != nil }
         await settle()
-        let new = toplevels().filter { !before.contains($0) }
+        let devicesWindow = app.devicesWindow?.window
+        let new = toplevels().filter { !before.contains($0) && $0 != devicesWindow }
         try require(new.isEmpty, "Shift+Ctrl+D opened \(new.map { typeName(raw($0)) }.joined(separator: ", "))")
+        if let devicesWindow {
+            gtk_window_destroy(cast(devicesWindow))
+        }
+        try await until("the Devices window to close") { app.devicesWindow == nil }
         try require(window.isShowing, "the live window doesn't show")
-        note("Shift+Ctrl+D ran Devices, and no Inspector window opened")
+        note("Shift+Ctrl+D opened Devices, and no Inspector window opened")
     }
 
     /// A file's window, Mac 1.0.reqly's: its name as its title, no capture switch or Rules button,

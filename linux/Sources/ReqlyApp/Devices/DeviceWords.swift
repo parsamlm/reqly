@@ -1,0 +1,154 @@
+import CoreInterface
+import DeviceBridge
+import Foundation
+
+// What the Devices window, the question a device asks and the devices' status note say, in the
+// Mac's words with this computer for this Mac, apart from the windows, so the words have tests of
+// their own.
+
+/// The Phones and Tablets page's words.
+enum DeviceWords {
+    static let windowTitle = "Devices"
+    static let phonesTitle = "Phones and Tablets"
+    static let emulatorsTitle = "Android Emulators"
+
+    static let allowTitle = "Allow Devices on This Network"
+    static let allowSubtitle =
+        "Phones and tablets on the same Wi-Fi as this computer can send their traffic through Reqly. Reqly asks before it lets a new device in."
+
+    static let waitingTitle = "Waiting for You"
+    /// A device that waits, in Waiting for You.
+    static func waiting(at address: String) -> String { "A device at \(address)" }
+    static let dontAllow = "Don't Allow"
+    static let allow = "Allow"
+
+    static let setUpTitle = "Set Up a Device"
+    static let startCapturing = "Start capturing, so devices can connect."
+    static let startCapturingButton = "Start Capturing"
+    static let setUpHTTPS = "Set up HTTPS to see the devices' HTTPS traffic."
+    static let setUpHTTPSButton = "Set Up HTTPS…"
+    /// Which certificate devices need, since a device keeps the one it was given.
+    static func currentCertificate(_ name: String) -> String { "Devices need Reqly's current certificate, “\(name)”." }
+    static let currentCertificateNote =
+        "A device that trusted an earlier Reqly certificate rejects this one. Open the page above on it, install the certificate, and trust it again."
+
+    /// The address devices open to set themselves up, which the QR code holds.
+    static func setupAddress(_ address: String, port: Int) -> String { "http://\(address):\(port)/" }
+    /// What screen readers call the QR code.
+    static func codeName(_ url: String) -> String { "QR code for \(url)" }
+    static let scanNote = "On the device, scan the code with the camera, or open this address in its browser:"
+    static let copyAddress = "Copy Address"
+    static let pageNote = "The page there has Reqly's certificate, and the steps for iPhone, iPad and Android."
+
+    static let proxyTitle = "Proxy Settings"
+    static let proxyNote =
+        "On the device, enter these in the Wi-Fi network's proxy settings, under Manual. Set the proxy back to Off when you're done."
+    static let server = "Server"
+    static let port = "Port"
+    /// Another of this computer's addresses, by its connection's name.
+    static func on(_ interface: String) -> String { "On \(interface)" }
+    static let noNetwork = "This computer isn't on a network that devices can reach."
+
+    static let knownTitle = "Devices You Let In"
+    static let knownEmpty = "The devices you let in show up here."
+    static let forget = "Forget"
+    static let forgetTip = "Reqly asks again the next time this device connects."
+
+    /// A device you let in: the name you gave it, or its address.
+    static func name(of device: DevicesState.Known) -> String {
+        device.name.flatMap { $0.isEmpty ? nil : $0 } ?? device.address
+    }
+
+    /// What's under a device you let in: its address, and its hardware address when that's what
+    /// Reqly knows it by.
+    static func details(of device: DevicesState.Known) -> String {
+        device.hardwareAddress.map { "\(device.address) · \($0)" } ?? device.address
+    }
+
+    /// ufw, Ubuntu's firewall, while it's on: it blocks devices until you allow Reqly's port.
+    static let ufwNote = "ufw blocks devices until you allow Reqly's port:"
+    static func ufwCommand(port: Int) -> String { "sudo ufw allow \(port)/tcp" }
+}
+
+/// The question a device that waits asks, over the live window, and the live window's banner while
+/// one waits.
+enum DeviceQuestionWords {
+    static let heading = "Let This Device Use Reqly?"
+    static func body(address: String) -> String {
+        "A device at \(address) wants to send its traffic through Reqly. Allow it only if it's yours."
+    }
+    static let name = "Name"
+    static let namePrompt = "Name it, if you like"
+
+    /// How many more wait, after the one asked about, of `waiting` in all, or `nil` for none.
+    static func moreWaiting(_ waiting: Int) -> String? {
+        switch waiting - 1 {
+        case ...0: nil
+        case 1: "1 more device is waiting."
+        case let more: "\(more) more devices are waiting."
+        }
+    }
+
+    /// The live window's banner, while `waiting` devices wait.
+    static func banner(waiting: Int) -> String {
+        waiting > 1 ? "\(waiting) devices want to use Reqly" : "A device wants to use Reqly"
+    }
+    static let review = "Review…"
+}
+
+/// The Android Emulators page's words.
+enum EmulatorWords {
+    static let intro =
+        "Android emulators send their traffic through Reqly once their proxy points at this computer. Reqly sets that up with adb."
+    static let startCapturing = "Start capturing, so emulators can connect."
+    static let runningTitle = "Running Emulators"
+    static let refresh = "Refresh"
+    static let none = "No emulators are running. Start one from Android Studio's Device Manager."
+    /// Linux's own words for adb that isn't there, which the core says its own way for the Mac.
+    static let adbMissing =
+        "Reqly can't find adb. It comes with Android Studio, or install the adb package with sudo apt install adb."
+    static let installCommand = "sudo apt install adb"
+    static let useReqly = "Use Reqly"
+    static let stopUsingReqly = "Stop Using Reqly"
+    static let copyCertificate = "Copy Certificate"
+    static let setUpHTTPSFirst = "Set up HTTPS first, with Set Up HTTPS… in the main menu."
+    static let httpsTitle = "HTTPS"
+    static let httpsSteps =
+        "Copy Certificate puts Reqly's certificate in the emulator's Downloads and opens its security settings. There, choose Encryption & credentials › Install a certificate › CA certificate, then pick Reqly CA. On recent versions of Android, Encryption & credentials is under More security & privacy."
+    static let httpsOptIn =
+        "On Android 7 and later, apps trust it only if they opt in. Debug builds of your own apps can."
+
+    /// What an emulator's row says under its name.
+    static func status(of emulator: AndroidEmulator, usesReqly: Bool) -> String {
+        guard emulator.isReady else { return "Starting up" }
+        if usesReqly {
+            return "Sends its traffic through Reqly"
+        }
+        if let proxy = emulator.proxy {
+            return "Uses another proxy, \(proxy)"
+        }
+        return "Doesn't use Reqly"
+    }
+
+    /// What's wrong with the emulators, as the page says it: Linux's words when adb isn't there,
+    /// or the core's.
+    static func problem(of emulators: Emulators) -> String? {
+        emulators.hasAdb ? emulators.problem : adbMissing
+    }
+}
+
+/// The devices' status note, while devices on the network can send their traffic through Reqly.
+enum DeviceNotes {
+    static let note = StatusNote(
+        text: "Devices can connect",
+        sentence:
+            "Phones and tablets on this computer's network can send their traffic through Reqly, once you let each one in."
+    )
+
+    /// The note, while Reqly captures and lets devices on the network in, with nothing in the way,
+    /// as the Mac and Windows say it.
+    static func notes(isCapturing: Bool, devices: DevicesState?) -> [StatusNote] {
+        guard isCapturing, let devices, devices.allowsNetworkDevices, devices.problem == nil else { return [] }
+        return [note]
+    }
+}
