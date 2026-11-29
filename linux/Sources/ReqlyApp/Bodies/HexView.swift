@@ -4,8 +4,8 @@ import Foundation
 import GtkBinding
 
 /// A body's bytes as hex, a line a row, as ``HexLines`` lays them out: 16 bytes a line, or 8 when
-/// 16 don't fit the view's width, and narrower still, the lines scroll sideways rather than lose
-/// their text, as on the Mac. Each line is a row of text that Orca reads as it is, and Tab
+/// 16 don't fit the view's width, or 4 when 8 don't, as in the narrowest details, and narrower
+/// still, the lines scroll sideways rather than lose their text, as on the Mac. Each line is a row of text that Orca reads as it is, and Tab
 /// stops once on the list, where the arrow keys move from line to line and Shift chooses more of
 /// them, as in any list. The bytes come from the session a page at a time, as lines show, so a
 /// body of any size costs no more than the lines in view. Under the list: what's chosen, the
@@ -239,13 +239,13 @@ final class HexView {
         }
     }
 
-    /// 16 bytes a line while they fit, and 8 when they don't, keeping the first line in view,
-    /// every byte that was chosen in a line that's chosen, and the keyboard's focus on the line
-    /// with the first byte of the line that had it, as every line is made again.
+    /// 16 bytes a line while they fit, then 8, then 4, keeping the first line in view, every byte
+    /// that was chosen in a line that's chosen, and the keyboard's focus on the line with the
+    /// first byte of the line that had it, as every line is made again.
     private func fitLines() {
         let width = Int32(gtk_adjustment_get_page_size(gtk_scrolled_window_get_hadjustment(cast(scroller))))
         guard width > 0 else { return }
-        let wanted = width >= lineWidth(HexLines.wide) ? HexLines.wide : HexLines.narrow
+        let wanted = HexLines.perLine(fitting: width) { lineWidth($0) }
         guard wanted != perLine else { return }
         let first = bound.values.min() ?? 0
         let offset = first * perLine
@@ -270,8 +270,14 @@ final class HexView {
         }
     }
 
+    /// Whether the lines fit the list's width, as they do unless even 4 bytes a line don't.
+    var linesFit: Bool {
+        let width = Int32(gtk_adjustment_get_page_size(gtk_scrolled_window_get_hadjustment(cast(scroller))))
+        return width > 0 && lineWidth(perLine) <= width
+    }
+
     /// How wide a line of `perLine` bytes is, in the list's monospace text, with the row's margins.
-    private func lineWidth(_ perLine: Int) -> Int32 {
+    func lineWidth(_ perLine: Int) -> Int32 {
         let characters = HexLines.width(perLine: perLine, size: size)
         let layout = gtk_widget_create_pango_layout(list, String(repeating: "0", count: characters))!
         defer { g_object_unref(raw(layout)) }

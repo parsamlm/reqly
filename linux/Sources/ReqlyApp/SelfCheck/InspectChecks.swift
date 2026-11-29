@@ -630,12 +630,14 @@ extension SelfCheck {
         // Narrower, with the details still over the list and the sidebar beside them: no pane folds.
         moves = []
         try await resize(to: 800)
-        try await until("8 bytes a line", seconds: 5) { hex.perLine == HexLines.narrow }
+        try await until("fewer bytes a line", seconds: 5) { hex.perLine < HexLines.wide }
         await settle()
+        let lineWithByte32 = 32 / hex.perLine
         try require(
-            hex.focusedLine == 4,
-            "with 8 bytes a line, line \(hex.focusedLine.map(String.init) ?? "none") has the focus, not 4, which "
-                + "has byte 32: the \(focusType) in the \(pane(of: focusWidget)), having gone to \(moves)")
+            hex.focusedLine == lineWithByte32,
+            "with \(hex.perLine) bytes a line, line \(hex.focusedLine.map(String.init) ?? "none") has the focus, not "
+                + "\(lineWithByte32), which has byte 32: the \(focusType) in the \(pane(of: focusWidget)), having gone to "
+                + "\(moves)")
         seen.append("a hex line, as the lines narrow at 800 px: the line with its first byte")
         view.show(mode: .formatted)
         details.show(page: .overview)
