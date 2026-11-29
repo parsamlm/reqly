@@ -179,6 +179,7 @@ extension SelfCheck {
             welcome.steps[2].action == .none, "the hosts' step offers \(welcome.steps[2].action) before HTTPS")
         note("it shows as Reqly first opens, and your settings now say so: step 1 next, “Start Capturing” focused")
         note("pictures: \(try await picturesInBothStyles(of: window.window, settling: window.window, "welcome-first"))")
+        try await checkNarrowSteps(welcome)
 
         // Capturing that fails, then starts.
         let taken = try Loopback.listen(port: port)
@@ -244,11 +245,15 @@ extension SelfCheck {
 
         // A bottom sheet on a narrow window, with the text at its size and at 1.25 times it.
         let width = gtk_widget_get_width(window.window)
+        try require(welcome.lines.allSatisfy(WrapLine.isOneLine), "at full width, a step's button is under its words")
         for (text, name) in [(1.0, "welcome-360"), (1.25, "welcome-360-text-1.25")] {
             try await resizeWindow(window.window, to: 360, text: text)
             await settle(window.window)
+            let beside = welcome.lines.map { WrapLine.isOneLine($0) ? "beside" : "under" }
             let pictures = try await picturesInBothStyles(of: window.window, settling: window.window, name)
-            note("360 px, text \(text): \(pictures)")
+            note(
+                "360 px, text \(text): each step's word or link \(beside.joined(separator: ", ")) its words; \(pictures)"
+            )
         }
         try await resizeWindow(window.window, to: width)
         await settle(window.window)
@@ -262,6 +267,25 @@ extension SelfCheck {
         try require(WelcomeDialog.current == nil, "Welcome showed again as the live window did")
         note("Get Started closes it; the live window showing again shows it no more")
         await model.setCapturing(false)
+    }
+
+    /// At 360 pixels, with the text at its size and 1.25 times it, Start Capturing and Set Up
+    /// HTTPS… go under their steps' words, which keep the row's width, rather than squeezing them
+    /// to a word a line beside them.
+    private func checkNarrowSteps(_ welcome: WelcomeDialog) async throws {
+        let width = gtk_widget_get_width(window.window)
+        try require(welcome.lines.allSatisfy(WrapLine.isOneLine), "at full width, a step's button is under its words")
+        for (text, name) in [(1.0, "welcome-360-first"), (1.25, "welcome-360-first-text-1.25")] {
+            try await resizeWindow(window.window, to: 360, text: text)
+            await settle(window.window)
+            try require(
+                !WrapLine.isOneLine(welcome.lines[0]) && !WrapLine.isOneLine(welcome.lines[1]),
+                "at 360 px, text \(text), a step's button is beside its words")
+            let pictures = try await picturesInBothStyles(of: window.window, settling: window.window, name)
+            note("360 px, text \(text): Start Capturing and Set Up HTTPS… under their words; \(pictures)")
+        }
+        try await resizeWindow(window.window, to: width)
+        await settle(window.window)
     }
 
     /// Where each step stands, the button with the keyboard's focus, and what screen readers hear

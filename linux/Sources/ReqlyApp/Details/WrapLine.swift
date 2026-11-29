@@ -47,6 +47,9 @@ enum WrapLine {
     private struct Parts {
         var first: Widget?
         var second: Widget?
+        /// A second widget with nothing in it, which still gets a size, of none, as GTK draws only
+        /// what has one.
+        var empty: Widget?
         var spacing: Int32
         var share: Double
     }
@@ -64,7 +67,8 @@ enum WrapLine {
         // A second widget with nothing in it, such as a step with no button, takes no room.
         let second = shown.dropFirst().first.flatMap { size($0, GTK_ORIENTATION_HORIZONTAL, -1).natural > 0 ? $0 : nil }
         return Parts(
-            first: shown.first, second: second, spacing: Int32(packed >> 16), share: Double(packed & 0xFFFF) / 100)
+            first: shown.first, second: second, empty: second == nil ? shown.dropFirst().first : nil,
+            spacing: Int32(packed >> 16), share: Double(packed & 0xFFFF) / 100)
     }
 
     private static func size(_ widget: Widget, _ orientation: GtkOrientation, _ forSize: Int32) -> (
@@ -115,6 +119,10 @@ enum WrapLine {
         _ = size(first, GTK_ORIENTATION_HORIZONTAL, -1)
         guard let second = parts.second else {
             gtk_widget_size_allocate(first, [GtkAllocation(x: 0, y: 0, width: width, height: height)], -1)
+            if let empty = parts.empty {
+                _ = size(empty, GTK_ORIENTATION_VERTICAL, 0)
+                gtk_widget_size_allocate(empty, [GtkAllocation(x: width, y: 0, width: 0, height: height)], -1)
+            }
             return
         }
         let secondWidth = size(second, GTK_ORIENTATION_HORIZONTAL, -1).natural

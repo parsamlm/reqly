@@ -25,6 +25,11 @@ final class WelcomeDialog {
     private let badges: [(box: Widget, number: Widget, check: Widget)]
     /// Each row's suffix, which holds its button, spinner, word or link.
     private let suffixes: [Widget]
+    /// Each row's title, and its words and problem under it.
+    private let titles: [Widget]
+    private let details: [Widget]
+    /// Each row's words and its suffix, side by side, or the suffix under the words.
+    let lines: [Widget]
     /// Each row's button or link, while it has one.
     private(set) var buttons: [WelcomeStep.Kind: Widget] = [:]
     let finishButton: Widget
@@ -54,10 +59,15 @@ final class WelcomeDialog {
         var rows: [Widget] = []
         var badges: [(Widget, Widget, Widget)] = []
         var suffixes: [Widget] = []
+        var titles: [Widget] = []
+        var details: [Widget] = []
+        var lines: [Widget] = []
         for kind in WelcomeStep.Kind.allCases {
-            let row = adw_action_row_new()!
-            // The words are plain text, not markup.
-            adw_preferences_row_set_use_markup(cast(row), 0)
+            // A row as libadwaita's action rows are, but with the button under the words where
+            // they'd be squeezed beside it, as in a narrow window or with larger text.
+            let row = gtk_list_box_row_new()!
+            gtk_list_box_row_set_activatable(cast(row), 0)
+            gtk_widget_add_css_class(row, "welcome-step")
             // A ring 26 pixels wide, its number or the check in its middle.
             let badge = gtk_stack_new()!
             gtk_widget_add_css_class(badge, "welcome-badge")
@@ -72,16 +82,47 @@ final class WelcomeDialog {
             }
             // The row's words say where the step stands.
             setAccessibleHidden(badge, true)
-            adw_action_row_add_prefix(cast(row), badge)
+            let title = gtk_label_new(nil)!
+            let detail = gtk_label_new(nil)!
+            for label in [title, detail] {
+                gtk_label_set_wrap(cast(label), 1)
+                gtk_label_set_wrap_mode(cast(label), PANGO_WRAP_WORD_CHAR)
+                gtk_label_set_xalign(cast(label), 0)
+                // The row's words say them, with where the step stands.
+                setAccessibleHidden(label, true)
+            }
+            gtk_widget_add_css_class(detail, "dim-label")
+            gtk_widget_add_css_class(detail, "welcome-detail")
+            let words = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3)!
+            gtk_widget_set_valign(words, GTK_ALIGN_CENTER)
+            gtk_box_append(cast(words), title)
+            gtk_box_append(cast(words), detail)
             let suffix = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)!
             gtk_widget_set_valign(suffix, GTK_ALIGN_CENTER)
-            adw_action_row_add_suffix(cast(row), suffix)
+            gtk_widget_set_halign(suffix, GTK_ALIGN_START)
+            // The words get at least one and a half times the button's width beside it.
+            let line = WrapLine.make(spacing: 12, share: 1.5)
+            gtk_widget_set_hexpand(line, 1)
+            gtk_widget_set_valign(line, GTK_ALIGN_CENTER)
+            gtk_box_append(cast(line), words)
+            gtk_box_append(cast(line), suffix)
+            let content = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12)!
+            gtk_widget_add_css_class(content, "welcome-step-content")
+            gtk_box_append(cast(content), badge)
+            gtk_box_append(cast(content), line)
+            gtk_list_box_row_set_child(cast(row), content)
             gtk_list_box_append(cast(list), row)
             rows.append(row)
             badges.append((badge, number, check))
             suffixes.append(suffix)
+            titles.append(title)
+            details.append(detail)
+            lines.append(line)
         }
         self.rows = rows
+        self.titles = titles
+        self.details = details
+        self.lines = lines
         self.badges = badges
         self.suffixes = suffixes
 
@@ -221,13 +262,10 @@ final class WelcomeDialog {
             let old = steps.indices.contains(index) ? steps[index] : nil
             guard old != step else { continue }
             let row = rows[index]
-            adw_preferences_row_set_title(cast(row), step.title)
+            gtk_label_set_text(cast(titles[index]), step.title)
             let subtitle = [step.detail, step.problem].compactMap { $0 }.joined(separator: "\n")
-            adw_action_row_set_subtitle(cast(row), subtitle)
-            // libadwaita has the row labelled by its title and described by its subtitle, which
-            // would come before the label: the label says both, with where the step stands.
-            gtk_accessible_reset_relation(cast(row), GTK_ACCESSIBLE_RELATION_LABELLED_BY)
-            gtk_accessible_reset_relation(cast(row), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY)
+            gtk_label_set_text(cast(details[index]), subtitle)
+            // The row's label says its words, with where the step stands.
             setAccessibleLabel(row, step.spoken)
             for (progress, style) in [(WelcomeProgress.next, "welcome-next"), (.done, "welcome-done")] {
                 if step.progress == progress {
@@ -362,6 +400,8 @@ enum WelcomeStyles {
         .welcome-badge.done { background-color: @accent_bg_color; color: @accent_fg_color; }
         row.welcome-next { background-color: alpha(@accent_bg_color, 0.1); }
         .welcome-tag { font-weight: 500; }
+        .welcome-step-content { min-height: 38px; margin: 6px 12px; }
+        .welcome-detail { font-size: smaller; }
         """
 
     private static var isInstalled = false
