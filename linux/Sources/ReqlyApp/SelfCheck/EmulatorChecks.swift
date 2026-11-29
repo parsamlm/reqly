@@ -6,10 +6,10 @@ import GtkBinding
 import LinuxTrust
 
 extension SelfCheck {
-    /// Android emulators: here, with no adb, Linux's own words for it; then, in a copy of Reqly
-    /// with a stand-in for adb, as ``SelfCheck/adbStandIn(in:)`` writes it, the emulator it lists,
-    /// Refresh, Use Reqly, Copy Certificate and Stop Using Reqly, with what each ran. A real adb
-    /// never runs.
+    /// Android emulators: here, where there's no adb, Linux's own words for it; then, in a copy of
+    /// Reqly with a stand-in for adb, as ``SelfCheck/adbStandIn(in:)`` writes it, the emulator it
+    /// lists, Refresh, Use Reqly, Copy Certificate and Stop Using Reqly, with what each ran. A real
+    /// adb never runs.
     static let emulatorsParts: [Part] = [
         Part(name: "emulators", seconds: 150) { try await $0.checkEmulators() }
     ]
@@ -27,7 +27,13 @@ extension SelfCheck {
         let meanwhile = gtk_widget_get_visible(fresh.noneRow) != 0
         g_object_unref(raw(fresh.page))
         try require(meanwhile, "before adb has answered, “\(EmulatorWords.none)” is hidden")
-        try await withoutComplaints("Android Emulators with no adb") { try await checkNoAdb() }
+        // A computer with adb, such as one with Android Studio, can't show Reqly's words for none;
+        // the copy's half runs with its stand-in all the same.
+        if let found = AndroidDebugBridge.find() {
+            note("this computer has adb at \(found.executable.path), so Reqly's words for none weren't checked")
+        } else {
+            try await withoutComplaints("Android Emulators with no adb") { try await checkNoAdb() }
+        }
         try await closeDevicesWindow()
         let folder = try scratchFolder("adb")
         let adb = try Self.adbStandIn(in: folder)
@@ -57,9 +63,6 @@ extension SelfCheck {
     /// Refresh off, and capturing first.
     private func checkNoAdb() async throws {
         _ = try await session()
-        if let found = AndroidDebugBridge.find() {
-            throw Failure("this computer has adb at \(found.executable.path), so Reqly's words for none can't show")
-        }
         let devices = try await openDevicesWindow(on: .emulators)
         let page = devices.emulators
         try await until("adb to be looked for") { page.shown.emulators != nil && !page.shown.isRefreshing }
