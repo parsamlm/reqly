@@ -161,10 +161,12 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
         return page == .phones
     }
 
-    /// Says `words` in a toast, which screen readers hear.
-    func toast(_ words: String) {
+    /// Says `words` in a toast, which screen readers hear, over the pages, with `button`, if any.
+    func toast(
+        _ words: String, button: String? = nil, isUrgent: Bool = false, onButton: (@MainActor () -> Void)? = nil
+    ) {
         guard !isGone else { return }
-        DetailsBlocks.toast(words, from: toasts)
+        DetailsBlocks.toast(words, from: toasts, button: button, isUrgent: isUrgent, onButton: onButton)
     }
 
     /// The window went: it hears the app no more, and reads nothing more.
