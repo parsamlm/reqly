@@ -204,6 +204,7 @@ extension SelfCheck {
         let onlyNew = zip(reads, reads.dropFirst()).allSatisfy { $0 < $1 || ($0 == 0 && $1 == 0) }
         try require(onlyNew && reads.last ?? 0 >= 2, "the page read from \(reads)")
         note("live: “No messages yet.”, then each message as it came, read from \(reads)")
+        try await checkToolsOverABigMessage(page, quiet)
         let late = try await checkMessageDuringARead(in: session, traffic: traffic, after: [first])
 
         // One that closed with none.
@@ -258,6 +259,59 @@ extension SelfCheck {
         quiet.drop()
         try await stopTraffic()
         _ = try await emptyTheList()
+    }
+
+    /// A 64 KiB binary message chosen in the live window at 1280 pixels, where the details are
+    /// narrow enough for the direction to go under the filter and the hex makes the page taller
+    /// than the details, whose scroller then gives the page its smallest height: the filter and
+    /// the direction keep the height of their two lines, the list under them, and GTK says
+    /// nothing of it.
+    private func checkToolsOverABigMessage(_ page: MessagesPage, _ socket: OpenWebSocket) async throws {
+        let width = gtk_widget_get_width(window.window)
+        try await resizeWindow(window.window, to: 1280)
+        await settle(window.window)
+        // Enough messages for the list to be as tall as it grows.
+        let before = page.messages.count + 16
+        for number in 1...8 {
+            _ = try await socket.send("Gust \(number)")
+        }
+        try await until("the gusts and their echoes", seconds: 10) { page.messages.count == before }
+        try await socket.send(binary: (0..<(64 << 10)).map { UInt8($0 & 0xFF) })
+        try await until("the big message and its echo", seconds: 10) { page.messages.count == before + 2 }
+        page.choose(before)
+        try await until("the big message's hex", seconds: 10) {
+            (page.body?.views[.hex] as? HexView).map { !$0.isReading && gtk_widget_get_mapped($0.list) != 0 } == true
+        }
+        await settle(window.window)
+        var tools = graphene_rect_t()
+        var states = graphene_rect_t()
+        guard gtk_widget_compute_bounds(page.tools, page.widget, &tools) != 0,
+            gtk_widget_compute_bounds(page.states, page.widget, &states) != 0
+        else { throw Failure("the page's tools or list have no place") }
+        var least: Int32 = 0
+        gtk_widget_measure(page.tools, GTK_ORIENTATION_VERTICAL, Int32(tools.size.width), &least, nil, nil, nil)
+        let pageHeight = gtk_widget_get_height(page.widget)
+        let shown = gtk_widget_get_ancestor(page.widget, gtk_scrolled_window_get_type()).map(gtk_widget_get_height) ?? 0
+        // The page given less than it would take, as the scroller gives a page taller than it.
+        var wanted: Int32 = 0
+        gtk_widget_measure(
+            page.widget, GTK_ORIENTATION_VERTICAL, gtk_widget_get_width(page.widget), nil, &wanted, nil, nil)
+        try require(wanted > pageHeight, "the page has the \(wanted) px it would take, in a scroller of \(shown)")
+        try require(
+            !WrapLine.isOneLine(page.tools) && Int32(tools.size.height) >= least
+                && states.origin.y >= tools.origin.y + tools.size.height,
+            "at 1280 px, the tools are \(Int(tools.size.width)) × \(Int(tools.size.height)) px at \(Int(tools.origin.y)), "
+                + "needing \(least), the list at \(Int(states.origin.y))")
+        let pictures = try await picturesInBothStyles(
+            of: window.window, settling: window.window, "messages-live-1280-hex")
+        note(
+            "1280 px, a 64 KiB binary message chosen: the filter and the direction on two lines, "
+                + "\(Int(tools.size.width)) × \(Int(tools.size.height)) px (needing \(least)), the list under them; "
+                + "the page \(pageHeight) px tall of the \(wanted) it would take, in a scroller of \(shown); "
+                + "pictures: \(pictures)")
+        page.choose(0)
+        try await resizeWindow(window.window, to: width)
+        await settle(window.window)
     }
 
     /// A message that comes while the page's first read is under way, the read finding none:
@@ -374,6 +428,13 @@ final class OpenWebSocket: @unchecked Sendable {
         guard sent else { throw Loopback.Failed(step: "sending “\(text)”") }
         let answer = try await receive(1)
         return String(decoding: answer.first?.payload ?? [], as: UTF8.self)
+    }
+
+    /// Sends `bytes` as a binary message, masked as a client's is, and reads the server's echo.
+    func send(binary bytes: [UInt8]) async throws {
+        let sent = await onOwnThread { self.wire.write(WebSocketFrame.encode(.binary, bytes, masked: true)) }
+        guard sent else { throw Loopback.Failed(step: "sending \(bytes.count) bytes") }
+        _ = try await receive(1)
     }
 
     /// Closes the connection, with no close message, once.

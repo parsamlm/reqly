@@ -71,7 +71,6 @@ final class MessagesPage {
     /// The filter and the direction, which show once there are messages, side by side, or one
     /// under the other when the details are narrow.
     let tools: Widget
-    private let toolsLine: Widget
     let filterEntry: Widget
     let directionButtons: [MessageDirection: Widget]
     /// The spinner, a note, or the list.
@@ -158,22 +157,13 @@ final class MessagesPage {
             buttons[direction] = button
         }
         directionButtons = buttons
-        // On a line of their own, under the title, as on Windows, and up to 420 sp wide on two, so
-        // the filter keeps room to show what you type in the narrowest details.
-        toolsLine = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6)
-        gtk_box_append(cast(toolsLine), filterEntry)
-        gtk_box_append(cast(toolsLine), directions)
-        tools = adw_breakpoint_bin_new()
-        // A breakpoint bin needs a smallest size; the two lines are narrower than the details.
-        gtk_widget_set_size_request(tools, 200, 34)
-        adw_breakpoint_bin_set_child(cast(tools), toolsLine)
-        let stacked = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 420sp"))!
-        var vertical = GValue()
-        g_value_init(&vertical, gtk_orientation_get_type())
-        g_value_set_enum(&vertical, Int32(GTK_ORIENTATION_VERTICAL.rawValue))
-        adw_breakpoint_add_setter(stacked, cast(toolsLine), "orientation", &vertical)
-        g_value_unset(&vertical)
-        adw_breakpoint_bin_add_breakpoint(cast(tools), stacked)
+        // On a line of their own, under the title, as on Windows, and the direction under the
+        // filter where the filter would be narrower than it, so the filter keeps room to show what
+        // you type in the narrowest details.
+        tools = WrapLine.make(spacing: 6, share: 1)
+        gtk_widget_set_valign(filterEntry, GTK_ALIGN_CENTER)
+        gtk_box_append(cast(tools), filterEntry)
+        gtk_box_append(cast(tools), directions)
         gtk_widget_set_visible(tools, 0)
 
         numbers = cast(gtk_string_list_new(nil))
