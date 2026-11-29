@@ -572,12 +572,14 @@ final class Sidebar {
             let text = string(gtk_editable_get_text(cast(name))) ?? ""
             adw_alert_dialog_set_response_enabled(cast(alert), "rename", cBool(SidebarWords.isName(text)))
         }
+        let app = model.app
         connect(alert, "response") { (arguments: Arguments) in
             let text = string(gtk_editable_get_text(cast(name))) ?? ""
             guard arguments.string(1) == "rename", SidebarWords.isName(text) else { return }
             Task {
                 do {
-                    _ = try await session.renameDevice(id, to: text)
+                    // The devices with the new name, so Devices You Let In says it at once.
+                    app.devicesChanged(try await session.renameDevice(id, to: text))
                 } catch {
                     AppLog.write("couldn't rename the device: \((error as? Problem)?.message ?? "\(error)")")
                 }

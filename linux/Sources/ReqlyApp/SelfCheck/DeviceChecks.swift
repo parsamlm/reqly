@@ -637,6 +637,12 @@ extension SelfCheck {
         app.presentLive()
         let sidebar = window.sidebar
         let deviceID = "ip:192.0.2.30"
+        // Let in, so its new name shows in Devices You Let In.
+        let session = try await session()
+        let file = model.folders.devicesFile
+        try Data(#"{"version":1,"known":[{"id":"\#(deviceID)","address":"192.0.2.30"}],"names":{}}"#.utf8).write(
+            to: file)
+        model.devicesChanged(await session.openDevices(file, allowsNetworkDevices: false))
         let device = CoreInterface.Sidebar.DeviceRow(
             key: "device\u{1F}\(deviceID)", device: .device(deviceID), name: "Pixel Test", kind: .network, count: 1,
             apps: [CoreInterface.Sidebar.Row(key: "app\u{1F}\(deviceID)\u{1F}Weatherly", name: "Weatherly", count: 1)],
@@ -676,8 +682,15 @@ extension SelfCheck {
             ((try? String(contentsOf: self.model.folders.devicesFile, encoding: .utf8)) ?? "").contains("Lab Tablet")
         }
         try await until("the question to close") { visibleDialog(over: window.window) == nil }
+        // At once, not with the devices read again a few seconds later.
+        try await until("the devices to have the new name", seconds: 3) {
+            self.model.devices?.known.first { $0.id == deviceID }?.name == "Lab Tablet"
+        }
+        model.devicesChanged(await session.forgetDevice(deviceID))
         await settle()
-        note("Rename…: “\(heading)”, Rename off with no name, Return saved “Lab Tablet”; \(pictures)")
+        note(
+            "Rename…: “\(heading)”, Rename off with no name, Return saved “Lab Tablet”, which the devices let in "
+                + "had at once; \(pictures)")
     }
 }
 
