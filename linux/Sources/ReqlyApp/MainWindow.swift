@@ -469,12 +469,14 @@ final class MainWindow {
     }
 
     /// Shows the window, or brings it to the front. The live window's first showing starts
-    /// capturing, when you asked for that as Reqly opens, and opens the connections.
+    /// capturing, when you asked for that as Reqly opens, and opens the connections, and shows
+    /// Welcome to Reqly the first time Reqly does.
     func present() {
         gtk_window_present(cast(window))
         hasShown = true
         if model.isLive {
             appModel.liveWindowShown()
+            showWelcomeTheFirstTime()
         }
     }
 
