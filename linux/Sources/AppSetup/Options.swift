@@ -56,9 +56,9 @@ public struct Options: Sendable, Equatable {
     /// build's copy, in place of the installed one. pkexec runs it as root, so it's a full path.
     public var trustHelper: String?
 
-    // With Windows' names: the rules, connections, protobuf and devices files, the secrets, and the
-    // network devices choice. The welcome guide's comes later in Step 5, and the crash reports and
-    // the update check in Step 6; they're taken now, so test runs have Windows' command lines.
+    // With Windows' names: the rules, connections, protobuf and devices files, the secrets, the
+    // network devices choice and Welcome's. The crash reports and the update check come in Step 6;
+    // they're taken now, so test runs have Windows' command lines.
     public var rulesFile: String?
     public var connectionsFile: String?
     public var protobufFile: String?
@@ -71,7 +71,8 @@ public struct Options: Sendable, Equatable {
     public var allowsNetworkDevices: Bool?
     /// Whether Reqly checks for a newer version, in place of the choice in your settings.
     public var checksForUpdates: Bool?
-    /// Whether the welcome guide counts as seen, so it stays closed.
+    /// Whether Welcome to Reqly counts as seen, in place of your settings: yes keeps it from
+    /// showing by itself, and no shows it as the live window first shows, whatever they say.
     public var hasSeenWelcome: Bool?
     /// A program that stands in for adb, such as the self-check's script, in place of the adb
     /// Reqly finds, so no real adb runs. Giving one makes the run a test run already.
@@ -246,12 +247,11 @@ public struct Options: Sendable, Equatable {
           --rules-file <file>               --connections-file <file>
           --protobuf-file <file>            --devices-file <file>
           --secrets-stand-in <file>         --allows-network-devices yes|no
-          --adb-stand-in <full path>
+          --adb-stand-in <full path>        --has-seen-welcome yes|no
 
-        Taken for the same command lines as Windows', and used once Reqly for Linux has the
-        welcome guide, crash reports and updates:
-          --has-seen-welcome yes|no         --crash-reports-folder <folder>
-          --checks-for-updates yes|no
+        Taken for the same command lines as Windows', and used once Reqly for Linux has crash
+        reports and updates:
+          --crash-reports-folder <folder>   --checks-for-updates yes|no
 
         A run with a stand-in, its own settings file, --app-id, --session-limit or a --smoke
         option is a test run: it runs beside the Reqly that's open, as the only run under its
