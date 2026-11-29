@@ -22,7 +22,11 @@ extension SelfCheck {
             return
         }
         if app.options.hasSeenWelcome == false {
-            try await withoutComplaints("Welcome's steps") { try await checkWelcomeSteps() }
+            if model.folders.sessionsFolder.deletingLastPathComponent().lastPathComponent == Self.blocker {
+                try await withoutComplaints("Welcome with no session") { try await checkWelcomeWithoutASession() }
+            } else {
+                try await withoutComplaints("Welcome's steps") { try await checkWelcomeSteps() }
+            }
             return
         }
         try await withoutComplaints("Welcome from the menu") { try await checkWelcomeFromTheMenu() }
@@ -38,7 +42,20 @@ extension SelfCheck {
         for line in file where !line.hasSuffix("parts passed") {
             note("launched with a file: \(line.trimmingCharacters(in: .whitespaces))")
         }
+        // A file where the sessions' folder would be made, so the session can't open.
+        let blocker = scratch.appending(path: Self.blocker)
+        try Data().write(to: blocker)
+        let broken = try await runInCopy(
+            ["welcome"],
+            options: ["--has-seen-welcome", "no", "--sessions-folder", blocker.appending(path: "Sessions").path],
+            seconds: 60, accessible: true)
+        for line in broken where !line.hasSuffix("parts passed") {
+            note("with no session: \(line.trimmingCharacters(in: .whitespaces))")
+        }
     }
+
+    /// The file in the way of a copy's sessions' folder.
+    private static let blocker = "welcome-blocker"
 
     /// A port nothing listens on now, for a copy to capture on.
     private func freePort() throws -> Int {
@@ -77,6 +94,39 @@ extension SelfCheck {
         welcome.close()
         try await until("Welcome to close", seconds: 5) { WelcomeDialog.current == nil }
         await settle(window.window)
+
+    }
+
+    // MARK: - In a copy whose session can't open
+
+    /// In a copy that hasn't seen Welcome, whose session can't open: step 1 says why, with no
+    /// button or spinner, step 2 offers nothing, and Skip for Now has the keyboard's focus.
+    private func checkWelcomeWithoutASession() async throws {
+        try await until("Welcome, as Reqly first opens", seconds: 10) { WelcomeDialog.current != nil }
+        let welcome = try present(WelcomeDialog.current, "Welcome didn't show")
+        try await until("the session to fail", seconds: 10) { !model.isOpening && model.problem != nil }
+        await settle(window.window)
+        let problem = model.problem ?? ""
+        let steps = welcome.steps
+        try require(
+            model.session == nil && problem.contains(Self.blocker) && steps.count == 3
+                && steps[0].problem == problem && steps.allSatisfy({ $0.action == .none }) && welcome.buttons.isEmpty,
+            "with no session, the steps are \(steps.map { "\($0.action), \($0.problem ?? "no problem")" })")
+        try await until("“Skip for Now” to have the keyboard's focus", seconds: 5) {
+            gtk_root_get_focus(cast(self.window.window)) == welcome.finishButton
+        }
+        let tree = try await AccessibilityTree.read(depth: 60, children: 40)
+        try require(
+            tree.nodes.contains { $0.name == steps[0].spoken },
+            "AT-SPI doesn't read the row “\(steps[0].spoken)”")
+        let spinners = tree.nodes.filter { ["Starting", "Stopping", "Checking"].contains($0.name) }
+        try require(spinners.isEmpty, "a spinner shows, though nothing's under way: \(spinners.map(\.line))")
+        note("step 1 says “\(problem)”, with no button or spinner, step 2 nothing; “Skip for Now” focused")
+        note(
+            "pictures: \(try await picturesInBothStyles(of: window.window, settling: window.window, "welcome-no-session"))"
+        )
+        welcome.close()
+        try await until("Welcome to close", seconds: 5) { WelcomeDialog.current == nil }
     }
 
     // MARK: - In a copy that hasn't seen it

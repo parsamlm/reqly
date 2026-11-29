@@ -6,7 +6,7 @@ import Foundation
 /// "computer" for "Mac", and Set Up HTTPS… for the certificate's step.
 struct WelcomeFacts: Equatable, Sendable {
     enum Capture: Equatable, Sendable {
-        case stopped, changing, capturing
+        case stopped, starting, stopping, capturing
     }
 
     var capture = Capture.stopped
@@ -14,6 +14,9 @@ struct WelcomeFacts: Equatable, Sendable {
     var captureProblem: String?
     /// Whether the live session has opened, which capturing waits for.
     var isSessionOpen = true
+    /// Whether the session is still opening: once it isn't, and it isn't open, it couldn't open,
+    /// and ``captureProblem`` says why.
+    var isOpening = false
     /// Whether this copy of Reqly points your desktop's proxy at itself while it captures.
     var setsSystemProxy = true
     var port = 9090
@@ -28,6 +31,8 @@ struct WelcomeFacts: Equatable, Sendable {
     var hostsOn = 0
 
     var isTrusted: Bool { https == .trusted }
+    /// Whether the live session couldn't open, so none of the steps can be done.
+    var sessionFailed: Bool { !isSessionOpen && !isOpening }
     var hasHosts: Bool { decryptsEveryHost || hostsOn > 0 }
 }
 
@@ -40,14 +45,19 @@ enum WelcomeProgress: String, Equatable, Sendable {
 enum WelcomeAction: Equatable, Sendable {
     /// A button, the suggested one on the next step.
     case button(String)
-    /// A spinner, while it changes.
-    case working
+    /// A spinner, while it changes, with its name: "Starting", "Stopping" or "Checking".
+    case working(String)
     /// A word for a step that's done, such as "Capturing".
     case tag(String)
     /// A link, such as "1 host", which opens the hosts in Settings.
     case link(String)
     /// Nothing yet, as for hosts while HTTPS isn't set up.
     case none
+
+    /// The spinner's name, as screen readers hear it.
+    static let starting = WelcomeAction.working("Starting")
+    static let stopping = WelcomeAction.working("Stopping")
+    static let checking = WelcomeAction.working("Checking")
 }
 
 /// One of Welcome's steps, as it stands.
@@ -108,8 +118,14 @@ enum WelcomeWords {
             if facts.capture == .capturing {
                 step.progress = .done
                 step.action = .tag("Capturing")
-            } else if facts.capture == .changing || !facts.isSessionOpen {
-                step.action = .working
+            } else if facts.capture == .starting || (facts.isOpening && !facts.isSessionOpen) {
+                step.action = .starting
+            } else if facts.capture == .stopping {
+                step.action = .stopping
+            } else if facts.sessionFailed {
+                // Why the session didn't open, with no button: capturing needs it.
+                step.problem = facts.captureProblem
+                step.action = .none
             } else if let problem = facts.captureProblem {
                 step.problem = problem
                 step.action = .button("Try Again")
@@ -124,8 +140,11 @@ enum WelcomeWords {
             if facts.isTrusted {
                 step.progress = .done
                 step.action = .tag("Trusted")
+            } else if facts.sessionFailed {
+                // Setting HTTPS up needs the session.
+                step.action = .none
             } else if facts.isHTTPSWorking || (facts.https == nil && facts.httpsProblem == nil) {
-                step.action = .working
+                step.action = .checking
             }
             return step
         case .hosts:

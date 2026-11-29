@@ -41,11 +41,15 @@ import Testing
         #expect(
             WelcomeWords.step(.capture, facts).detail
                 == "This copy of Reqly captures the apps you point at 127.0.0.1, port 9191.")
-        facts.capture = .changing
-        #expect(WelcomeWords.step(.capture, facts).action == .working)
+        facts.capture = .starting
+        #expect(WelcomeWords.step(.capture, facts).action == .working("Starting"))
+        facts.capture = .stopping
+        #expect(WelcomeWords.step(.capture, facts).action == .working("Stopping"))
         facts.capture = .stopped
         facts.isSessionOpen = false
-        #expect(WelcomeWords.step(.capture, facts).action == .working)
+        facts.isOpening = true
+        #expect(WelcomeWords.step(.capture, facts).action == .working("Starting"))
+        facts.isOpening = false
         facts.isSessionOpen = true
         facts.captureProblem = "Reqly couldn't start capturing. Another app already uses port 9191."
         step = WelcomeWords.step(.capture, facts)
@@ -61,7 +65,7 @@ import Testing
     /// read or set up, and why it couldn't be read.
     @Test func wordsHTTPS() {
         var facts = WelcomeFacts(capture: .capturing)
-        #expect(WelcomeWords.step(.https, facts).action == .working)
+        #expect(WelcomeWords.step(.https, facts).action == .working("Checking"))
         facts.https = .notTrusted
         var step = WelcomeWords.step(.https, facts)
         #expect(step.title == "Set up HTTPS" && step.action == .button("Set Up HTTPS…") && step.progress == .next)
@@ -70,7 +74,7 @@ import Testing
                 == "To read HTTPS traffic, your computer needs to trust a certificate that Reqly creates just for "
                 + "you. It never leaves this computer.")
         facts.isHTTPSWorking = true
-        #expect(WelcomeWords.step(.https, facts).action == .working)
+        #expect(WelcomeWords.step(.https, facts).action == .working("Checking"))
         facts.isHTTPSWorking = false
         facts.https = .notSetUp
         facts.httpsProblem = "You didn't unlock your keyring."
@@ -97,5 +101,19 @@ import Testing
         #expect(WelcomeWords.hostCount(facts, locale: Locale(identifier: "en_US")) == "1,200 hosts")
         facts.decryptsEveryHost = true
         #expect(WelcomeWords.step(.hosts, facts).action == .link("All hosts"))
+    }
+
+    /// A live session that couldn't open: step 1 says why, with no button and no spinner, and
+    /// step 2 offers nothing, as both need the session; Skip for Now closes Welcome.
+    @Test func wordsASessionThatCouldNotOpen() {
+        let problem = "Reqly couldn't make the folder for its sessions, /tmp/blocker/Sessions."
+        let facts = WelcomeFacts(captureProblem: problem, isSessionOpen: false, isOpening: false)
+        let capture = WelcomeWords.step(.capture, facts)
+        #expect(capture.action == .none && capture.problem == problem && capture.progress == .next)
+        #expect(capture.spoken.hasSuffix(" " + problem))
+        let https = WelcomeWords.step(.https, facts)
+        #expect(https.action == .none && https.problem == nil && https.progress == .later)
+        #expect(WelcomeWords.step(.hosts, facts).action == .none)
+        #expect(WelcomeWords.finish(facts) == "Skip for Now")
     }
 }

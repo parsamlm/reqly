@@ -190,13 +190,15 @@ final class WelcomeDialog {
         let capture: WelcomeFacts.Capture =
             switch app.capture {
             case .capturing: .capturing
-            case .starting, .stopping: .changing
+            case .starting: .starting
+            case .stopping: .stopping
             case .stopped: .stopped
             }
         let hosts = https.state?.hosts
         return WelcomeFacts(
             capture: capture, captureProblem: app.problem, isSessionOpen: app.session != nil,
-            setsSystemProxy: app.options.setsSystemProxy, port: app.port, https: https.state?.status,
+            isOpening: app.isOpening, setsSystemProxy: app.options.setsSystemProxy, port: app.port,
+            https: https.state?.status,
             isHTTPSWorking: https.isWorking,
             httpsProblem: https.readProblem ?? (https.state == nil ? https.problem : nil),
             decryptsEveryHost: hosts?.includesEveryHost ?? false,
@@ -304,10 +306,10 @@ final class WelcomeDialog {
             // The row's words say it's done.
             setAccessibleHidden(tag, true)
             made = tag
-        case .working:
+        case .working(let name):
             let spinner = HTTPSWidgets.spinner()
             gtk_widget_set_size_request(spinner, 16, 16)
-            setAccessibleLabel(spinner, step.kind == .capture ? "Starting" : "Checking")
+            setAccessibleLabel(spinner, name)
             made = spinner
         case .none:
             made = nil
