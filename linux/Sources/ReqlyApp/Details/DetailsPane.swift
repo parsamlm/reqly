@@ -321,12 +321,9 @@ final class DetailsPane {
         // The app's changes, such as a request a breakpoint holds or lets go.
         observer = model.observe { [weak self] in self?.showPaused() }
         httpsObserver = model.https.observe { [weak self] in self?.httpsChanged() }
-        // Its window gone, it hears nothing more, though the session lives on, as the live one does
-        // after a composer, or a file's while it closes.
-        connect(widget, "destroy") { [weak self] in
-            self?.isGone = true
-            self?.stopHearing()
-        }
+        // Its window gone, it hears nothing more, nor reads the request again, though the session
+        // lives on, as the live one does after a composer, or a file's while it closes.
+        connect(widget, "destroy") { [weak self] in self?.windowClosed() }
         show(nil)
     }
 
