@@ -19,6 +19,7 @@ extension SelfCheck {
         try await closeLeftovers()
         _ = try await emptyTheList()
         try await withoutComplaints("the Devices window") { try await checkDevicesWindow() }
+        try await withoutComplaints("Allow Devices on This Network") { try await checkAllowSwitch() }
         try await withoutComplaints("a device you let in") { try await checkKnownDevice() }
         try await withoutComplaints("the setup code") { try await checkSetupCode() }
         try await withoutComplaints("a device that asks") { try await checkDeviceQuestion() }
@@ -76,6 +77,62 @@ extension SelfCheck {
         try await until("Ctrl+W to close the Devices window", seconds: 5) { app.devicesWindow == nil }
         try require(window.isShowing, "Ctrl+W in the Devices window closed the live window")
         note("the Devices window: \(title), on Phones and Tablets, devices off, Ctrl+W closed it; \(pictures)")
+    }
+
+    /// Allow Devices on This Network clicked on, then off, while Reqly doesn't capture, so nothing
+    /// listens beyond loopback meanwhile: the switch goes straight to each, never back while the
+    /// live session turns devices on or off, the setting is saved, and with devices allowed the
+    /// page shows the setup code, or, with no network, as here, that this computer isn't on one.
+    private func checkAllowSwitch() async throws {
+        let wasCapturing = model.isCapturing
+        if wasCapturing {
+            await model.setCapturing(false)
+        }
+        try require(!model.isCapturing, "Reqly still captures, so devices allowed would be listened for")
+        let session = try await session()
+        let devices = try await openDevicesWindow()
+        let phones = devices.phones
+        try await until("the devices to be read") { phones.shown.devices != nil }
+        try require(adw_switch_row_get_active(cast(phones.allowRow)) == 0, "devices on the network are allowed")
+        let seen = Turns()
+        let handler = connect(phones.allowRow, "notify::active") {
+            seen.values.append(adw_switch_row_get_active(cast(phones.allowRow)) != 0)
+        }
+        defer { g_signal_handler_disconnect(raw(phones.allowRow), handler) }
+        var shown = ""
+        do {
+            try FakeInput.click(phones.allowRow)
+            try await until("devices on the network to be allowed", seconds: 10) {
+                model.devices?.allowsNetworkDevices == true
+            }
+            await settle(devices.window)
+            try require(!model.isCapturing, "Reqly started capturing with devices allowed")
+            try require(seen.values == [true], "turned on, the switch went \(seen.values)")
+            try require(model.settings.allowsNetworkDevices, "devices allowed wasn't saved")
+            let setUp = gtk_widget_get_visible(phones.setUpGroup) != 0
+            try require(
+                setUp || gtk_widget_get_visible(phones.noNetworkGroup) != 0,
+                "with devices allowed, neither the setup code nor the no-network line shows")
+            shown = setUp ? "the setup code" : "“\(DeviceWords.noNetwork)”"
+            try FakeInput.click(phones.allowRow)
+            try await until("devices on the network to be turned away", seconds: 10) {
+                model.devices?.allowsNetworkDevices == false
+            }
+            await settle(devices.window)
+            try require(seen.values == [true, false], "turned on and off, the switch went \(seen.values)")
+            try require(!model.settings.allowsNetworkDevices, "devices turned away wasn't saved")
+        } catch {
+            // Never left on, whatever failed.
+            try? model.changeSettings { $0.allowsNetworkDevices = false }
+            model.devicesChanged(await session.setAllowsNetworkDevices(false))
+            throw error
+        }
+        if wasCapturing {
+            await model.setCapturing(true)
+        }
+        note(
+            "Allow Devices on This Network, not capturing: clicked on, the switch went straight on, saved, and "
+                + "\(shown) showed; clicked off, straight off, saved")
     }
 
     /// A device you let in, from a devices file read again: its name, its addresses, and Forget,
@@ -569,4 +626,10 @@ extension SelfCheck {
         await settle()
         note("Rename…: “\(heading)”, Rename off with no name, Return saved “Lab Tablet”; \(pictures)")
     }
+}
+
+/// The values a switch went to, in order.
+@MainActor
+private final class Turns {
+    var values: [Bool] = []
 }

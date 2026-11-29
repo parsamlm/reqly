@@ -206,13 +206,17 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
     /// The Phones and Tablets page's state, from the app's model.
     var phonesState: PhonesPage.State {
         let model = app.model
+        var devices = model.devices
+        if let allowsPending {
+            devices?.allowsNetworkDevices = allowsPending
+        }
         var waiting = model.devices?.waiting ?? []
         // A device the latest event named, which the devices read last didn't have yet.
         if let device = model.waitingDevice, !waiting.contains(where: { $0.id == device.id }) {
             waiting.append(DevicesBook.Request(id: device.id, address: device.address))
         }
         return PhonesPage.State(
-            devices: model.devices, waiting: waiting, isCapturing: model.isCapturing,
+            devices: devices, waiting: waiting, isCapturing: model.isCapturing,
             captureIsBusy: model.capture == .starting || model.capture == .stopping, port: model.port,
             certificateName: model.https.state?.certificate != nil ? model.https.state?.certificateName : nil,
             ufwIsOn: ufwIsOn)
@@ -258,8 +262,18 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
         }
     }
 
+    /// Whether devices on the network are allowed, as you last turned the switch, until the live
+    /// session has answered, so the switch doesn't flip back meanwhile, as the setting, saved first,
+    /// changes the window, or the devices read again before the session has them.
+    private var allowsPending: Bool?
+    /// How many times the switch was turned, so only the latest answer ends ``allowsPending``.
+    private var allowsTurns = 0
+
     private func allow(_ allows: Bool) {
         guard let session = app.model.session else { return }
+        allowsPending = allows
+        allowsTurns += 1
+        let turn = allowsTurns
         do {
             try app.model.changeSettings { $0.allowsNetworkDevices = allows }
         } catch {
@@ -267,6 +281,9 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
         }
         Task {
             let state = await session.setAllowsNetworkDevices(allows)
+            if turn == allowsTurns {
+                allowsPending = nil
+            }
             app.model.devicesChanged(state)
         }
     }
