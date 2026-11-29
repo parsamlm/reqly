@@ -236,6 +236,12 @@ final class PhonesPage {
     private func showWaiting(_ waiting: [DevicesBook.Request]) {
         // The group hides once its rows have gone, which moves the focus off them first.
         defer { gtk_widget_set_visible(waitingGroup, cBool(!waiting.isEmpty)) }
+        // A device that starts waiting while the page shows is said, as Reqly asks for your
+        // attention no other way then.
+        let added = waiting.filter { request in !waitingRows.rows.contains { $0.key == request.id } }
+        if !added.isEmpty, gtk_widget_get_mapped(page) != 0, let root = gtk_widget_get_root(page) {
+            announce(cast(root), DeviceQuestionWords.banner(waiting: added.count))
+        }
         waitingRows.update(keys: waiting.map(\.id)) { [weak self] key in
             guard let self else { return HTTPSWidgets.row("") }
             let request = waiting.first { $0.id == key }!

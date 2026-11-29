@@ -443,7 +443,14 @@ extension SelfCheck {
         devices.pausesRefresh = true
         defer { devices.pausesRefresh = false }
         let window = window
-        model.handle(.deviceWaiting(id: "made-up-3", address: "192.0.2.23", waiting: 1))
+        // Said as it shows, as Reqly asks for your attention no other way here.
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 4) {
+            try? await Task.sleep(for: .milliseconds(1500))
+            model.handle(.deviceWaiting(id: "made-up-3", address: "192.0.2.23", waiting: 1))
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
+        let said = heard.compactMap(\.detail)
+        try require(said.contains("A device wants to use Reqly"), "screen readers heard \(said) as a device waited")
         let attention = Attention(deviceWaiting: "made-up-3", address: "192.0.2.23")
         try await until("Waiting for You") { gtk_widget_get_visible(devices.phones.waitingGroup) != 0 }
         await settle(devices.window)
@@ -481,9 +488,9 @@ extension SelfCheck {
             app.devicesWindow == nil
         }
         note(
-            "Waiting for You: “A device at 192.0.2.23”, Don't Allow by the keyboard turned it away, the focus went "
-                + "to the switch, and Ctrl+W closed the window; attention: nothing on Phones and Tablets, a toast on "
-                + "Android Emulators")
+            "Waiting for You: “A device at 192.0.2.23”, heard as it came, Don't Allow by the keyboard turned it "
+                + "away, the focus went to the switch, and Ctrl+W closed the window; attention: nothing on Phones and "
+                + "Tablets, a toast on Android Emulators")
     }
 
     /// " · Devices can connect", while Reqly captures and devices may connect, as made up in the
