@@ -13,10 +13,9 @@ extension SelfCheck {
     ]
 
     /// Breakpoints made in their editor hold requests and responses through Reqly. A request sent
-    /// through the live session, as the composer sends, held: its row selected and the paused editor
-    /// in the live window's details, with its banner, its line, its fields and its headers; the
-    /// same edit in a second details pane, as the composer's response shows it, until part A's
-    /// composer is here: a header added there shows here, marked "Changed" for screen readers too,
+    /// from the composer, held: its row selected and the paused editor in the live window's
+    /// details, with its banner, its line, its fields and its headers; the same edit in the
+    /// composer's response: a header added there shows here, marked "Changed" for screen readers too,
     /// a header removed there goes here, a body typed there shows here once the typing stops; a
     /// bad URL's problem in both; Continue with Ctrl+Return and an edited URL, and both editors go.
     /// A held response, its status and body changed; Cancel Request; two held, each shown in turn,
@@ -104,6 +103,31 @@ extension SelfCheck {
         Task { try await client.send(url) }
     }
 
+    /// A composer on `draft`, over the live window, as New Request and Edit and Resend… open one,
+    /// once it shows.
+    private func openComposer(_ draft: RequestDraft) async throws -> ComposerWindow {
+        let composer = ComposerWindow(app: app, draft: draft)
+        app.addSecondary(composer)
+        composer.present()
+        try await until("the composer to show") { gtk_widget_get_mapped(composer.window) != 0 }
+        await settle(composer.window)
+        return composer
+    }
+
+    /// Closes `composer`, as Ctrl+W does, once it's done with.
+    private func close(_ composer: ComposerWindow) async throws {
+        guard !composer.isGone else { return }
+        gtk_window_close(cast(composer.window))
+        try await until("the composer to close") { composer.isGone }
+    }
+
+    /// Takes `composer` away, if a step that failed left it.
+    private func destroy(_ composer: ComposerWindow) {
+        if !composer.isGone {
+            gtk_window_destroy(cast(composer.window))
+        }
+    }
+
     // MARK: - The breakpoints
 
     /// "Held", pausing requests to /held…, and "Answers", pausing responses from /answer…, each
@@ -135,10 +159,14 @@ extension SelfCheck {
     private func checkHeldRequest(_ traffic: Traffic) async throws {
         let session = try await session()
         let port = traffic.server.port
-        // Sent through the live session, as the composer sends.
+        // Sent from the composer, as Send sends it, through the live session.
         let draft = RequestDraft(
             url: "http://127.0.0.1:\(port)/held/composed", headers: [RequestDraft.Header(name: "X-Before", value: "1")])
-        let id = try await session.send(draft)
+        let composer = try await openComposer(draft)
+        defer { destroy(composer) }
+        emit(raw(composer.sendButton), "clicked")
+        try await until("the composer to send") { composer.sent != nil }
+        let id = try present(composer.sent, "the composer sent nothing")
         _ = try await held("the composed request") { $0.id == id }
         let live = try await liveEditor(of: id)
         await settle()
@@ -160,11 +188,10 @@ extension SelfCheck {
         try await picturesInBothStyles("paused-editor", of: window.window, settling: window.window)
 
         // The composer's response shows the same request, held, in an editor of its own.
-        let composer = BreakpointComposer(app: app)
-        defer { composer.close() }
         gtk_window_present(cast(composer.window))
-        composer.details.show(id)
-        try await until("the composer's editor") { composer.details.pausedEditor is PausedEditor }
+        try await until("the composer's editor") {
+            composer.details.shown == id && (composer.details.pausedEditor as? PausedEditor)?.id == id
+        }
         let other = try present(composer.details.pausedEditor as? PausedEditor, "no editor in the composer")
         await settle(composer.window)
         try require(other.requestLine.method == "GET", "the composer's editor has no request line")
@@ -233,7 +260,7 @@ extension SelfCheck {
             "the edited request was answered \(done.status ?? 0), “\(body.prefix(40))”")
         let edits = try await session.details(id).appliedRules.filter { $0.kind == .breakpoint }
         try require(!edits.isEmpty, "Overview doesn't say what the breakpoint changed")
-        composer.close()
+        try await close(composer)
         note(
             "held: GET /held/composed in both editors; X-Added added in one, X-Before removed, both shown in the "
                 + "other; ftp:// refused in both; Ctrl+Return sent it on to /text, which answered; Overview: "
@@ -400,15 +427,13 @@ extension SelfCheck {
         }
         await settle()
         try require(window.details.shown == held1.id, "the second held request took the first's place")
-        let composer = BreakpointComposer(app: app)
-        defer { composer.close() }
-        gtk_window_present(cast(composer.window))
-        await settle(composer.window)
+        let composer = try await openComposer(RequestDraft(url: "https://"))
+        defer { destroy(composer) }
         try FakeInput.press("Control_L", "Alt_L", "Return", in: composer.window)
         try await until("Ctrl+Alt+Return to let both go") { self.model.paused.isEmpty }
         let answers = [try await first.value.status, try await second.value.status]
         try require(answers == [200, 200], "the apps got \(answers)")
-        composer.close()
+        try await close(composer)
         gtk_window_present(cast(window.window))
         await settle()
         note(
@@ -521,45 +546,5 @@ extension SelfCheck {
         await settle()
         note(
             String(format: "capturing stopped with a request held: it went in %.2f s, and its app \(outcome)", seconds))
-    }
-}
-
-/// A window that shows a request in the live session in a details pane of its own, as part A's
-/// composer shows the response to what it sent, for the breakpoints part until the composer is
-/// here. Over the live window. It holds its GtkWindow, as the app's windows do, so its pane's
-/// widgets stay while it's here, and closes as a file's window does: its pane hears nothing more,
-/// then the window goes, and GTK frees it once this object goes.
-@MainActor
-final class BreakpointComposer {
-    let window: Widget
-    let details: DetailsPane
-    private var isClosed = false
-
-    init(app: App) {
-        window = adw_window_new()
-        g_object_ref(raw(window))
-        gtk_window_set_application(
-            cast(window), app.application.withMemoryRebound(to: GtkApplication.self, capacity: 1) { $0 })
-        if let live = app.liveWindow?.window {
-            gtk_window_set_transient_for(cast(window), cast(live))
-        }
-        gtk_window_set_title(cast(window), "Composer")
-        gtk_window_set_default_size(cast(window), 900, 700)
-        details = DetailsPane(model: app.model.live)
-        let overlay = adw_toast_overlay_new()!
-        adw_toast_overlay_set_child(cast(overlay), details.widget)
-        adw_window_set_content(cast(window), overlay)
-        connect(window, "notify::focus-widget") { [weak self] in self?.details.focusMoved() }
-    }
-
-    func close() {
-        guard !isClosed else { return }
-        isClosed = true
-        details.windowClosed()
-        gtk_window_destroy(cast(window))
-    }
-
-    isolated deinit {
-        g_object_unref(raw(window))
     }
 }
