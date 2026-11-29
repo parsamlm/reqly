@@ -1,4 +1,351 @@
+import CGtk
+import CoreInterface
+import Foundation
+import GtkBinding
+import ReqlyModel
+
 extension SelfCheck {
-    /// The Messages page, for a WebSocket's messages, saved and live. Empty until it's built.
-    static let messagesParts: [Part] = []
+    /// The Messages page, for a WebSocket's messages, saved and live.
+    static let messagesParts: [Part] = [
+        Part(name: "messages", seconds: 120) { try await $0.checkMessages() }
+    ]
+
+    /// Mac 1.0.reqly's WebSocket on the Messages page: its rows, as screen readers hear them; the
+    /// filter and the direction; a message chosen, its body as a tree whose rows say how deep they
+    /// are (Step 4's B4); Copy Message in the row's menu and with Ctrl+C. Then the test server's
+    /// WebSockets through Reqly, live: none yet, then each message read as it comes, only the new
+    /// ones; one that closed with none; and a binary message's hex in the narrowest details, whose
+    /// lines fit (Step 4's L-1). In light and dark, with pictures, and GTK says nothing meanwhile.
+    func checkMessages() async throws {
+        try await withoutComplaints("Mac 1.0.reqly's messages") { try await checkSavedMessages() }
+        try await withoutComplaints("live messages") { try await checkLiveMessages() }
+    }
+
+    // MARK: - Saved
+
+    private func checkSavedMessages() async throws {
+        app.open([try Self.macSession()])
+        try await until("Mac 1.0.reqly's window") { app.fileWindows.first?.list.total ?? 0 > 0 }
+        let file = try present(app.fileWindows.first, "there's no file window")
+        defer {
+            app.closeWindow(file)
+        }
+        let session = try present(file.model.session, "the file's session isn't open")
+        let summaries = await session.rows(await session.rowIDs().ids)
+        let socket = try present(summaries.first { $0.isWebSocket }, "Mac 1.0.reqly has no WebSocket")
+        let details = file.details
+        file.list.select(id: socket.id)
+        try await until("the WebSocket's details") { details.summary?.id == socket.id }
+        try FakeInput.press("Control_L", "6", in: file.window)
+        try await until("its messages, on the Messages page") {
+            details.messagesPage?.id == socket.id && details.messagesPage?.isLoaded == true
+                && details.messagesPage.map { gtk_widget_get_mapped($0.list) != 0 } == true
+        }
+        let page = try present(details.messagesPage, "there's no Messages page")
+        await settle(file.window)
+        let expected = [
+            #"Sent text, {"subscribe":"Lisbon"}"#, #"Received text, {"sky":"clear"}"#,
+            "Received close, 1000 Normal · bye",
+        ]
+        try require(page.shownRows == expected, "the rows say \(page.shownRows)")
+        let count = string(gtk_label_get_text(cast(page.count))) ?? ""
+        try require(
+            count == "3" && gtk_widget_get_visible(page.tools) != 0 && page.reads == [0],
+            "the count says “\(count)”, the tools show: \(gtk_widget_get_visible(page.tools) != 0), reads "
+                + "\(page.reads)")
+        note("Mac 1.0.reqly's \(socket.path): 3 messages in one read, rows “\(expected.joined(separator: "”, “"))”")
+
+        // As screen readers hear the page.
+        let tree = try await AccessibilityTree.read(depth: 50, children: 40)
+        let own = tree.subtree { $0.role == "frame" && $0.name == "Mac 1.0.reqly" }
+        let heard = ["Messages, 3", "Filter messages", "Direction", "All", "Sent", "Received"] + expected
+        let missing = heard.filter { name in !own.contains { $0.name == name } }
+        try require(missing.isEmpty, "AT-SPI doesn't read \(missing) on the Messages page")
+        let list = own.first { $0.name == "Messages" && $0.role == "list" }
+        try require(list?.children == 3, "AT-SPI reads the list as \(list?.line ?? "nothing")")
+        note("AT-SPI: “Messages, 3”, the filter, the Direction group and its buttons, the list's 3 rows by their words")
+
+        // The direction and the filter.
+        page.show(direction: .sent)
+        try require(page.shown == [0], "Sent shows messages \(page.shown)")
+        page.show(direction: .received)
+        try require(page.shown == [1, 2], "Received shows messages \(page.shown)")
+        page.show(direction: .all)
+        // The field says it changed a moment after the typing stops, as GTK's search fields do.
+        page.setFilter("SKY")
+        try await until("“SKY” to show the second message", seconds: 5) { page.shown == [1] }
+        let said = try await AccessibilityTree.events(["object:announcement"], seconds: 2) {
+            page.setFilter("snow")
+        }
+        let none = string(gtk_label_get_text(cast(page.note))) ?? ""
+        try require(
+            page.currentState == .noneMatch && none == "No messages match." && gtk_widget_get_mapped(page.note) != 0,
+            "“snow” shows \(page.shown), saying “\(none)”")
+        try require(
+            said.contains { $0.detail == "No messages match." },
+            "screen readers didn't hear “No messages match.”: \(said.map { $0.detail ?? "" })")
+        page.setFilter("")
+        try await until("every message, with no filter", seconds: 5) { page.shown == [0, 1, 2] }
+        note("filter: Sent shows 1, Received 2, “SKY” 1, “snow” none, and “No messages match.” is heard")
+
+        // A message chosen: its line, and its body as a tree, whose rows say how deep they are.
+        page.choose(0)
+        try await until("the first message's body") { page.body?.body != nil }
+        let body = try present(page.body, "the chosen message has no body")
+        let line = string(gtk_label_get_text(cast(page.detailLine))) ?? ""
+        try require(line.hasPrefix("Message 1 · Sent · Text · "), "the chosen message's line is “\(line)”")
+        try require(gtk_widget_get_visible(page.keptLine) == 0, "the whole message says Reqly kept part of it")
+        body.show(mode: .tree)
+        let treeView = try present(body.views[.tree] as? TreeView, "the message shows no tree")
+        try require(
+            treeView.firstRows(2) == ["Message, 1 key, object", #"  subscribe, "Lisbon", string"#],
+            "the message's tree says \(treeView.firstRows(2))")
+        try await checkTreeLevel(treeView, in: file.window)
+        let pictures = try await picturesInBothStyles(of: file.window, settling: file.window, "messages-saved")
+        note("chosen: “\(line)”, its tree with “Message” at its root; pictures: \(pictures)")
+        page.choose(2)
+        try await until("the close message's body") { page.body?.body != nil && page.chosen == 2 }
+        let closeLine = string(gtk_label_get_text(cast(page.detailLine))) ?? ""
+        try require(closeLine.hasPrefix("Message 3 · Received · Close · "), "the close's line is “\(closeLine)”")
+
+        // Copy Message, from the row's menu and with Ctrl+C.
+        try await focusRow(1, of: page)
+        try FakeInput.press("Menu", in: file.window)
+        try await until("the row's menu", seconds: 5) { page.isMenuOpen }
+        _ = gtk_widget_activate_action_variant(page.list, "messages.copy", nil)
+        try await until("Copy Message to copy its text", seconds: 5) { Self.copiedText() == #"{"sky":"clear"}"# }
+        page.closeMenu()
+        try await until("the menu to close", seconds: 5) { !page.isMenuOpen }
+        try await focusRow(0, of: page)
+        try FakeInput.press("Control_L", "c", in: file.window)
+        try await until("Ctrl+C to copy the first message", seconds: 5) {
+            Self.copiedText() == #"{"subscribe":"Lisbon"}"#
+        }
+        try require(DetailsBlocks.lastToastWords == "Copied", "copying said “\(DetailsBlocks.lastToastWords ?? "")”")
+        note("Copy Message in the Menu key's menu copies the second message's text, Ctrl+C the first's; “Copied”")
+        details.show(page: .overview)
+        await settle(file.window)
+    }
+
+    /// The tree's row with the keyboard's focus is a tree item that says its words and how deep
+    /// it is, as screen readers hear it: Step 4's B4.
+    private func checkTreeLevel(_ tree: TreeView, in window: Widget) async throws {
+        tree.choose(at: 1)
+        gtk_widget_grab_focus(tree.list)
+        gtk_list_view_scroll_to(cast(tree.list), 1, GTK_LIST_SCROLL_FOCUS, nil)
+        try await until("the subscribe row to have the focus", seconds: 5) { tree.focusedNode == tree.node(at: 1) }
+        await settle(window)
+        let read = try await AccessibilityTree.read(depth: 60, children: 40)
+        let focused = read.nodes.first { $0.has("focused") }
+        try require(
+            focused?.role == "tree item" && focused?.name == #"subscribe, "Lisbon", string"#
+                && focused?.description == "Level 2",
+            "the row with the focus reads as \(focused?.line ?? "nothing")")
+        note(
+            "B4: the focused tree row is a \(focused?.role ?? "") “\(focused?.name ?? "")”, “\(focused?.description ?? "")”"
+        )
+    }
+
+    /// Gives the keyboard's focus to the row of message `number`.
+    private func focusRow(_ number: Int, of page: MessagesPage) async throws {
+        guard let place = page.shown.firstIndex(of: number) else { throw Failure("message \(number) doesn't show") }
+        gtk_widget_grab_focus(page.list)
+        gtk_list_view_scroll_to(cast(page.list), UInt32(place), GTK_LIST_SCROLL_FOCUS, nil)
+        try await until("message \(number)'s row to have the focus", seconds: 5) { page.focusedMessage == number }
+    }
+
+    /// The text Reqly last put on the clipboard.
+    private static func copiedText() -> String? {
+        guard let display = gdk_display_get_default(),
+            let content = gdk_clipboard_get_content(gdk_display_get_clipboard(display))
+        else { return nil }
+        var value = GValue()
+        g_value_init(&value, g_type_from_name("gchararray"))
+        defer { g_value_unset(&value) }
+        guard gdk_content_provider_get_value(content, &value, nil) != 0 else { return nil }
+        return string(g_value_get_string(&value))
+    }
+
+    // MARK: - Live
+
+    private func checkLiveMessages() async throws {
+        let session = try await emptyTheList()
+        let traffic = try await startTraffic()
+        defer { traffic.server.stop() }
+        let details = window.details
+
+        // A WebSocket that's open, with no messages yet, then each one read as it comes.
+        let quiet = try await OpenWebSocket.open(traffic.server.url(.webSocket, "quiet"), through: traffic.port)
+        defer { quiet.drop() }
+        let first = try await newWebSocket(in: session, after: [])
+        window.list.select(id: first)
+        try await until("the open WebSocket's details") { details.summary?.id == first }
+        details.show(page: .messages)
+        try await until("the Messages page to say there are none yet") {
+            details.messagesPage?.id == first && details.messagesPage?.currentState == .noneYet
+        }
+        let page = try present(details.messagesPage, "there's no Messages page")
+        let none = string(gtk_label_get_text(cast(page.note))) ?? ""
+        try require(none == "No messages yet." && gtk_widget_get_visible(page.tools) == 0, "it says “\(none)”")
+        let echo = try await quiet.send("Rain tomorrow?")
+        try require(echo == "Echo: Rain tomorrow?", "the server echoed “\(echo)”")
+        try await until("the two messages", seconds: 10) { page.messages.count == 2 }
+        _ = try await quiet.send("Wind?")
+        try await until("the four messages", seconds: 10) { page.messages.count == 4 }
+        await settle()
+        let rows = page.shownRows
+        try require(
+            rows == [
+                "Sent text, Rain tomorrow?", "Received text, Echo: Rain tomorrow?", "Sent text, Wind?",
+                "Received text, Echo: Wind?",
+            ], "the live rows say \(rows)")
+        // Each read starts where the one before ended: once there are some, only new ones are read.
+        let reads = page.reads
+        let onlyNew = zip(reads, reads.dropFirst()).allSatisfy { $0 < $1 || ($0 == 0 && $1 == 0) }
+        try require(onlyNew && reads.last ?? 0 >= 2, "the page read from \(reads)")
+        note("live: “No messages yet.”, then each message as it came, read from \(reads)")
+
+        // One that closed with none.
+        let silent = try await OpenWebSocket.open(traffic.server.url(.webSocket, "quiet"), through: traffic.port)
+        let second = try await newWebSocket(in: session, after: [first])
+        silent.drop()
+        try await waitUntilFinished(second, in: session)
+        window.list.select(id: second)
+        try await until("the closed WebSocket's Messages page") {
+            details.messagesPage?.id == second && details.messagesPage?.currentState == .noneCarried
+        }
+        let carried = details.messagesPage.flatMap { string(gtk_label_get_text(cast($0.note))) } ?? ""
+        try require(carried == "The connection didn't carry any messages.", "it says “\(carried)”")
+        note("a WebSocket that closed with none: “\(carried)”")
+
+        // A binary message's hex, in the narrowest details: its lines fit.
+        let greeting = try await OpenWebSocket.open(traffic.server.url(.webSocket), through: traffic.port)
+        defer { greeting.drop() }
+        _ = try await greeting.receive(2)
+        let third = try await newWebSocket(in: session, after: [first, second])
+        window.list.select(id: third)
+        try await until("the greeting's two messages") {
+            details.messagesPage?.id == third && details.messagesPage?.messages.count == 2
+        }
+        let greeted = try present(details.messagesPage, "there's no Messages page")
+        greeted.choose(1)
+        try await until("the binary message's hex") { greeted.body?.views[.hex] is HexView }
+        let hex = try present(greeted.body?.views[.hex] as? HexView, "the binary message shows no hex")
+        let width = gtk_widget_get_width(window.window)
+        // A frame between each change, as libadwaita 1.5 warns of a gizmo it draws with no size
+        // when the window narrows and the details push over the list in one.
+        try await resizeWindow(window.window, to: 360)
+        await settle()
+        adw_navigation_split_view_set_show_content(window.inner, 1)
+        await settle()
+        try await until("the details over the list, its hex fitting", seconds: 10) {
+            gtk_widget_get_mapped(hex.list) != 0 && hex.linesFit && !hex.isReading
+        }
+        await settle()
+        let lines = hex.shownLines
+        try require(lines.first?.hasPrefix("000000  00 01 FE FF") == true, "the binary message's hex is \(lines)")
+        let narrow = try await picturesInBothStyles(of: window.window, settling: window.window, "messages-live-360")
+        note(
+            "L-1: at 360 px, the binary message's hex has \(hex.perLine) bytes a line, \(hex.lineWidth(hex.perLine)) "
+                + "px, which fit; pictures: \(narrow)")
+        adw_navigation_split_view_set_show_content(window.inner, 0)
+        await settle()
+        try await resizeWindow(window.window, to: width)
+        await settle()
+        details.show(page: .overview)
+        greeting.drop()
+        quiet.drop()
+        try await stopTraffic()
+        _ = try await emptyTheList()
+    }
+
+    /// The WebSocket that's newest in `session`, once one other than `known` shows.
+    private func newWebSocket(in session: SessionHost, after known: [ExchangeID]) async throws -> ExchangeID {
+        for _ in 0..<100 {
+            let summaries = await session.rows(await session.rowIDs().ids)
+            if let found = summaries.last(where: { $0.isWebSocket && !known.contains($0.id) }) {
+                return found.id
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw Failure("no new WebSocket came within 5 s")
+    }
+
+    /// Waits until `id`'s request has finished.
+    private func waitUntilFinished(_ id: ExchangeID, in session: SessionHost) async throws {
+        for _ in 0..<100 {
+            if await session.rows([id]).first?.state.isFinished == true {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw Failure("the WebSocket didn't end within 5 s")
+    }
+}
+
+/// A WebSocket through Reqly's proxy that stays open between a part's steps, as an app's does:
+/// the upgrade, then each message sent and the answer read, on threads of their own, until it's
+/// dropped, which closes the connection with no close message.
+final class OpenWebSocket: @unchecked Sendable {
+    private let wire: HTTPWire
+    private let lock = NSLock()
+    private var isOpen = true
+
+    private init(wire: HTTPWire) {
+        self.wire = wire
+    }
+
+    /// Opens the WebSocket at `url` through the proxy on `port`.
+    static func open(_ url: String, through port: Int) async throws -> OpenWebSocket {
+        try await onOwnThread { () -> Result<OpenWebSocket, any Error> in
+            Result {
+                let socket = try Loopback.connect(to: port)
+                let wire = HTTPWire(socket)
+                let key = Data((0..<16).map { _ in UInt8.random(in: 0...255) }).base64EncodedString()
+                let authority = url.split(separator: "/", omittingEmptySubsequences: true).dropFirst().first ?? ""
+                let head =
+                    "GET \(url) HTTP/1.1\r\nHost: \(authority)\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                    + "Sec-WebSocket-Key: \(key)\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                guard wire.write(Array(head.utf8)), let (start, _) = wire.head(),
+                    start.split(separator: " ").dropFirst().first == "101"
+                else {
+                    close(socket)
+                    throw Loopback.Failed(step: "the upgrade of \(url)")
+                }
+                return OpenWebSocket(wire: wire)
+            }
+        }.get()
+    }
+
+    /// The next `count` messages the server sends.
+    func receive(_ count: Int) async throws -> [WebSocketFrame.Frame] {
+        try await onOwnThread { () -> Result<[WebSocketFrame.Frame], any Error> in
+            Result {
+                try (0..<count).map { _ in
+                    guard let frame = WebSocketFrame.read(from: self.wire) else {
+                        throw Loopback.Failed(step: "a message from the WebSocket")
+                    }
+                    return frame
+                }
+            }
+        }.get()
+    }
+
+    /// Sends `text`, masked as a client's is, and gives the text the server answers with.
+    func send(_ text: String) async throws -> String {
+        let sent = await onOwnThread { self.wire.write(WebSocketFrame.encode(.text, Array(text.utf8), masked: true)) }
+        guard sent else { throw Loopback.Failed(step: "sending “\(text)”") }
+        let answer = try await receive(1)
+        return String(decoding: answer.first?.payload ?? [], as: UTF8.self)
+    }
+
+    /// Closes the connection, with no close message, once.
+    func drop() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isOpen else { return }
+        isOpen = false
+        shutdown(wire.socket, Int32(SHUT_RDWR))
+        close(wire.socket)
+    }
 }
