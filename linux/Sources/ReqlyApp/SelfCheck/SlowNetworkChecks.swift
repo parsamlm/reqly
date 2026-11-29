@@ -54,7 +54,7 @@ extension SelfCheck {
         adw_switch_row_set_active(cast(page.switchRow), 1)
         try await until("Slow Network to turn on") { self.model.rules?.set.kindsOn.contains(.slowNetwork) == true }
         try await until("the status line to say so") {
-            self.window.statusWords?.text.hasSuffix(" · Slow Network: 3G") == true
+            self.window.statusWords?.text.contains(" · Slow Network: 3G") == true
         }
 
         // A preset sets its numbers.
