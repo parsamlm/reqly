@@ -98,20 +98,29 @@ extension SelfCheck {
             let tip = string(gtk_widget_get_tooltip_text(buttons.copy)) ?? ""
             try require(tip == EmulatorWords.setUpHTTPSFirst, "Copy Certificate's tooltip is \(tip)")
 
+            // Refresh and Use Reqly by the keyboard, each keeping the focus.
+            gtk_widget_grab_focus(page.refreshButton)
+            await settle(devices.window)
             let clicked = monotonicMicroseconds()
-            try FakeInput.click(page.refreshButton)
+            try FakeInput.press("space", in: devices.window)
             try await until("Refresh to start") {
                 page.shown.isRefreshing || monotonicMicroseconds() - clicked > 500_000
             }
             try await until("Refresh to come back", seconds: 5) { !page.shown.isRefreshing }
             let refreshed = (monotonicMicroseconds() - clicked) / 1000
             try require(refreshed < 2000, "Refresh took \(refreshed) ms")
+            try requireFocus(on: page.refreshButton, in: devices.window, "after Refresh")
 
-            try FakeInput.click(buttons.useReqly)
+            gtk_widget_grab_focus(buttons.useReqly)
+            await settle(devices.window)
+            try FakeInput.press("space", in: devices.window)
             try await until("Use Reqly", seconds: 10) {
                 subtitle() == "Sends its traffic through Reqly"
                     && string(gtk_button_get_label(cast(buttons.useReqly))) == EmulatorWords.stopUsingReqly
+                    && page.shown.busy.isEmpty
             }
+            await settle(devices.window)
+            try requireFocus(on: buttons.useReqly, in: devices.window, "after Use Reqly")
             let https = model.https
             let setUp = await https.setUp(trusting: [], cancellation: Cancellation())
             try require(setUp.failure == nil && https.state?.certificate != nil, setUp.failure ?? "HTTPS isn't set up")
@@ -132,9 +141,16 @@ extension SelfCheck {
                     && string(gtk_button_get_label(cast(buttons.useReqly))) == EmulatorWords.useReqly
             }
             note(
-                "the stand-in's \(name): Refresh in \(refreshed) ms, Use Reqly, Copy Certificate, Stop Using Reqly; "
+                "the stand-in's \(name): Refresh in \(refreshed) ms and Use Reqly by the keyboard, each keeping the "
+                    + "focus, Copy Certificate, Stop Using Reqly; "
                     + "\(pictures); \(narrow)")
         }
+    }
+
+    /// Fails unless `widget` has the keyboard's focus in `window`.
+    private func requireFocus(on widget: Widget, in window: Widget, _ when: String) throws {
+        let focus = gtk_root_get_focus(cast(window))
+        try require(focus == widget, "\(when), the focus is on \(focus.map { typeName(raw($0)) } ?? "nothing")")
     }
 
     /// The emulator's row at 360 pixels, and at 360 with the text at 1.25: the content fits, the

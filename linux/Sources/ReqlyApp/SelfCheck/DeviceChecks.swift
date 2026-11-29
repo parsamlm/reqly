@@ -104,12 +104,22 @@ extension SelfCheck {
         let forget = try present(button(saying: "Forget", under: row), "the device has no Forget")
         let tip = string(gtk_widget_get_tooltip_text(forget)) ?? ""
         try require(tip == DeviceWords.forgetTip, "Forget's tooltip is \(tip)")
-        try FakeInput.click(forget)
+        // By the keyboard: the focus goes to the line that says none is let in, as the row goes.
+        gtk_widget_grab_focus(forget)
+        await settle(devices.window)
+        try FakeInput.press("space", in: devices.window)
         try await until("Forget to forget the device") { phones.shown.devices?.known.isEmpty == true }
+        await settle(devices.window)
+        let focus = gtk_root_get_focus(cast(devices.window))
+        try require(
+            focus == phones.knownEmptyRow,
+            "after Forget, the focus is on \(focus.map { typeName(raw($0)) } ?? "nothing")")
         let saved = try String(contentsOf: file, encoding: .utf8)
         try require(!saved.contains("192.0.2.7"), "the devices file still has the device: \(saved)")
         try await until("the empty line again") { gtk_widget_get_visible(phones.knownEmptyRow) != 0 }
-        note("a device let in: “Test Phone”, “\(subtitle)”, then Forget forgot it and saved that")
+        note(
+            "a device let in: “Test Phone”, “\(subtitle)”, then Forget by the keyboard forgot it, saved that, and "
+                + "left the focus on the line under it")
     }
 
     /// The AdwActionRows under `root`.
@@ -343,13 +353,27 @@ extension SelfCheck {
         let row = waiting.row
         let dontAllow = try present(button(saying: "Don't Allow", under: row), "the device has no Don't Allow")
         try require(button(saying: "Allow", under: row) != nil, "the device has no Allow")
-        try FakeInput.click(dontAllow)
+        // By the keyboard: the focus goes to the switch over the group as the row goes, and Ctrl+W
+        // then closes the window.
+        gtk_widget_grab_focus(dontAllow)
+        await settle(devices.window)
+        try FakeInput.press("space", in: devices.window)
         try await until("Don't Allow to turn the device away") {
             gtk_widget_get_visible(devices.phones.waitingGroup) == 0 && !window.deviceBanner.isShowing
         }
+        await settle(devices.window)
+        let focus = gtk_root_get_focus(cast(devices.window))
+        try require(
+            focus == devices.phones.allowRow,
+            "after Don't Allow, the focus is on \(focus.map { typeName(raw($0)) } ?? "nothing")")
+        try FakeInput.press("Control_L", "w", in: devices.window)
+        try await until("Ctrl+W after Don't Allow to close the Devices window", seconds: 5) {
+            app.devicesWindow == nil
+        }
         note(
-            "Waiting for You: “A device at 192.0.2.23”, Don't Allow turned it away; attention: nothing on Phones and "
-                + "Tablets, a toast on Android Emulators")
+            "Waiting for You: “A device at 192.0.2.23”, Don't Allow by the keyboard turned it away, the focus went "
+                + "to the switch, and Ctrl+W closed the window; attention: nothing on Phones and Tablets, a toast on "
+                + "Android Emulators")
     }
 
     /// " · Devices can connect", while Reqly captures and devices may connect, as made up in the

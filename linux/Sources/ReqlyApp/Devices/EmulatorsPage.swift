@@ -87,6 +87,8 @@ final class EmulatorsPage {
             adw_preferences_page_add(cast(page), cast(group))
         }
         emulatorRows = KeyedRows(runningGroup)
+        // An emulator that goes while one of its buttons has the focus leaves it with Refresh.
+        emulatorRows.fallbackFocus = { [weak self] in self?.refreshButton }
         connect(refreshButton, "clicked") { [weak self] in self?.onRefresh?() }
         connect(installButton, "clicked") { [weak self] in self?.onCopied?() }
         show(State())
@@ -101,7 +103,8 @@ final class EmulatorsPage {
         gtk_widget_set_visible(installButton, cBool(state.emulators?.hasAdb == false))
         let rows = problem == nil ? state.emulators?.emulators ?? [] : []
         gtk_widget_set_visible(noneRow, cBool(state.emulators != nil && problem == nil && rows.isEmpty))
-        gtk_widget_set_sensitive(refreshButton, cBool(!state.isRefreshing && state.emulators?.hasAdb != false))
+        // On while it refreshes, which a second press doesn't start again, so it keeps the focus.
+        gtk_widget_set_sensitive(refreshButton, cBool(state.emulators?.hasAdb != false))
         emulatorRows.update(keys: rows.map(\.emulator.id)) { [weak self] serial in
             self?.makeRow(serial) ?? HTTPSWidgets.row("")
         } fill: { serial, row in
@@ -168,7 +171,9 @@ final class EmulatorsPage {
             parts.copy,
             state.hasCertificate
                 ? emulator.emulator.name : "\(emulator.emulator.name). \(EmulatorWords.setUpHTTPSFirst)")
-        gtk_widget_set_sensitive(row, cBool(emulator.emulator.isReady && !isBusy))
+        // Its buttons stay on while Reqly changes it, which a second press doesn't start again, so
+        // they keep the focus; the spinner says it's busy.
+        gtk_widget_set_sensitive(row, cBool(emulator.emulator.isReady))
     }
 
     /// The buttons of the emulator with `serial`, for checks.

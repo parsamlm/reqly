@@ -148,6 +148,10 @@ final class PhonesPage {
         waitingRows = KeyedRows(waitingGroup)
         otherAddressRows = KeyedRows(proxyGroup)
         knownRows = KeyedRows(knownGroup)
+        // The last device answered or forgotten leaves the focus with the switch over them, or the
+        // line that says none is let in yet.
+        waitingRows.fallbackFocus = { [weak self] in self?.allowRow }
+        knownRows.fallbackFocus = { [weak self] in self?.knownEmptyRow }
 
         // Each copies what its row says, as it is then.
         for (row, label) in [(serverRow, "Copy the Server"), (portRow, "Copy the Port"), (ufwRow, "Copy the Command")] {
@@ -218,7 +222,8 @@ final class PhonesPage {
             if let qrCode = QRCode(url) {
                 code.show(url, code: qrCode)
             }
-            gtk_widget_set_visible(captureRow, cBool(!state.isCapturing))
+            // Start Capturing pressed leaves the focus with the HTTPS row, under it, as its row hides.
+            Self.setVisible(captureRow, !state.isCapturing, focusing: httpsRow)
             gtk_widget_set_sensitive(startCapturingButton, cBool(!state.captureIsBusy))
             showCertificate(state.certificateName)
             adw_action_row_set_subtitle(cast(serverRow), primary.address)
@@ -229,7 +234,8 @@ final class PhonesPage {
     }
 
     private func showWaiting(_ waiting: [DevicesBook.Request]) {
-        gtk_widget_set_visible(waitingGroup, cBool(!waiting.isEmpty))
+        // The group hides once its rows have gone, which moves the focus off them first.
+        defer { gtk_widget_set_visible(waitingGroup, cBool(!waiting.isEmpty)) }
         waitingRows.update(keys: waiting.map(\.id)) { [weak self] key in
             guard let self else { return HTTPSWidgets.row("") }
             let request = waiting.first { $0.id == key }!
@@ -276,7 +282,18 @@ final class PhonesPage {
             adw_preferences_row_set_title(cast(httpsRow), DeviceWords.setUpHTTPS)
             adw_action_row_set_subtitle(cast(httpsRow), "")
         }
-        gtk_widget_set_visible(setUpHTTPSButton, cBool(name == nil))
+        Self.setVisible(setUpHTTPSButton, name == nil, focusing: httpsRow)
+    }
+
+    /// Shows or hides `widget`; one that hides while it, or something in it, has the keyboard's
+    /// focus gives it to `next` first, as GTK would leave it nowhere.
+    static func setVisible(_ widget: Widget, _ isVisible: Bool, focusing next: Widget) {
+        if !isVisible, let root = gtk_widget_get_root(widget), let focus = gtk_root_get_focus(root),
+            focus == widget || gtk_widget_is_ancestor(focus, widget) != 0
+        {
+            gtk_widget_grab_focus(next)
+        }
+        gtk_widget_set_visible(widget, cBool(isVisible))
     }
 
     private func showOtherAddresses(_ others: [SystemParts.Address]) {
@@ -336,18 +353,31 @@ final class PhonesPage {
 final class KeyedRows {
     private let group: Widget
     private(set) var rows: [(key: String, row: Widget)] = []
+    /// What gets the keyboard's focus when the row that had it goes, as its button was pressed,
+    /// and no row is left to take it, such as the switch over the group.
+    var fallbackFocus: (() -> Widget?)?
 
     init(_ group: Widget) {
         self.group = group
     }
 
-    /// Rows for `keys`, in order: `make` makes a new key's row, and `fill` fills in each row.
+    /// Rows for `keys`, in order: `make` makes a new key's row, and `fill` fills in each row. A row
+    /// that goes while it, or a button in it, has the keyboard's focus gives it first to the next
+    /// row that stays, or the one before, or ``fallbackFocus``, as GTK would leave it nowhere.
     func update(keys: [String], make: (String) -> Widget, fill: (String, Widget) -> Void) {
         let old = rows.map(\.key)
         if old != keys {
             let kept = old.filter(keys.contains)
+            let focused = focusedIndex()
             if Array(keys.prefix(kept.count)) == kept {
                 // Only some gone, and new ones at the end.
+                if let focused, !keys.contains(rows[focused].key) {
+                    let after = rows[(focused + 1)...].first { keys.contains($0.key) }
+                    let before = rows[..<focused].last { keys.contains($0.key) }
+                    if let next = (after ?? before)?.row ?? fallbackFocus?() {
+                        gtk_widget_grab_focus(next)
+                    }
+                }
                 for (key, row) in rows where !keys.contains(key) {
                     adw_preferences_group_remove(cast(group), row)
                 }
@@ -366,11 +396,20 @@ final class KeyedRows {
                     adw_preferences_group_add(cast(group), row)
                     return (key, row)
                 }
+                if let focused, let next = rows.isEmpty ? fallbackFocus?() : rows[min(focused, rows.count - 1)].row {
+                    gtk_widget_grab_focus(next)
+                }
             }
         }
         for (key, row) in rows {
             fill(key, row)
         }
+    }
+
+    /// The row that has the keyboard's focus, or holds what has it.
+    private func focusedIndex() -> Int? {
+        guard let root = gtk_widget_get_root(group), let focus = gtk_root_get_focus(root) else { return nil }
+        return rows.firstIndex { focus == $0.row || gtk_widget_is_ancestor(focus, $0.row) != 0 }
     }
 
     /// The row for `key`, while there is one.
