@@ -246,6 +246,9 @@ extension SelfCheck {
             // What a narrow window cuts short shows whole as its tooltip.
             let tooltip = string(gtk_widget_get_tooltip_text(window.statusLabel)) ?? ""
             try require(tooltip == capturing, "on \(desktop), its tooltip says \(tooltip)")
+            if desktop == "ubuntu:GNOME" {
+                try await checkNotesBeforeTheRest(said)
+            }
             try await setCapture(on: false)
             try require(statusLine == stopped, "on \(desktop), once stopped, it says \(statusLine)")
         }
@@ -263,6 +266,84 @@ extension SelfCheck {
         model.changed()
         note("once stopped, with neither terminal: \(statusLine)")
         try require(statusLine == "Not capturing · Port \(port)", "with neither terminal, it says \(statusLine)")
+    }
+
+    /// A note, Breakpoints', comes right after capturing's state, before the rest of what
+    /// capturing says, which is long, so a window too narrow for the line cuts the rest first: at
+    /// 1213 pixels, as maximized on a 1280-pixel screen, the state and the note show whole; at 360
+    /// pixels the state does, and the note too while the list's count leaves it room. The window
+    /// fits each time, and the tooltip and screen readers have it all. A window that opens with
+    /// Breakpoints, as the Rules window does while there are none, to add one, closes first.
+    private func checkNotesBeforeTheRest(_ rest: String) async throws {
+        let window = window
+        let breakpointsOn = { self.model.rules?.set.kindsOn.contains(.breakpoint) == true }
+        try require(!breakpointsOn(), "Breakpoints are on as the step starts")
+        var width: Int32 = 0
+        var height: Int32 = 0
+        gtk_window_get_default_size(cast(window.window), &width, &height)
+        // As it was for the parts that follow, whatever comes of the step.
+        defer {
+            gtk_window_set_default_size(cast(window.window), width, height)
+            if breakpointsOn() {
+                activate("breakpoints")
+            }
+        }
+        let before = app.secondaries.map(\.window)
+        activate("breakpoints")
+        try await until("Breakpoints to turn on") { breakpointsOn() }
+        let opened = app.secondaries.map(\.window).filter { !before.contains($0) }
+        if !opened.isEmpty {
+            for secondary in opened {
+                await settle(secondary)
+                gtk_window_close(cast(secondary))
+            }
+            try await until("the windows Breakpoints opened to close") {
+                self.app.secondaries.allSatisfy { before.contains($0.window) }
+            }
+            gtk_window_present(cast(window.window))
+            try await until("the live window in front again") { gtk_window_is_active(cast(window.window)) != 0 }
+            await settle()
+            note("Breakpoints opened \(opened.map { typeName(raw($0)) }.joined(separator: ", ")), closed")
+        }
+        let words = "Breakpoints on"
+        try await until("the status line's note") { statusLine.contains(" · \(words) · ") }
+        let line = statusLine
+        let state = "Capturing on port \(model.port)"
+        try require(line == "\(state) · \(words) · \(rest)", "the status line says \(line)")
+        let tooltip = string(gtk_widget_get_tooltip_text(window.statusLabel)) ?? ""
+        try require(tooltip.hasPrefix(line + "\n"), "its tooltip says \(tooltip)")
+        let label = window.statusLabel
+        // The pixels the line's start takes, with the ellipsis that cuts what follows.
+        let pixels = { (start: String) -> Int32 in
+            let layout = gtk_widget_create_pango_layout(label, start + " · …")
+            var needs: Int32 = 0
+            pango_layout_get_pixel_size(layout, &needs, nil)
+            g_object_unref(raw(layout))
+            return needs
+        }
+        var seen: [String] = []
+        for size: Int32 in [1213, 360] {
+            try await resizeWindow(window.window, to: size)
+            let shown = gtk_widget_get_width(label)
+            let (stateNeeds, noteNeeds) = (pixels(state), pixels("\(state) · \(words)"))
+            try require(stateNeeds <= shown, "at \(size) pixels, the line cuts its state: \(stateNeeds) of \(shown)")
+            let noteShows = noteNeeds <= shown
+            try require(noteShows || size == 360, "at 1213 pixels, the line cuts its note: \(noteNeeds) of \(shown)")
+            let isCut = pango_layout_is_ellipsized(gtk_label_get_layout(cast(label))) != 0
+            try require(isCut, "at \(size) pixels, the rest isn't cut, in \(shown) pixels")
+            let fits = contentFits(window.window)
+            try require(fits.fits, "at \(size) pixels, the window needs \(fits.needs) pixels, has \(fits.has)")
+            let pictures = try await picturesInBothStyles(
+                of: window.window, settling: window.window, "status-notes-\(size)")
+            let count = string(gtk_label_get_text(cast(window.statusCount))) ?? ""
+            seen.append(
+                "\(size) px: \(shown) for the line beside “\(count)”, \(stateNeeds) for the state, \(noteNeeds) with "
+                    + "the note, which \(noteShows ? "shows" : "is cut"); \(pictures)")
+        }
+        activate("breakpoints")
+        try await until("Breakpoints to turn off") { !breakpointsOn() }
+        try await until("the status line's note to go") { !statusLine.contains(words) }
+        note("the note before the rest: \(seen.joined(separator: "; "))")
     }
 
     /// Settings › General says which desktop settings capturing changes, keeps you from a port out

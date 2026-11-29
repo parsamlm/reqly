@@ -40,16 +40,24 @@ extension AppModel {
         }
     }
 
-    /// What the status line says: the port and which desktop's proxy setting points at Reqly, as
-    /// on Windows, with what to do for apps to follow it, or what went wrong.
-    var statusText: String {
+    /// What the status line says about capturing: the port and which desktop's proxy setting
+    /// points at Reqly, as on Windows, with what to do for apps to follow it, or what went wrong.
+    var statusText: String { captureStatus.text }
+
+    /// The live window's status line: capturing's state, then each feature's note, then the rest
+    /// of what capturing says, which a narrow window cuts first.
+    var statusLine: StatusLine {
+        let parts = captureStatus.parts
+        return StatusLine(status: parts.status, notes: statusNotes, rest: parts.rest)
+    }
+
+    private var captureStatus: CaptureStatus {
         let stoppedAfterGNOME = capture == .stopped && desktopProxy.stoppedAfterSettingGNOME
         return CaptureStatus(
             capture: capture, port: port, problem: problem,
             proxySet: capture == .capturing ? desktopProxy.proxySet : [], chrome: desktopProxy.chrome,
             terminalsKeepingProxy: stoppedAfterGNOME ? desktopProxy.terminalsFollowingGNOME : [],
-            openedTerminalsKeepProxy: capture == .stopped && desktopProxy.hasStopped && openedTerminal
-        ).text
+            openedTerminalsKeepProxy: capture == .stopped && desktopProxy.hasStopped && openedTerminal)
     }
 }
 

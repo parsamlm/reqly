@@ -30,6 +30,18 @@ import Testing
             noted.description
                 == "Traffic goes through the upstream proxy at proxy.example.com:8080. Devices on this network can "
                 + "connect.")
+        // The rest of what capturing says comes last, after the notes, so a narrow window cuts it
+        // first.
+        let advice = "Apps keep connections they already had open, so restart Firefox to capture all of its traffic"
+        let advised = StatusLine(
+            status: "Capturing on port 9090",
+            notes: [StatusNote(text: "Breakpoints on", sentence: "Breakpoints are on.")],
+            rest: "Proxy set for GNOME · \(advice)")
+        #expect(advised.text == "Capturing on port 9090 · Breakpoints on · Proxy set for GNOME · \(advice)")
+        #expect(advised.tooltip == advised.text + "\nBreakpoints are on.")
+        #expect(advised.description == "Breakpoints are on.")
+        let stopped = StatusLine(status: "Not capturing · Port 9090", rest: advice)
+        #expect(stopped.text == "Not capturing · Port 9090 · \(advice)")
     }
 
     /// The rules' notes: the kinds that act on requests, in the Rules menu's order, said as their
@@ -64,13 +76,20 @@ import Testing
             ])
     }
 
-    /// What needs you: a held request names its breakpoint, and says what waits; a device says
-    /// where it is; each has the button that shows it, and an ID of its own.
+    /// What needs you: a held request names its breakpoint, and says what waits, by its method and
+    /// host, with no URL for GNOME Shell to show as a link; a device says where it is; each has the
+    /// button that shows it, and an ID of its own.
     @Test func saysWhatNeedsYou() {
+        let forecast = "https://api.weatherly.dev/v2/forecast?days=3"
+        #expect(Attention.request(method: "GET", url: forecast) == "GET to api.weatherly.dev")
+        #expect(Attention.request(method: "POST", url: "http://127.0.0.1:8080/ok") == "POST to 127.0.0.1")
+        #expect(Attention.request(method: "GET", url: "/v2/forecast") == "GET")
+        #expect(Attention.request(method: "GET", url: "") == "GET")
         let request = Attention(
-            .paused(ExchangeID(rawValue: 7), breakpoint: "API", message: "GET https://api.weatherly.dev/v2/forecast"))
+            .paused(ExchangeID(rawValue: 7), breakpoint: "API", message: "GET to api.weatherly.dev"))
         #expect(request.title == "Request paused by breakpoint “API”")
-        #expect(request.body == "GET https://api.weatherly.dev/v2/forecast waits until you continue it.")
+        #expect(request.body == "GET to api.weatherly.dev waits until you continue it.")
+        #expect(!request.body.contains("://"))
         #expect(request.button == "Show")
         #expect(request.id == "paused-7")
         let response = Attention(.paused(ExchangeID(rawValue: 8), breakpoint: "Forecast", message: ""))

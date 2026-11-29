@@ -1,4 +1,4 @@
-/// A note the live window's status line adds after what capturing says, such as "Via
+/// A note the live window's status line adds after capturing's state, such as "Via
 /// proxy.example.com:8080", "1 reverse proxy" or "Devices can connect", with the sentence that
 /// says it in full, for the line's tooltip and for screen readers. Each feature gives its own: see
 /// ``AppModel/statusNotes``.
@@ -10,12 +10,16 @@ struct StatusNote: Equatable, Sendable {
     var sentence: String
 }
 
-/// The status line's words: what capturing says, or a file window's name, then each note.
+/// The status line's words: capturing's state, or a file window's name, then each note, then the
+/// rest of what capturing says, if anything, such as which desktop's proxy points at Reqly and
+/// which apps to restart: long, so a window too narrow for all of it cuts that, and the short
+/// notes show.
 struct StatusLine: Equatable, Sendable {
     var status: String
     var notes: [StatusNote] = []
+    var rest: String?
 
-    var text: String { ([status] + notes.map(\.text)).joined(separator: " · ") }
+    var text: String { ([status] + notes.map(\.text) + [rest].compactMap { $0 }).joined(separator: " · ") }
 
     /// The line as a narrow window may cut it short, whole, then each note's sentence on a line of
     /// its own.

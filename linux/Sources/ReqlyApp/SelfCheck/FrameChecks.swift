@@ -95,7 +95,7 @@ extension SelfCheck {
         // The status line says so too, with the note's sentence for screen readers.
         let status = { window.statusWords ?? StatusLine(status: "") }
         let words = "Breakpoints on"
-        try await until("the status line to say so") { status().text.hasSuffix(" · \(words)") }
+        try await until("the status line to say so") { status().text.contains(" · \(words)") }
         try require(
             status().description.contains("Breakpoints are on"),
             "the status line's sentences are “\(status().description)”")
@@ -164,8 +164,9 @@ extension SelfCheck {
     }
 
     /// A file's window, Mac 1.0.reqly's: its name as its title, no capture switch or Rules button,
-    /// Show Live Traffic in its main menu, saving and exporting on, the Request menu's entries in
-    /// its rows' menu, and Ctrl+W, pressed, closes it, but not the live window.
+    /// saving and exporting on, the Request menu's entries in its rows' menu, Show Live Traffic in
+    /// its main menu, which brings the live window to the front, and Ctrl+W, pressed, closes it,
+    /// but not the live window.
     private func checkFileWindow(_ window: MainWindow) async throws {
         app.open([try Self.macSession()])
         try await until("Mac 1.0.reqly's window") { app.fileWindows.first?.list.total ?? 0 > 0 }
@@ -201,6 +202,7 @@ extension SelfCheck {
         note("\(tunnel.host)'s encrypted connection: no Decrypt in the details' menu or the row's")
         file.list.select(id: nil)
         await settle()
+        try await checkLiveTrafficInFront(window, from: file)
 
         try FakeInput.press("Control_L", "w", in: window.window)
         await settle()
@@ -210,6 +212,58 @@ extension SelfCheck {
         try await until("Ctrl+W to close the file's window") { app.fileWindows.isEmpty }
         try require(window.isShowing && !app.isQuitting, "closing the file's window closed the live one")
         note("Ctrl+W: the live window stays; the file's window closes")
+        await settle()
+    }
+
+    /// Show Live Traffic, clicked in the file window's main menu, which F10 opens, brings the live
+    /// window, which shows behind it, to the front, with a token asked for first, as GNOME's
+    /// Wayland wants: here on the X screen, where GTK and GLib must take the calls without a word,
+    /// though only Wayland's display keeps the token. The file's window comes back to the front. A
+    /// notification's action, run as the desktop runs it, brings the live window forward with the
+    /// desktop's own token, which GtkApplication gives the display: none is asked for.
+    private func checkLiveTrafficInFront(_ window: MainWindow, from file: MainWindow) async throws {
+        gtk_window_present(cast(file.window))
+        try await until("the file's window in front") { gtk_window_is_active(cast(file.window)) != 0 }
+        try require(gtk_widget_get_mapped(window.window) != 0, "the live window doesn't show behind the file's")
+        ActivationToken.asksOnEveryDisplay = true
+        defer { ActivationToken.asksOnEveryDisplay = false }
+        let asked = ActivationToken.asked
+        try FakeInput.press("F10", in: file.window)
+        var menu: Widget?
+        try await until("F10 to open the file's main menu", seconds: 3) {
+            menu = allWidgets(under: file.window).first {
+                g_type_check_instance_is_a(cast($0), gtk_popover_menu_get_type()) != 0 && gtk_widget_get_mapped($0) != 0
+            }
+            return menu != nil
+        }
+        await settle(file.window)
+        let entry = try present(
+            allWidgets(under: try present(menu, "no main menu")).first {
+                g_type_check_instance_is_a(cast($0), gtk_label_get_type()) != 0
+                    && string(gtk_label_get_text(cast($0))) == "Show Live Traffic"
+            }, "the file's main menu has no Show Live Traffic")
+        try FakeInput.click(entry)
+        try await until("Show Live Traffic to bring the live window to the front") {
+            gtk_window_is_active(cast(window.window)) != 0
+        }
+        try require(ActivationToken.asked == asked + 1, "\(ActivationToken.asked - asked) tokens were asked for, not 1")
+        try require(menu.map { gtk_widget_get_mapped($0) == 0 } ?? true, "the main menu still shows")
+        note("Show Live Traffic in the file's main menu: the live window came to the front, with a token")
+        gtk_window_present(cast(file.window))
+        try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
+        await settle()
+
+        // A paused request's notification, clicked once its request has gone on.
+        let beforeNotification = ActivationToken.asked
+        g_action_group_activate_action(cast(app.application), "show-paused", g_variant_new_uint64(.max))
+        try await until("the notification's action to bring the live window to the front") {
+            gtk_window_is_active(cast(window.window)) != 0
+        }
+        let asks = ActivationToken.asked - beforeNotification
+        try require(asks == 0, "the notification's action asked for \(asks) tokens, not the desktop's")
+        note("a notification's action, the file's window in front: the live window came to the front, no token asked")
+        gtk_window_present(cast(file.window))
+        try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
         await settle()
     }
 
@@ -317,11 +371,13 @@ extension SelfCheck {
             note("in a copy: \(line.trimmingCharacters(in: .whitespaces))")
         }
         let attention = Attention(
-            .paused(ExchangeID(rawValue: 999_998), breakpoint: "API", message: "GET http://127.0.0.1/ok"))
+            .paused(
+                ExchangeID(rawValue: 999_998), breakpoint: "API",
+                message: Attention.request(method: "GET", url: "http://127.0.0.1/ok")))
         defer { app.notified.removeAll { $0 == attention } }
         let (way, lines) = try await standardError { app.getAttention(attention, activeWindow: nil) }
         try require(way == .notification, "with no Reqly window active, the way was \(way)")
-        let logged = "Reqly: notification: \(attention.title). \(attention.body)"
+        let logged = "Reqly: notification: \(attention.title). GET to 127.0.0.1 waits until you continue it."
         try require(lines.contains(logged), "with no Reqly window active, Reqly wrote \(lines), not “\(logged)”")
         try require(app.notified.contains(attention), "the notification isn't kept to go once it's answered")
         let live = app.getAttention(attention, activeWindow: window.window)

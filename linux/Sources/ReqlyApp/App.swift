@@ -223,6 +223,8 @@ final class App {
         if let closing {
             return closing
         }
+        // An export would go on from a closed session, without what it can't read.
+        KeptDialogs.stopExports()
         let files = fileWindows.map(\.model).filter { !$0.isOpening }
         let closed = closingFiles.values.filter { !$0.session.isOpening }.map(\.close)
         let task = Task { [model] in
@@ -250,16 +252,24 @@ final class App {
             AppLog.write("a launch came as Reqly quits, so it shows nothing")
             return
         }
-        presentLive()
+        presentLive(fromDesktop: true)
     }
 
     /// Shows the live window, made the first time, brought back once it was closed, or brought to
     /// the front, as every command for the live session does first, and returns it; while Reqly
-    /// quits, nothing.
+    /// quits, nothing. Shown behind another Reqly window, which asked for it, it gets a token to
+    /// come to the front with first: see ``ActivationToken``. A launch or a notification's action,
+    /// `fromDesktop`, brings the desktop's own token, which GtkApplication has given the display
+    /// before it: that one is kept, as one asked for here would name a Reqly window you didn't
+    /// click, whichever is active.
     @discardableResult
-    func presentLive() -> MainWindow? {
+    func presentLive(fromDesktop: Bool = false) -> MainWindow? {
         guard !isQuitting else { return nil }
         if let liveWindow {
+            let isBehind = activeReqlyWindow.map { $0 != liveWindow.window } ?? false
+            if !fromDesktop, gtk_widget_get_mapped(liveWindow.window) != 0, isBehind {
+                ActivationToken.handOver(to: liveWindow.window)
+            }
             liveWindow.present()
             return liveWindow
         }

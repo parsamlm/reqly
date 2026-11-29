@@ -11,8 +11,8 @@ import ReqlyModel
 /// say, so Reqly says it where you are: see ``AttentionWay``.
 struct Attention: Equatable, Sendable {
     enum Subject: Equatable, Sendable {
-        /// What a breakpoint holds: a request, by its method and URL, or a response, by its status
-        /// and reason.
+        /// What a breakpoint holds: a request, by its method and host, or a response, by its
+        /// status and reason.
         case paused(ExchangeID, breakpoint: String, message: String)
         case deviceWaiting(id: String, address: String)
     }
@@ -23,10 +23,18 @@ struct Attention: Equatable, Sendable {
     init(paused id: ExchangeID, _ edit: PausedEdit) {
         let message =
             switch edit.original {
-            case .request: [edit.method, edit.url].filter { !$0.isEmpty }.joined(separator: " ")
+            case .request: Self.request(method: edit.method, url: edit.url)
             case .response: [edit.status, edit.reason].filter { !$0.isEmpty }.joined(separator: " ")
             }
         subject = .paused(id, breakpoint: edit.breakpoint, message: message)
+    }
+
+    /// A held request's words: its method and its host, as “GET to example.com”. Not its URL,
+    /// which GNOME Shell shows as a link in a notification, where a click opens it in the browser
+    /// rather than showing the request.
+    static func request(method: String, url: String) -> String {
+        let host = URLComponents(string: url)?.host ?? ""
+        return [method, host.isEmpty ? "" : "to \(host)"].filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     /// A device that waits.
@@ -193,8 +201,10 @@ extension App {
     }
 
     /// Shows what needs you, in the live window, presented first: the request, or the question.
-    func show(_ attention: Attention) {
-        guard let window = presentLive() else { return }
+    /// `fromDesktop` for the notification's action, which keeps the desktop's token: see
+    /// ``presentLive(fromDesktop:)``.
+    func show(_ attention: Attention, fromDesktop: Bool = false) {
+        guard let window = presentLive(fromDesktop: fromDesktop) else { return }
         switch attention.subject {
         case .paused(let id, _, _): window.showPaused(id)
         case .deviceWaiting: window.reviewWaitingDevice()
@@ -263,15 +273,15 @@ extension App {
         addAction("show-paused", "t") { [weak self] parameter in
             let id = ExchangeID(rawValue: UInt64(g_variant_get_uint64(parameter)))
             guard let self, let held = model.paused.first(where: { $0.id == id }) else {
-                self?.presentLive()
+                self?.presentLive(fromDesktop: true)
                 return
             }
-            show(Attention(paused: held.id, held.edit))
+            show(Attention(paused: held.id, held.edit), fromDesktop: true)
         }
         addAction("review-device", "s") { [weak self] parameter in
             let id = string(g_variant_get_string(parameter, nil)) ?? ""
             guard let self else { return }
-            show(Attention(deviceWaiting: id, address: model.waitingDevice?.address ?? ""))
+            show(Attention(deviceWaiting: id, address: model.waitingDevice?.address ?? ""), fromDesktop: true)
         }
     }
 }

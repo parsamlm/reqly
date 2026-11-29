@@ -108,43 +108,52 @@ struct CaptureStatus: Equatable {
         ("gnome-terminal", "GNOME Terminal"), ("ptyxis", "Ptyxis"), ("kgx", "GNOME Console"),
     ]
 
-    var text: String {
+    var text: String { [parts.status, parts.rest].compactMap { $0 }.joined(separator: " · ") }
+
+    /// What it says, in two parts: the state, short, such as "Capturing on port 9090", or
+    /// "Capturing on port 9090 · Desktop proxy not set", as the Mac's and Windows' lines say it
+    /// before their notes, and the rest, if any: which desktop's proxy points at Reqly and what to
+    /// do, which can be long. The status line puts its notes between them, so a window too narrow
+    /// for all of it cuts the rest first.
+    var parts: (status: String, rest: String?) {
         if let problem {
-            return problem
+            return (problem, nil)
         }
         switch capture {
         case .starting:
-            return "Starting…"
+            return ("Starting…", nil)
         case .stopping:
-            return "Stopping…"
+            return ("Stopping…", nil)
         case .capturing:
+            let status = "Capturing on port \(port)"
             guard let desktops = proxySet.desktops else {
-                return "Capturing on port \(port) · Desktop proxy not set"
+                return ("\(status) · Desktop proxy not set", nil)
             }
-            var parts = ["Capturing on port \(port)", "Proxy set for \(desktops)"]
+            var rest = ["Proxy set for \(desktops)"]
             if !chrome.follows(proxySet) {
-                parts.append("Restart apps you opened earlier, or start them from Open Terminal")
+                rest.append("Restart apps you opened earlier, or start them from Open Terminal")
             } else if proxySet.contains(.gnome) {
-                parts.append(
+                rest.append(
                     "Apps keep connections they already had open, so restart Firefox to capture all of its traffic")
             }
-            return parts.joined(separator: " · ")
+            return (status, rest.joined(separator: " · "))
         case .stopped:
-            var parts = ["Not capturing", "Port \(port)"]
+            let status = "Not capturing · Port \(port)"
             // A new tab copies the tab it's opened from, so only a new window starts afresh.
             switch (Self.list(terminalsKeepingProxy), openedTerminalsKeepProxy) {
             case (let terminals?, false):
-                parts.append("\(terminals) tabs opened while capturing still point at Reqly, so open a new window")
+                return (status, "\(terminals) tabs opened while capturing still point at Reqly, so open a new window")
             case (let terminals?, true):
-                parts.append(
+                return (
+                    status,
                     "\(terminals) tabs opened while capturing, and the terminals Reqly opened, still point at "
-                        + "Reqly, so open a new window")
+                        + "Reqly, so open a new window"
+                )
             case (nil, true):
-                parts.append("The terminals Reqly opened still point at Reqly, so open a new window")
+                return (status, "The terminals Reqly opened still point at Reqly, so open a new window")
             case (nil, false):
-                break
+                return (status, nil)
             }
-            return parts.joined(separator: " · ")
         }
     }
 

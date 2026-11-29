@@ -9,13 +9,14 @@ extension App {
     /// show the live window first, made if it never was, and act there: New Request, Devices,
     /// Set Up HTTPS…, Settings, Welcome and Show Rules. The rule kinds' switches and Continue All
     /// Paused Requests change only the live session, so they work from any window, as the Mac's
-    /// menu bar lets them. Dialogs open once the menu has closed: see ``afterMenu(_:)``. While a
-    /// dialog shows, the shortcuts wait, as the windows' own do; Quit, Settings, About and the
-    /// three that Settings › HTTPS has too don't, as before.
+    /// menu bar lets them. Dialogs open, and Show Live Traffic brings the live window to the front,
+    /// once the menu has closed: see ``afterMenu(_:)`` and ``ActivationToken``. While a dialog
+    /// shows, the shortcuts wait, as the windows' own do; Quit, Settings, About and the three that
+    /// Settings › HTTPS has too don't, as before.
     func addActions() {
         add("new-request", accelerator: "<Control>n") { [weak self] in self?.forLive { $0.newRequest() } }
         add("open", accelerator: "<Control>o") { [weak self] in self?.inFront { $0.openFiles() } }
-        add("show-live-traffic") { [weak self] in self?.presentLive() }
+        add("show-live-traffic") { [weak self] in self?.afterMenu { self?.presentLive() } }
         add("devices", accelerator: "<Shift><Control>d") { [weak self] in self?.forLive { $0.showDevices() } }
         // Settings › HTTPS has these three too, so they don't wait for it.
         add("set-up-https", waitsForDialogs: false) { [weak self] in self?.forLive { $0.setUpHTTPS() } }
