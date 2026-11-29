@@ -17,8 +17,9 @@ struct WelcomeFacts: Equatable, Sendable {
     /// Whether the session is still opening: once it isn't, and it isn't open, it couldn't open,
     /// and ``captureProblem`` says why.
     var isOpening = false
-    /// Whether this copy of Reqly points your desktop's proxy at itself while it captures.
-    var setsSystemProxy = true
+    /// Whether capturing points a proxy setting of your desktop at Reqly: this copy of Reqly sets
+    /// your proxy, and GNOME's or KDE's settings are there to set.
+    var changesDesktopProxy = true
     var port = 9090
     /// Whether HTTPS is set up, as the session last said, or `nil` until it says.
     var https: HTTPSState.Status?
@@ -109,7 +110,7 @@ enum WelcomeWords {
         switch kind {
         case .capture:
             let detail =
-                facts.setsSystemProxy
+                facts.changesDesktopProxy
                 ? "While capturing, Reqly is your computer's proxy. Your proxy settings come back when you stop."
                 : "This copy of Reqly captures the apps you point at 127.0.0.1, port \(facts.port)."
             var step = WelcomeStep(

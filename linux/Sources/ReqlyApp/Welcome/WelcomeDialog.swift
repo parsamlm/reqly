@@ -34,9 +34,14 @@ final class WelcomeDialog {
     /// Whether the next step's button takes the keyboard's focus once it shows: the button that had
     /// it went, as a spinner took its place while its step changed.
     private var refocuses = false
+    /// Whether capturing points a proxy setting of your desktop at Reqly, as Welcome opens: this
+    /// copy sets your proxy, and GNOME's or KDE's settings are there, as Settings' General page
+    /// says. Read once, as a stand-in for your settings is a file.
+    private let changesDesktopProxy: Bool
 
     private init(window: MainWindow) {
         self.window = window
+        changesDesktopProxy = !window.appModel.desktopProxy.partsToChange.isEmpty
         WelcomeStyles.install()
         dialog = cast(adw_dialog_new())
         adw_dialog_set_title(cast(dialog), WelcomeWords.title)
@@ -197,7 +202,7 @@ final class WelcomeDialog {
         let hosts = https.state?.hosts
         return WelcomeFacts(
             capture: capture, captureProblem: app.problem, isSessionOpen: app.session != nil,
-            isOpening: app.isOpening, setsSystemProxy: app.options.setsSystemProxy, port: app.port,
+            isOpening: app.isOpening, changesDesktopProxy: changesDesktopProxy, port: app.port,
             https: https.state?.status,
             isHTTPSWorking: https.isWorking,
             httpsProblem: https.readProblem ?? (https.state == nil ? https.problem : nil),

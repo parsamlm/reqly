@@ -3,6 +3,7 @@ import CGtk
 import CoreInterface
 import Foundation
 import GtkBinding
+import LinuxDesktop
 
 extension SelfCheck {
     /// Welcome to Reqly, once at the first launch and from the main menu.
@@ -95,6 +96,24 @@ extension SelfCheck {
         try await until("Welcome to close", seconds: 5) { WelcomeDialog.current == nil }
         await settle(window.window)
 
+        // Where neither GNOME's nor KDE's settings are, capturing sets no proxy, as the status line
+        // and Settings say: step 1 says to point apps at Reqly, as for a copy that doesn't set it.
+        let standIn = try standInFile()
+        let yours = try Data(contentsOf: standIn)
+        defer { try? yours.write(to: standIn) }
+        try JSONEncoder().encode(DesktopProxySettings(gnome: nil, kde: nil)).write(to: standIn)
+        activate("welcome")
+        try await until("Welcome again", seconds: 5) { WelcomeDialog.current != nil }
+        let again = try present(WelcomeDialog.current, "Welcome didn't show")
+        await settle(window.window)
+        let none = again.steps.first?.detail ?? ""
+        try require(
+            none == "This copy of Reqly captures the apps you point at 127.0.0.1, port \(model.port).",
+            "with no desktop's settings to set, its first step says “\(none)”")
+        note("with neither GNOME's nor KDE's settings: “\(none)”")
+        again.close()
+        try await until("Welcome to close", seconds: 5) { WelcomeDialog.current == nil }
+        await settle(window.window)
     }
 
     // MARK: - In a copy whose session can't open

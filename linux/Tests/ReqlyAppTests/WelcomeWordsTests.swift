@@ -37,7 +37,7 @@ import Testing
             step.spoken
                 == "Step 1, next: Capture your computer's traffic. While capturing, Reqly is your computer's proxy. "
                 + "Your proxy settings come back when you stop.")
-        facts.setsSystemProxy = false
+        facts.changesDesktopProxy = false
         #expect(
             WelcomeWords.step(.capture, facts).detail
                 == "This copy of Reqly captures the apps you point at 127.0.0.1, port 9191.")
