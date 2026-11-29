@@ -250,6 +250,7 @@ extension SelfCheck {
         note(
             "L-1: at 360 px, the binary message's hex has \(hex.perLine) bytes a line, \(hex.lineWidth(hex.perLine)) "
                 + "px, which fit; pictures: \(narrow)")
+        try await checkNarrowRows(greeted)
         adw_navigation_split_view_set_show_content(window.inner, 0)
         await settle()
         try await resizeWindow(window.window, to: width)
@@ -259,6 +260,42 @@ extension SelfCheck {
         quiet.drop()
         try await stopTraffic()
         _ = try await emptyTheList()
+    }
+
+    /// The rows at 360 pixels with the text 1.25 times its size: the kind goes, the offset shows
+    /// whole, and the start keeps at least its narrowest; at the text's own size, wider, the kind
+    /// is back once there's room for it.
+    private func checkNarrowRows(_ page: MessagesPage) async throws {
+        try await resizeWindow(window.window, to: 360, text: 1.25)
+        await settle(window.window)
+        try await until("the rows laid out at text 1.25", seconds: 5) { !page.shownRowWidgets.isEmpty }
+        await settle(window.window)
+        var said: [String] = []
+        for row in page.shownRowWidgets {
+            var parts: [Widget] = []
+            var child = gtk_widget_get_first_child(row)
+            while let widget = child {
+                parts.append(widget)
+                child = gtk_widget_get_next_sibling(widget)
+            }
+            guard parts.count == 5 else { throw Failure("a row has \(parts.count) parts") }
+            var least: Int32 = 0
+            var whole: Int32 = 0
+            gtk_widget_measure(parts[4], GTK_ORIENTATION_HORIZONTAL, -1, nil, &whole, nil, nil)
+            gtk_widget_measure(parts[2], GTK_ORIENTATION_HORIZONTAL, -1, &least, nil, nil, nil)
+            let offset = gtk_widget_get_width(parts[4])
+            let start = gtk_widget_get_width(parts[2])
+            try require(
+                !MessageRowLayout.showsKind(row) && offset >= whole && start >= least,
+                "at 360 px and text 1.25, a row shows its kind: \(MessageRowLayout.showsKind(row)), its offset "
+                    + "\(offset) of \(whole) px, its start \(start) (narrowest \(least))")
+            said.append("start \(start) px, offset \(offset) px")
+        }
+        let pictures = try await picturesInBothStyles(
+            of: window.window, settling: window.window, "messages-live-360-text-1.25")
+        note("360 px, text 1.25: no kind, offsets whole (\(said.joined(separator: "; "))); pictures: \(pictures)")
+        try await resizeWindow(window.window, to: 360)
+        await settle(window.window)
     }
 
     /// A 64 KiB binary message chosen in the live window at 1280 pixels, where the details are

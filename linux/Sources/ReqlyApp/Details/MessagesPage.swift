@@ -430,6 +430,7 @@ final class MessagesPage {
             gtk_inscription_set_text_overflow(cast(inscription), GTK_INSCRIPTION_OVERFLOW_ELLIPSIZE_END)
             gtk_box_append(cast(row), inscription)
         }
+        MessageRowLayout.install(on: row)
         return row
     }
 
@@ -454,6 +455,11 @@ final class MessagesPage {
         gtk_inscription_set_text(cast(offset), MessagesWords.offset(message, started: key.started))
         gtk_widget_set_tooltip_text(offset, MessagesWords.time(message.time))
         gtk_list_item_set_accessible_label(item, MessagesWords.row(message))
+    }
+
+    /// The rows' widgets that show now, in order.
+    var shownRowWidgets: [Widget] {
+        bound.sorted { $0.value < $1.value }.compactMap { gtk_list_item_get_child($0.key) }
     }
 
     /// The rows that show now, as screen readers hear them, in order.
@@ -631,3 +637,95 @@ enum MessagesKeys {
     }
 }
 
+/// How a message's row lays out its arrow, kind, start, size and offset: each but the start as
+/// wide as it would be, the start in the room they leave. Where the start would get less than
+/// four times its narrowest, such as at 360 pixels with larger text, the kind goes, as the row's
+/// words still say it to screen readers, and the line under the list does; then the size, and
+/// last the offset, give up their room, so the offset says its unit whole wherever it can.
+enum MessageRowLayout {
+    private static let spacing: Int32 = 10
+
+    @MainActor
+    static func install(on row: Widget) {
+        let layout = gtk_custom_layout_new(
+            { _ in GTK_SIZE_REQUEST_CONSTANT_SIZE },
+            { row, orientation, _, minimum, natural, _, _ in
+                guard let row else { return }
+                let (least, most) = MessageRowLayout.measure(row, orientation)
+                minimum?.pointee = least
+                natural?.pointee = most
+            },
+            { row, width, height, _ in
+                guard let row else { return }
+                MessageRowLayout.allocate(row, width, height)
+            })
+        gtk_widget_set_layout_manager(row, layout)
+    }
+
+    /// Whether the row shows its kind at its width now.
+    @MainActor
+    static func showsKind(_ row: Widget) -> Bool {
+        guard let kind = gtk_widget_get_first_child(row).flatMap(gtk_widget_get_next_sibling) else { return false }
+        return gtk_widget_get_child_visible(kind) != 0
+    }
+
+    private static func children(_ row: Widget) -> [Widget] {
+        var children: [Widget] = []
+        var child = gtk_widget_get_first_child(row)
+        while let widget = child {
+            children.append(widget)
+            child = gtk_widget_get_next_sibling(widget)
+        }
+        return children
+    }
+
+    private static func size(_ widget: Widget, _ orientation: GtkOrientation) -> (minimum: Int32, natural: Int32) {
+        var minimum: Int32 = 0
+        var natural: Int32 = 0
+        gtk_widget_measure(widget, orientation, -1, &minimum, &natural, nil, nil)
+        return (minimum, natural)
+    }
+
+    private static func measure(_ row: Widget, _ orientation: GtkOrientation) -> (Int32, Int32) {
+        let parts = children(row)
+        guard parts.count == 5 else { return (0, 0) }
+        let sizes = parts.map { size($0, orientation) }
+        if orientation == GTK_ORIENTATION_VERTICAL {
+            return (sizes.map(\.minimum).max() ?? 0, sizes.map(\.natural).max() ?? 0)
+        }
+        // At its narrowest: no kind, the arrow, the start, the size and the offset each at their
+        // narrowest.
+        let least = sizes[0].minimum + sizes[2].minimum + sizes[3].minimum + sizes[4].minimum + 3 * spacing
+        let most = sizes.map(\.natural).reduce(0, +) + 4 * spacing
+        return (least, max(least, most))
+    }
+
+    private static func allocate(_ row: Widget, _ width: Int32, _ height: Int32) {
+        let parts = children(row)
+        guard parts.count == 5 else { return }
+        let sizes = parts.map { size($0, GTK_ORIENTATION_HORIZONTAL) }
+        for part in parts {
+            _ = size(part, GTK_ORIENTATION_VERTICAL)
+        }
+        let (arrow, kind, start, size, offset) = (sizes[0], sizes[1], sizes[2], sizes[3], sizes[4])
+        let fixed = arrow.natural + size.natural + offset.natural
+        let showsKind = width - fixed - kind.natural - 4 * spacing >= start.minimum * 4
+        var widths = [arrow.natural, showsKind ? kind.natural : 0, 0, size.natural, offset.natural]
+        var room = width - fixed - widths[1] - (showsKind ? 4 : 3) * spacing
+        // Short of the start's narrowest: the size, then the offset, give theirs up.
+        for (index, least) in [(3, size.minimum), (4, offset.minimum)] where room < start.minimum {
+            let given = min(start.minimum - room, widths[index] - least)
+            widths[index] -= given
+            room += given
+        }
+        widths[2] = max(0, room)
+        gtk_widget_set_child_visible(parts[1], showsKind ? 1 : 0)
+        var x: Int32 = 0
+        for (part, partWidth) in zip(parts, widths) {
+            gtk_widget_size_allocate(part, [GtkAllocation(x: x, y: 0, width: partWidth, height: height)], -1)
+            if partWidth > 0 || part != parts[1] {
+                x += partWidth + spacing
+            }
+        }
+    }
+}
