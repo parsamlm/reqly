@@ -104,7 +104,9 @@ final class MessagesPage {
     private let actions: OpaquePointer
     /// Each row's list item that shows a message now, and its message.
     private var bound: [OpaquePointer: Int] = [:]
-    private var isReading = false
+    private(set) var isReading = false
+    /// How many messages the request had when the read under way started.
+    private var askedAt = 0
     /// While the list's numbers change, which changes its selection, though not what you chose.
     private var isRefilling = false
     /// Counts the messages chosen, so a presentation for one before is dropped.
@@ -300,10 +302,12 @@ final class MessagesPage {
     private func read() {
         guard !isReading, let session = model.session else { return }
         isReading = true
+        askedAt = key.count
         let from = messages.count
         reads.append(from)
         Task { [weak self, id] in
             let more = await session.messages(id, from: from)
+            await Self.readGate?.pass()
             guard let self else { return }
             isReading = false
             guard isShowing, from == messages.count else { return }
@@ -317,9 +321,28 @@ final class MessagesPage {
                 }
             }
             showState()
-            if key.count > messages.count, !more.isEmpty {
+            if MessageReads.readsAgain(count: key.count, have: messages.count, got: more.count, askedAt: askedAt) {
                 read()
             }
+        }
+    }
+
+    /// Where the self-check holds each read, once the session has answered it, until it lets it
+    /// go, so a message comes while the page reads.
+    static var readGate: ReadGate?
+
+    /// Holds reads until it's opened.
+    @MainActor
+    final class ReadGate {
+        private(set) var isWaiting = false
+        var isOpen = false
+
+        func pass() async {
+            isWaiting = true
+            while !isOpen {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            isWaiting = false
         }
     }
 

@@ -107,4 +107,19 @@ import Testing
         #expect(!MessagesKeys.copies(c, state: 0))
         #expect(!MessagesKeys.copies(0x76, state: control))
     }
+
+    /// A read that ends while the request says it has more reads again: when it brought some, or
+    /// when a message came while it was under way, though it brought none; never again for the
+    /// count it was asked for, when it brought none.
+    @Test func readsAgainForMessagesThatCame() {
+        // None yet, and one came during a read that found none.
+        #expect(MessageReads.readsAgain(count: 1, have: 0, got: 0, askedAt: 0))
+        // Some read, and more said meanwhile.
+        #expect(MessageReads.readsAgain(count: 6, have: 4, got: 2, askedAt: 4))
+        // Every one read.
+        #expect(!MessageReads.readsAgain(count: 4, have: 4, got: 4, askedAt: 4))
+        // None to read yet, though the request says so: no loop of empty reads.
+        #expect(!MessageReads.readsAgain(count: 2, have: 0, got: 0, askedAt: 2))
+        #expect(!MessageReads.readsAgain(count: 0, have: 0, got: 0, askedAt: 0))
+    }
 }

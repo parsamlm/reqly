@@ -38,6 +38,17 @@ struct MessageFilter: Equatable, Sendable {
     private var query: String { text.trimmingCharacters(in: .whitespaces) }
 }
 
+/// When the Messages page reads its messages again, as one read finishes: the request says it
+/// has more than the page has now, and the read brought some, so there may be more behind them,
+/// or the request said more while the read was under way, so a message that came then is read,
+/// even when the read brought none. A read that brought none for the count it was asked for
+/// isn't repeated: the request says more only as more come.
+enum MessageReads {
+    static func readsAgain(count: Int, have: Int, got: Int, askedAt: Int) -> Bool {
+        count > have && (got > 0 || count > askedAt)
+    }
+}
+
 /// What the Messages page writes, in the Mac's words (M/Features/Inspector/MessagesTab.swift).
 enum MessagesWords {
     /// What the page shows in place of the list, or `nil` while it shows the list or the spinner.

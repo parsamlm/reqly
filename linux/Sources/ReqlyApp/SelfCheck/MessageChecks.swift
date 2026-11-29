@@ -204,10 +204,11 @@ extension SelfCheck {
         let onlyNew = zip(reads, reads.dropFirst()).allSatisfy { $0 < $1 || ($0 == 0 && $1 == 0) }
         try require(onlyNew && reads.last ?? 0 >= 2, "the page read from \(reads)")
         note("live: “No messages yet.”, then each message as it came, read from \(reads)")
+        let late = try await checkMessageDuringARead(in: session, traffic: traffic, after: [first])
 
         // One that closed with none.
         let silent = try await OpenWebSocket.open(traffic.server.url(.webSocket, "quiet"), through: traffic.port)
-        let second = try await newWebSocket(in: session, after: [first])
+        let second = try await newWebSocket(in: session, after: [first, late])
         silent.drop()
         try await waitUntilFinished(second, in: session)
         window.list.select(id: second)
@@ -222,7 +223,7 @@ extension SelfCheck {
         let greeting = try await OpenWebSocket.open(traffic.server.url(.webSocket), through: traffic.port)
         defer { greeting.drop() }
         _ = try await greeting.receive(2)
-        let third = try await newWebSocket(in: session, after: [first, second])
+        let third = try await newWebSocket(in: session, after: [first, late, second])
         window.list.select(id: third)
         try await until("the greeting's two messages") {
             details.messagesPage?.id == third && details.messagesPage?.messages.count == 2
@@ -257,6 +258,42 @@ extension SelfCheck {
         quiet.drop()
         try await stopTraffic()
         _ = try await emptyTheList()
+    }
+
+    /// A message that comes while the page's first read is under way, the read finding none:
+    /// once it ends, the page reads again and shows the message and its echo, rather than "No
+    /// messages yet." with the request saying there are 2. Gives the WebSocket's request.
+    private func checkMessageDuringARead(
+        in session: SessionHost, traffic: Traffic, after known: [ExchangeID]
+    ) async throws -> ExchangeID {
+        let details = window.details
+        let socket = try await OpenWebSocket.open(traffic.server.url(.webSocket, "quiet"), through: traffic.port)
+        defer { socket.drop() }
+        let id = try await newWebSocket(in: session, after: known)
+        let gate = MessagesPage.ReadGate()
+        MessagesPage.readGate = gate
+        defer {
+            gate.isOpen = true
+            MessagesPage.readGate = nil
+        }
+        window.list.select(id: id)
+        try await until("the page's first read, held once the session answered") {
+            details.messagesPage?.id == id && details.messagesPage?.isReading == true && gate.isWaiting
+        }
+        let page = try present(details.messagesPage, "there's no Messages page")
+        _ = try await socket.send("Anyone there?")
+        try await until("the request to say it has 2 messages", seconds: 10) {
+            details.details?.exchange.messageCount == 2
+        }
+        try require(page.messages.isEmpty && page.isReading, "the held read already gave \(page.messages.count)")
+        gate.isOpen = true
+        MessagesPage.readGate = nil
+        try await until("the page to read the 2 messages that came during its read", seconds: 10) {
+            page.messages.count == 2 && !page.isReading
+        }
+        try require(page.reads == [0, 0] && page.currentState == .shown, "the page read from \(page.reads)")
+        note("a message during a read that found none: read again, from \(page.reads), and both show")
+        return id
     }
 
     /// The WebSocket that's newest in `session`, once one other than `known` shows.
