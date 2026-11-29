@@ -373,7 +373,12 @@ extension SelfCheck {
         let cityRow = treeRead.subtree { $0.role == "frame" && $0.name == BodyPage.title }.first {
             $0.name == #"city, "Tehran", string"#
         }
-        try require(cityRow != nil, "AT-SPI doesn't read the city row as one")
+        try require(
+            cityRow != nil,
+            "AT-SPI doesn't read the city row as one: "
+                + treeRead.subtree { $0.role == "frame" && $0.name == BodyPage.title }.filter {
+                    $0.role.hasPrefix("tree") || $0.role.hasPrefix("list")
+                }.prefix(12).map(\.line).joined(separator: " | "))
         note("    AT-SPI reads a row as one: a \(cityRow?.role ?? "") “\(cityRow?.name ?? "")”")
         // A row that holds something says whether it's open, and every row how deep it is.
         let treeRows = treeRead.subtree { $0.role == "frame" && $0.name == BodyPage.title }
@@ -384,8 +389,16 @@ extension SelfCheck {
         try require(
             cityRow?.has("expandable") == false && cityRow?.has("expanded") == false,
             "AT-SPI reads city, which holds nothing, as \(cityRow?.line ?? "")")
-        let levels = [cityRow, daysRow].map { $0?.attributes["level"] ?? "none" }
-        note("    AT-SPI: days “expandable, expanded”, city neither; their levels \(levels.joined(separator: " and "))")
+        // Each is a tree item, which says how deep it is: in its description, as GTK 4.14 hands
+        // screen readers no item's level, and as a level where GTK does.
+        let levels = [cityRow, daysRow].map { $0?.description ?? "" }
+        try require(
+            levels == ["Level 2", "Level 2"] && cityRow?.role == "tree item" && daysRow?.role == "tree item",
+            "AT-SPI reads city and days as \(cityRow?.line ?? "nothing") and \(daysRow?.line ?? "nothing")")
+        let given = [cityRow, daysRow].map { $0?.attributes["level"] ?? "none" }
+        note(
+            "    AT-SPI: tree items, days “expandable, expanded”, city neither; both say “Level 2”, and their level "
+                + "attributes are \(given.joined(separator: " and "))")
         tree.setFilter("rain")
         try await until("the filter to keep 4 rows") { tree.kept != nil && tree.rowCount == 4 }
         let kept = (0..<tree.rowCount).compactMap { tree.node(at: $0) }.map { presented.tree?.node($0).label ?? "" }

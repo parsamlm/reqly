@@ -48,4 +48,9 @@ enum TreeRows {
     static func words(_ node: OutlineNode) -> String {
         [node.label, node.summary, node.typeName].filter { !$0.isEmpty }.joined(separator: ", ")
     }
+
+    /// How deep a row is, as its description says it after its words: "Level 1" for the root.
+    static func level(_ level: Int, locale: Locale = .current) -> String {
+        "Level \(level.formatted(.number.locale(locale)))"
+    }
 }
