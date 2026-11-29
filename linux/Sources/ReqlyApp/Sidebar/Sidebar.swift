@@ -13,9 +13,12 @@ import ReqlyModel
 /// It's a GtkListView with the navigation-sidebar style, over a GtkFlattenListModel of one list of
 /// keys for each section, so a section changes only its own rows. Each section starts with its
 /// title, which a click, Enter, ← or → folds away and back, and your settings remember which are
-/// folded. Tab goes in and out in one stop, and screen readers hear each row's name, its count and
-/// its section. Pinned's menu, from the right button, the Menu key or Shift+F10, unpins every
-/// request.
+/// folded. A device's apps and hosts fold away and back too, with its arrow, ← and →, or its menu,
+/// and your settings remember which; folding away the row chosen chooses its device. ← on a
+/// device's app or host goes up to the device. Tab goes in and out in one stop, and screen readers
+/// hear each row's name, its count and its section. Pinned's menu, from the right button, the Menu
+/// key or Shift+F10, unpins every request; a device's menu folds it, and in the live window,
+/// renames it, with Rename….
 ///
 /// Choosing a scope tells the session with ``SessionHost/setScope(_:)``, then the window, through
 /// ``onScope``, once you're done choosing, with a click or Enter: the arrow keys show each scope
@@ -42,6 +45,16 @@ final class Sidebar {
     let view: Widget
     /// Pinned's menu, with Unpin All Requests.
     let menu: Widget
+    /// A device's menu: Collapse or Expand, and Rename… in the live window, for the device in
+    /// ``menuDevice``.
+    let deviceMenu: Widget
+    private let deviceEntries: OpaquePointer
+    private let foldDeviceAction: OpaquePointer
+    private let renameDeviceAction: OpaquePointer
+    /// The key of the device whose menu is open, or was last.
+    private(set) var menuDevice: String?
+    /// The question Rename… asks, while it shows.
+    private(set) var renameAlert: Widget?
     /// The scope the list shows.
     private(set) var scope = Scope.all
     /// How many requests the chosen scope has, before search and filters, once the session has
@@ -65,12 +78,14 @@ final class Sidebar {
     private let selection: OpaquePointer
     private let unpinAll: OpaquePointer
     /// The session's latest sidebar, and each row's count since, by key.
-    private var latest = CoreInterface.Sidebar(
+    private(set) var latest = CoreInterface.Sidebar(
         total: 0, pinned: 0, apps: [], hosts: [], devices: [], methods: [], sources: [])
     private var counts: [String: Int] = [:]
     /// The key of the row chosen last, which the session may not show yet.
     private var chosen = Scope.all.key
     private var folded: Set<SidebarRows.Section> = []
+    /// The keys of the devices whose apps and hosts are folded away.
+    private(set) var foldedDevices: Set<String> = []
     /// The rows GTK has bound, by list item, with the key each shows.
     private var bound: [UnsafeMutableRawPointer: String] = [:]
     /// What each bound row's label says, for its key and name, and the label the row with the
@@ -99,6 +114,7 @@ final class Sidebar {
             (.hosts, settings.sidebarShowsHosts),
         ]
         folded = Set(shown.filter { !$0.1 }.map(\.0))
+        foldedDevices = Set(settings.sidebarFoldedDevices)
         sections = SidebarRows.Section.allCases.map { _ in gtk_string_list_new(nil) }
         let store = g_list_store_new(g_list_model_get_type())!
         for section in sections {
@@ -128,6 +144,10 @@ final class Sidebar {
         let actions = g_simple_action_group_new()!
         unpinAll = g_simple_action_new("unpin-all", nil)
         g_action_map_add_action(cast(actions), cast(unpinAll))
+        foldDeviceAction = g_simple_action_new("fold-device", nil)
+        g_action_map_add_action(cast(actions), cast(foldDeviceAction))
+        renameDeviceAction = g_simple_action_new("rename-device", nil)
+        g_action_map_add_action(cast(actions), cast(renameDeviceAction))
         gtk_widget_insert_action_group(widget, "sidebar", cast(actions))
         g_object_unref(raw(actions))
         let entries = g_menu_new()!
@@ -136,6 +156,11 @@ final class Sidebar {
         g_object_unref(raw(entries))
         gtk_popover_set_position(cast(menu), GTK_POS_BOTTOM)
         gtk_widget_set_parent(menu, widget)
+        // Filled in as it opens, for the device it opens for.
+        deviceEntries = g_menu_new()
+        deviceMenu = gtk_popover_menu_new_from_model(cast(deviceEntries))
+        gtk_popover_set_position(cast(deviceMenu), GTK_POS_BOTTOM)
+        gtk_widget_set_parent(deviceMenu, widget)
 
         connect(factory, "setup") { [weak self] (arguments: Arguments) in
             self?.setUp(arguments.object(1)!)
@@ -155,6 +180,14 @@ final class Sidebar {
             self?.activated(at: Int(arguments.uint(1)))
         }
         connect(unpinAll, "activate") { [weak self] in self?.unpinEveryRequest() }
+        connect(foldDeviceAction, "activate") { [weak self] in
+            guard let self, let key = menuDevice, let row = rows.row(key) else { return }
+            foldDevice(key, !row.isFolded)
+        }
+        connect(renameDeviceAction, "activate") { [weak self] in
+            guard let self, let key = menuDevice else { return }
+            rename(key)
+        }
         let keys = gtk_event_controller_key_new()!
         gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE)
         connect(keys, "key-pressed") { [weak self] (arguments: Arguments) in
@@ -178,6 +211,9 @@ final class Sidebar {
             g_object_unref(raw(section))
         }
         g_object_unref(raw(unpinAll))
+        g_object_unref(raw(foldDeviceAction))
+        g_object_unref(raw(renameDeviceAction))
+        g_object_unref(raw(deviceEntries))
     }
 
     /// Its window has closed, and the window's widgets, the sidebar's among them, go with it: the
@@ -278,9 +314,33 @@ final class Sidebar {
         }
     }
 
+    /// Where the row chosen is, counted from the first, or `UInt32.max` while none is.
+    var selectedPosition: UInt32 { gtk_single_selection_get_selected(selection) }
+
     /// Whether a section is folded away.
     func isFolded(_ section: SidebarRows.Section) -> Bool {
         folded.contains(section)
+    }
+
+    /// Folds a device's apps and hosts away, or back, and remembers it in your settings. A row
+    /// folded away can't stay chosen: its device is chosen in its place.
+    func foldDevice(_ key: String, _ isFolded: Bool) {
+        guard foldedDevices.contains(key) != isFolded else { return }
+        if isFolded {
+            foldedDevices.insert(key)
+        } else {
+            foldedDevices.remove(key)
+        }
+        let hidesChosen = isFolded && chosen != key && rows.row(chosen)?.deviceKey == key
+        show()
+        if hidesChosen {
+            choose(key)
+        }
+        do {
+            try model.changeSettings { $0.sidebarFoldedDevices = foldedDevices.sorted() }
+        } catch {
+            AppLog.write("couldn't save which devices the sidebar folds away: \(error)")
+        }
     }
 
     // MARK: - The session's rows
@@ -301,7 +361,7 @@ final class Sidebar {
             return
         }
         let before = rows
-        rows = SidebarRows(latest, counts: counts, chosen: chosen, folded: folded)
+        rows = SidebarRows(latest, counts: counts, chosen: chosen, folded: folded, foldedDevices: foldedDevices)
         refill { before.row($0) != rows.row($0) }
         showCount()
     }
@@ -312,7 +372,7 @@ final class Sidebar {
     private func show() {
         guard !isGone else { return }
         let before = rows
-        rows = SidebarRows(latest, counts: counts, chosen: chosen, folded: folded)
+        rows = SidebarRows(latest, counts: counts, chosen: chosen, folded: folded, foldedDevices: foldedDevices)
         isShowing = true
         for (index, list) in sections.enumerated() {
             let old = shownKeys[index]
@@ -405,7 +465,29 @@ final class Sidebar {
             openMenu(at: gtk_list_item_get_child(cast(item)))
             return true
         }
+        if case .device = row.kind, !others, key == UInt32(GDK_KEY_Menu) || (shift && key == UInt32(GDK_KEY_F10)) {
+            return openDeviceMenu(row.key, at: gtk_list_item_get_child(cast(item)))
+        }
+        guard !others, !shift else { return false }
+        if row.folds, key == UInt32(GDK_KEY_Left) || key == UInt32(GDK_KEY_Right) {
+            let folds = key == UInt32(GDK_KEY_Left)
+            guard row.isFolded != folds else { return false }
+            foldDevice(row.key, folds)
+            return true
+        }
+        if row.isUnderDevice, key == UInt32(GDK_KEY_Left), let device = row.deviceKey {
+            // Up to its device, as in Files' and the Mac's lists.
+            choose(device)
+            focus(device)
+            return true
+        }
         return false
+    }
+
+    /// Gives the keyboard's focus to the row with `key`.
+    private func focus(_ key: String) {
+        guard let position = rows.position(of: key) else { return }
+        gtk_list_view_scroll_to(cast(view), UInt32(position), GTK_LIST_SCROLL_FOCUS, nil)
     }
 
     /// The row with the keyboard's focus, and its list item.
@@ -438,6 +520,82 @@ final class Sidebar {
         gtk_popover_popup(cast(menu))
     }
 
+    /// Opens a device's menu, pointing at its row: Collapse or Expand, while it has apps or hosts,
+    /// and Rename… for a device's own name, in the live window. Says whether it had anything to
+    /// offer.
+    @discardableResult
+    func openDeviceMenu(_ key: String, at row: Widget?) -> Bool {
+        guard let device = rows.row(key) else { return false }
+        g_menu_remove_all(deviceEntries)
+        if device.folds {
+            g_menu_append(deviceEntries, device.isFolded ? "Expand" : "Collapse", "sidebar.fold-device")
+        }
+        // Names belong to the devices of the traffic being captured.
+        if device.deviceID != nil, model.isLive {
+            g_menu_append(deviceEntries, "Rename…", "sidebar.rename-device")
+        }
+        guard g_menu_model_get_n_items(cast(deviceEntries)) > 0 else { return false }
+        menuDevice = key
+        var bounds = graphene_rect_t()
+        if let row, gtk_widget_compute_bounds(row, widget, &bounds) != 0 {
+            var area = GdkRectangle(
+                x: Int32(bounds.origin.x), y: Int32(bounds.origin.y), width: Int32(bounds.size.width),
+                height: Int32(bounds.size.height))
+            gtk_popover_set_pointing_to(cast(deviceMenu), &area)
+        }
+        gtk_popover_popup(cast(deviceMenu))
+        return true
+    }
+
+    /// Rename…: asks for the device's new name, "Rename Pixel 9", with its name as it is, then names
+    /// its traffic so far and from now on with it. Rename waits for a name.
+    func rename(_ key: String) {
+        guard model.isLive, let device = rows.row(key), let id = device.deviceID, let session = model.session,
+            renameAlert == nil
+        else { return }
+        let alert: Widget = cast(adw_alert_dialog_new(SidebarWords.renameHeading(device.name), SidebarWords.renameBody))
+        let rows = gtk_list_box_new()!
+        gtk_widget_add_css_class(rows, "boxed-list")
+        gtk_list_box_set_selection_mode(cast(rows), GTK_SELECTION_NONE)
+        let name = adw_entry_row_new()!
+        adw_preferences_row_set_title(cast(name), "Name")
+        gtk_editable_set_text(cast(name), device.name)
+        adw_entry_row_set_activates_default(cast(name), 1)
+        gtk_list_box_append(cast(rows), name)
+        adw_alert_dialog_set_extra_child(cast(alert), rows)
+        adw_alert_dialog_add_response(cast(alert), "cancel", "Cancel")
+        adw_alert_dialog_add_response(cast(alert), "rename", "Rename")
+        adw_alert_dialog_set_response_appearance(cast(alert), "rename", ADW_RESPONSE_SUGGESTED)
+        adw_alert_dialog_set_default_response(cast(alert), "rename")
+        adw_alert_dialog_set_close_response(cast(alert), "cancel")
+        connect(name, "changed") {
+            let text = string(gtk_editable_get_text(cast(name))) ?? ""
+            adw_alert_dialog_set_response_enabled(cast(alert), "rename", cBool(SidebarWords.isName(text)))
+        }
+        connect(alert, "response") { (arguments: Arguments) in
+            let text = string(gtk_editable_get_text(cast(name))) ?? ""
+            guard arguments.string(1) == "rename", SidebarWords.isName(text) else { return }
+            Task {
+                do {
+                    _ = try await session.renameDevice(id, to: text)
+                } catch {
+                    AppLog.write("couldn't rename the device: \((error as? Problem)?.message ?? "\(error)")")
+                }
+            }
+        }
+        connect(alert, "closed") { [weak self] in
+            self?.renameAlert = nil
+            idle {
+                if let self, !self.isGone {
+                    self.focus()
+                }
+                return false
+            }
+        }
+        renameAlert = alert
+        adw_dialog_present(cast(alert), widget)
+    }
+
     // MARK: - Rows
 
     /// A row's widgets: its icon, its name, and its count, or for a section's title, an arrow that
@@ -464,6 +622,17 @@ final class Sidebar {
         connect(click, "pressed") { [weak self] in self?.clickPressed(item, click) }
         connect(click, "released") { [weak self] in self?.clickReleased(item, click) }
         gtk_widget_add_controller(row, cast(click))
+        // A device's arrow folds its apps and hosts, rather than choosing the device.
+        let arrowClick = gtk_gesture_click_new()!
+        connect(arrowClick, "pressed") { [weak self] in
+            guard let self, let row = bound[item].flatMap(rows.row), row.folds else { return }
+            gtk_gesture_set_state(cast(arrowClick), GTK_EVENT_SEQUENCE_CLAIMED)
+        }
+        connect(arrowClick, "released") { [weak self] in
+            guard let self, let row = bound[item].flatMap(rows.row), row.folds else { return }
+            foldDevice(row.key, !row.isFolded)
+        }
+        gtk_widget_add_controller(arrow, cast(arrowClick))
         gtk_list_item_set_child(cast(item), row)
     }
 
@@ -477,7 +646,7 @@ final class Sidebar {
             if let child = gtk_list_item_get_child(cast(item)), let listRow = gtk_widget_get_parent(child) {
                 gtk_widget_grab_focus(listRow)
             }
-        } else if row.kind == .pinned, button == 3 {
+        } else if row.kind == .pinned || row.deviceKey == row.key, button == 3 {
             gtk_gesture_set_state(cast(click), GTK_EVENT_SEQUENCE_CLAIMED)
         }
     }
@@ -490,6 +659,10 @@ final class Sidebar {
         let button = gtk_gesture_single_get_current_button(cast(click))
         if row.kind == .pinned, button == 3 {
             openMenu(at: gtk_list_item_get_child(cast(item)))
+            return
+        }
+        if row.deviceKey == row.key, button == 3 {
+            openDeviceMenu(row.key, at: gtk_list_item_get_child(cast(item)))
             return
         }
         guard button == 1 else { return }
@@ -546,14 +719,16 @@ final class Sidebar {
         gtk_label_set_text(cast(count), row.badge())
         gtk_widget_set_visible(count, cBool(row.isScope))
         gtk_image_set_from_icon_name(cast(arrow), row.isFolded ? "pan-end-symbolic" : "pan-down-symbolic")
-        gtk_widget_set_visible(arrow, cBool(isTitle))
+        gtk_widget_set_visible(arrow, cBool(isTitle || row.folds))
+        gtk_widget_set_tooltip_text(arrow, row.folds ? SidebarWords.foldTip(row.name, isFolded: row.isFolded) : nil)
         showIcon(of: row, in: icon)
 
         label(item, row, cell)
         gtk_list_item_set_accessible_description(cast(item), row.section.title ?? "")
-        // A title says whether its section shows, as an expander does.
+        // A title says whether its section shows, and a device whether its apps and hosts do, as
+        // an expander does.
         if let listRow = gtk_widget_get_parent(cell) {
-            if isTitle {
+            if isTitle || row.folds {
                 // A state that may be undefined takes a number, rather than a yes or no.
                 setAccessibleState(listRow, GTK_ACCESSIBLE_STATE_EXPANDED, .int(row.isFolded ? 0 : 1))
             } else {
