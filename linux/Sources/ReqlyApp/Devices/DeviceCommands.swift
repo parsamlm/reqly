@@ -153,21 +153,24 @@ final class DeviceQuestion {
     /// so they were read after this one's event; a device that asked since isn't read yet.
     private func follow() {
         guard !hasClosed, let model = window?.appModel else { return }
-        let waitingDevice = model.waitingDevice
-        let read = model.devices?.waiting ?? []
-        if waitingDevice?.id != device.id, !read.contains(where: { $0.id == device.id }),
-            waitingDevice.map({ named in read.contains { $0.id == named.id } }) ?? true
-        {
+        let read = model.devices?.waiting.map(\.id) ?? []
+        guard let waiting = Self.waiting(device.id, named: model.waitingDevice, read: read) else {
             closedUnanswered = true
             adw_dialog_force_close(cast(alert))
             return
         }
-        var waiting = Set(read.map(\.id))
-        waiting.insert(device.id)
-        if let waitingDevice {
-            waiting.insert(waitingDevice.id)
+        showMore(waiting)
+    }
+
+    /// How many devices wait, the one with `id` with them, from the device the latest event
+    /// `named` and the IDs of those the devices `read` last have; or nil once that one no longer
+    /// waits.
+    nonisolated static func waiting(_ id: String, named: AppModel.WaitingDevice?, read: [String]) -> Int? {
+        if named?.id != id, !read.contains(id), named.map({ read.contains($0.id) }) ?? true {
+            return nil
         }
-        showMore(max(waiting.count, waitingDevice?.waiting ?? 0))
+        let waiting = Set(read + [id] + (named.map { [$0.id] } ?? []))
+        return max(waiting.count, named?.waiting ?? 0)
     }
 
     /// Once the question has closed and been answered: the device is let in, with its name, or

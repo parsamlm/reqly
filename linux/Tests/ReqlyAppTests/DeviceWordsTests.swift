@@ -33,6 +33,21 @@ import Testing
         #expect(DeviceWords.noNetwork == "This computer isn't on a network that devices can reach.")
     }
 
+    @Test func followsWhoWaitsWhileItAsks() {
+        let phone = AppModel.WaitingDevice(id: "a", address: "192.0.2.21", waiting: 1)
+        let tablet = AppModel.WaitingDevice(id: "b", address: "192.0.2.22", waiting: 2)
+        // Named by the latest event, read or not.
+        #expect(DeviceQuestion.waiting("a", named: phone, read: []) == 1)
+        #expect(DeviceQuestion.waiting("a", named: phone, read: ["a"]) == 1)
+        // Another asked since: not read yet, it doesn't say this one stopped, and both wait.
+        #expect(DeviceQuestion.waiting("a", named: tablet, read: []) == 2)
+        #expect(DeviceQuestion.waiting("a", named: tablet, read: ["a", "b"]) == 2)
+        #expect(DeviceQuestion.waiting("a", named: nil, read: ["a", "b", "c"]) == 3)
+        // Read again without it: answered elsewhere, or turned away as devices were turned off.
+        #expect(DeviceQuestion.waiting("a", named: nil, read: []) == nil)
+        #expect(DeviceQuestion.waiting("a", named: tablet, read: ["b"]) == nil)
+    }
+
     @Test func asksAboutADeviceThatWaits() {
         #expect(DeviceQuestionWords.heading == "Let This Device Use Reqly?")
         #expect(
