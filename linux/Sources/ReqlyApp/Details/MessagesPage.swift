@@ -547,9 +547,7 @@ final class MessagesPage {
                 || (key == UInt32(GDK_KEY_F10) && modifiers == GDK_SHIFT_MASK.rawValue)
             {
                 arguments.returns(openMenuOnFocus())
-            } else if key == UInt32(GDK_KEY_c) && modifiers == GDK_CONTROL_MASK.rawValue,
-                let number = focusedMessage ?? chosen
-            {
+            } else if MessagesKeys.copies(key, state: arguments.flags(3)), let number = focusedMessage ?? chosen {
                 copy(number)
                 arguments.returns(true)
             }
@@ -608,3 +606,15 @@ final class MessagesPage {
         gtk_popover_popdown(cast(menu))
     }
 }
+
+/// The keys the Messages page's list answers to, apart from its window.
+enum MessagesKeys {
+    /// Whether `key`, with the modifiers in `state`, is Ctrl+C, which copies the message: with
+    /// Caps Lock on, it comes as Ctrl and a capital C, which copies too; Shift or Alt with it
+    /// doesn't.
+    static func copies(_ key: UInt32, state: UInt32) -> Bool {
+        let shortcut = GDK_CONTROL_MASK.rawValue | GDK_SHIFT_MASK.rawValue | GDK_ALT_MASK.rawValue
+        return gdk_keyval_to_lower(key) == UInt32(GDK_KEY_c) && state & shortcut == GDK_CONTROL_MASK.rawValue
+    }
+}
+

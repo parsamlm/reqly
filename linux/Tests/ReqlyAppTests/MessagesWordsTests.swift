@@ -92,4 +92,19 @@ import Testing
         #expect(MessagesWords.copyText(Self.messages[2]) == "00 01 FE FF")
         #expect(MessagesWords.copyText(Self.messages[3]) == "61 72 65 20 79 6F 75 20 74 68 65 72 65")
     }
+
+    /// Ctrl+C copies the message, with Caps Lock on too, when it comes as a capital C; Shift or Alt
+    /// with it, or C alone, doesn't.
+    @Test func copiesWithControlC() {
+        let (c, capitalC, control, shift, capsLock, alt): (UInt32, UInt32, UInt32, UInt32, UInt32, UInt32) = (
+            0x63, 0x43, 1 << 2, 1 << 0, 1 << 1, 1 << 3
+        )
+        #expect(MessagesKeys.copies(c, state: control))
+        #expect(MessagesKeys.copies(capitalC, state: control | capsLock))
+        #expect(MessagesKeys.copies(c, state: control | capsLock))
+        #expect(!MessagesKeys.copies(capitalC, state: control | shift))
+        #expect(!MessagesKeys.copies(c, state: control | alt))
+        #expect(!MessagesKeys.copies(c, state: 0))
+        #expect(!MessagesKeys.copies(0x76, state: control))
+    }
 }
