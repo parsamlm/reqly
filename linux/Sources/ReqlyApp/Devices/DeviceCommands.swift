@@ -51,13 +51,17 @@ extension MainWindow {
 /// Device Use Reqly?", with the device's address, a name for it, if you like, and how many more
 /// wait, then Don't Allow, which Escape chooses too, and Allow, which Return chooses, as you opened
 /// it yourself. Devices are asked about one at a time: once one is answered, the next that waits
-/// is asked about.
+/// is asked about. How many more wait follows the app's model, and the question closes, unanswered,
+/// once its device no longer waits, as it was answered in the Devices window, or devices on the
+/// network were turned off.
 @MainActor
 final class DeviceQuestion {
     /// The question that shows, while one does.
     private(set) static weak var shown: DeviceQuestion?
     let alert: Widget
     let nameRow: Widget
+    /// "N more devices are waiting.", hidden while none is.
+    let moreLabel: Widget
     let device: AppModel.WaitingDevice
     private weak var window: MainWindow?
     private var allows = false
@@ -65,6 +69,10 @@ final class DeviceQuestion {
     private(set) var answer: Bool?
     private var hasClosed = false
     private var hasAnswered = false
+    private var hasFinished = false
+    /// Whether it closed as its device no longer waits, so it answers nothing.
+    private(set) var closedUnanswered = false
+    private var observer: Int?
 
     /// Asks about `device` over `window`, the live window, unless a question shows already.
     static func ask(about device: AppModel.WaitingDevice, over window: MainWindow) {
@@ -90,14 +98,14 @@ final class DeviceQuestion {
         gtk_list_box_append(cast(rows), nameRow)
         let extra = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6)!
         gtk_box_append(cast(extra), rows)
-        for line in [DeviceQuestionWords.namePrompt, DeviceQuestionWords.moreWaiting(device.waiting)].compactMap({ $0 })
-        {
-            let label = gtk_label_new(line)!
+        moreLabel = gtk_label_new(nil)
+        for label in [gtk_label_new(DeviceQuestionWords.namePrompt)!, moreLabel] {
             gtk_label_set_wrap(cast(label), 1)
             gtk_widget_add_css_class(label, "dim-label")
             gtk_widget_add_css_class(label, "caption")
             gtk_box_append(cast(extra), label)
         }
+        showMore(device.waiting)
         // Said with the field, as its prompt.
         setAccessibleDescription(nameRow, DeviceQuestionWords.namePrompt)
         adw_alert_dialog_set_extra_child(cast(alert), extra)
@@ -114,10 +122,15 @@ final class DeviceQuestion {
             hasAnswered = true
             finish(kept)
         }
+        observer = window.appModel.observe { [weak self] in self?.follow() }
         // libadwaita 1.5 says "closed" just before "response", and later ones after it.
         connect(alert, "closed") { [weak self] in
             guard let self else { return }
             hasClosed = true
+            if let observer {
+                window.appModel.stopObserving(observer)
+            }
+            observer = nil
             idle {
                 self.finish(kept)
                 return false
@@ -126,15 +139,54 @@ final class DeviceQuestion {
         }
     }
 
+    /// "N more devices are waiting.", from how many wait in all, this one with them.
+    private func showMore(_ waiting: Int) {
+        let more = DeviceQuestionWords.moreWaiting(waiting)
+        gtk_label_set_text(cast(moreLabel), more ?? "")
+        gtk_widget_set_visible(moreLabel, cBool(more != nil))
+    }
+
+    /// As the app's model changes: how many more wait, or, once this device no longer waits, the
+    /// question closes, answering nothing, as it was answered elsewhere. The latest event names one
+    /// device, and the devices read last say all who wait: this one no longer waits once it's
+    /// neither, and the device the model names now is one the devices read have, or there's none,
+    /// so they were read after this one's event; a device that asked since isn't read yet.
+    private func follow() {
+        guard !hasClosed, let model = window?.appModel else { return }
+        let waitingDevice = model.waitingDevice
+        let read = model.devices?.waiting ?? []
+        if waitingDevice?.id != device.id, !read.contains(where: { $0.id == device.id }),
+            waitingDevice.map({ named in read.contains { $0.id == named.id } }) ?? true
+        {
+            closedUnanswered = true
+            adw_dialog_force_close(cast(alert))
+            return
+        }
+        var waiting = Set(read.map(\.id))
+        waiting.insert(device.id)
+        if let waitingDevice {
+            waiting.insert(waitingDevice.id)
+        }
+        showMore(max(waiting.count, waitingDevice?.waiting ?? 0))
+    }
+
     /// Once the question has closed and been answered: the device is let in, with its name, or
-    /// turned away until Reqly quits, then the next device that waits is asked about.
+    /// turned away until Reqly quits, then the next device that waits is asked about. A question
+    /// whose device no longer waits answers nothing, and the next is asked about.
     private func finish(_ kept: Unmanaged<DeviceQuestion>) {
-        guard hasClosed, hasAnswered else { return }
-        hasAnswered = false
-        answer = allows
+        guard hasClosed, hasAnswered || closedUnanswered, !hasFinished else { return }
+        hasFinished = true
         kept.release()
+        guard let window else { return }
+        if closedUnanswered {
+            if let next = window.appModel.waitingDevice, next.id != device.id, !window.isClosed, window.isShowing {
+                DeviceQuestion.ask(about: next, over: window)
+            }
+            return
+        }
+        answer = allows
         let name = string(gtk_editable_get_text(cast(nameRow))) ?? ""
-        guard let window, let session = window.appModel.session else { return }
+        guard let session = window.appModel.session else { return }
         let device = device
         let allows = allows
         Task {

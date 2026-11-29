@@ -23,6 +23,7 @@ extension SelfCheck {
         try await withoutComplaints("a device you let in") { try await checkKnownDevice() }
         try await withoutComplaints("the setup code") { try await checkSetupCode() }
         try await withoutComplaints("a device that asks") { try await checkDeviceQuestion() }
+        try await withoutComplaints("a question whose device stops waiting") { try await checkQuestionFollows() }
         try await withoutComplaints("Waiting for You") { try await checkWaitingInDevices() }
         try await withoutComplaints("the devices' status note") { try await checkDevicesNote() }
         try await withoutComplaints("a device's traffic coming and going") { try await checkSidebarDevices() }
@@ -372,6 +373,58 @@ extension SelfCheck {
         note(
             "a device that asks: the banner, Review…, the question with “1 more device is waiting.”, Return allowed "
                 + "it and the banner went; another, Escape didn't allow it; \(pictures)")
+    }
+
+    /// The question follows who waits: a device turned away in the Devices window's Waiting for
+    /// You closes its question, which answers nothing; another question says "1 more device is
+    /// waiting." as a second device asks, and closes as devices on the network are turned off.
+    private func checkQuestionFollows() async throws {
+        let window = window
+        let session = try await session()
+        let devices = try await openDevicesWindow()
+        devices.pausesRefresh = true
+        defer { devices.pausesRefresh = false }
+        model.handle(.deviceWaiting(id: "made-up-4", address: "192.0.2.24", waiting: 1))
+        try await until("the banner") { window.deviceBanner.isShowing }
+        window.reviewWaitingDevice()
+        let first = try await shownQuestion(over: window)
+        devices.present(on: .phones)
+        try await until("the device in Waiting for You") { devices.phones.waitingRow("made-up-4") != nil }
+        await settle(devices.window)
+        let row = try present(devices.phones.waitingRow("made-up-4"), "Waiting for You has no row for the device")
+        try FakeInput.click(try present(button(saying: "Don't Allow", under: row.row), "the device has no Don't Allow"))
+        try await until("the question to close as its device was turned away", seconds: 10) {
+            visibleDialog(over: window.window) == nil && !window.deviceBanner.isShowing
+        }
+        try require(
+            first.closedUnanswered && first.answer == nil, "the question answered \(String(describing: first.answer))")
+        try await closeDevicesWindow()
+
+        app.presentLive()
+        await settle()
+        model.handle(.deviceWaiting(id: "made-up-5", address: "192.0.2.25", waiting: 1))
+        try await until("the banner again") { window.deviceBanner.isShowing }
+        window.reviewWaitingDevice()
+        let second = try await shownQuestion(over: window)
+        try require(
+            gtk_widget_get_visible(second.moreLabel) == 0, "with one device waiting, the question says more wait")
+        model.handle(.deviceWaiting(id: "made-up-6", address: "192.0.2.26", waiting: 2))
+        try await until("the question to say another waits") {
+            gtk_widget_get_visible(second.moreLabel) != 0
+                && string(gtk_label_get_text(cast(second.moreLabel))) == "1 more device is waiting."
+        }
+        // As turning devices off does: the session turns away every device that waits.
+        model.devicesChanged(await session.setAllowsNetworkDevices(false))
+        try await until("the question to close as devices were turned off", seconds: 10) {
+            visibleDialog(over: window.window) == nil && !window.deviceBanner.isShowing
+        }
+        try require(
+            second.closedUnanswered && second.answer == nil,
+            "the question answered \(String(describing: second.answer))")
+        await settle()
+        note(
+            "the question follows who waits: turned away in Waiting for You, it closed, answering nothing; "
+                + "“1 more device is waiting.” as another asked; closed as devices were turned off")
     }
 
     private func shownQuestion(over window: MainWindow) async throws -> DeviceQuestion {
