@@ -231,6 +231,9 @@ extension SelfCheck {
         gtk_window_present(cast(file.window))
         try await until("the file's window in front") { gtk_window_is_active(cast(file.window)) != 0 }
         try require(gtk_widget_get_mapped(window.window) != 0, "the live window doesn't show behind the file's")
+        if let time = FakeInput.userTimeSetBack(on: file.window) {
+            note("GDK's last input time, \(time.was), was later than X's, set back to \(time.now)")
+        }
         ActivationToken.asksOnEveryDisplay = true
         defer { ActivationToken.asksOnEveryDisplay = false }
         let asked = ActivationToken.asked
