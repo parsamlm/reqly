@@ -53,6 +53,9 @@ final class PausedEditor: PausedEditing {
     private var hasFocus = false
     private var editsObserver: Int?
     private var appObserver: Int?
+    /// What hears the session's rows till the request's line is read, as a request sent from the
+    /// composer may be held before the session has its row.
+    private var rowsListener: Int?
     /// Whether a Continue or a Cancel is on its way.
     private var isDeciding = false
     /// The body you type goes to the app's edit, and to the other editors, once you stop for a
@@ -241,6 +244,11 @@ final class PausedEditor: PausedEditing {
         connectFields()
         show(draft)
         showWaiting()
+        rowsListener = model.listen { [weak self] event in
+            if case .rows = event {
+                self?.readSummary()
+            }
+        }
         readSummary()
     }
 
@@ -336,12 +344,16 @@ final class PausedEditor: PausedEditing {
         gtk_label_set_text(cast(waiting), PausedWords.waiting(draft.edit.part, others: others))
     }
 
-    /// The request's line, from its row.
+    /// The request's line, from its row, once the session has it.
     private func readSummary() {
         guard let session = model.session else { return }
         let id = id
         Task { [weak self] in
             guard let summary = await session.rows([id]).first, let self else { return }
+            if let rowsListener {
+                model.stopListening(rowsListener)
+                self.rowsListener = nil
+            }
             let row = RowText(summary)
             gtk_label_set_text(cast(method), summary.method)
             gtk_label_set_text(cast(path), summary.path)
@@ -606,7 +618,10 @@ final class PausedEditor: PausedEditing {
         if let appObserver {
             model.app.stopObserving(appObserver)
         }
-        (editsObserver, appObserver) = (nil, nil)
+        if let rowsListener {
+            model.stopListening(rowsListener)
+        }
+        (editsObserver, appObserver, rowsListener) = (nil, nil, nil)
     }
 
     private func setText(_ entry: Widget, _ text: String) {
