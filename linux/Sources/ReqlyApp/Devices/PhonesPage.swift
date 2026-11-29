@@ -189,7 +189,8 @@ final class PhonesPage {
             adw_banner_set_title(cast(problemBanner), problem)
             if !boolProperty(raw(problemBanner), "revealed") {
                 adw_banner_set_revealed(cast(problemBanner), 1)
-                announce(problemBanner, problem)
+                // From its window, as GTK says nothing from a widget only now coming into view.
+                announce(gtk_widget_get_root(problemBanner).map { cast($0) as Widget } ?? problemBanner, problem)
             }
         } else {
             adw_banner_set_revealed(cast(problemBanner), 0)
