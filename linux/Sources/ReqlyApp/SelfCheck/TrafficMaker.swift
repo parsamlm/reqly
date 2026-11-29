@@ -47,10 +47,10 @@ final class TestServer: Sendable {
         /// A Forecast in protobuf, `application/x-protobuf`, as ``TestServer/protoSource`` says.
         case protobuf = "/protobuf"
         /// A WebSocket, once the request asks to upgrade: the server sends a text message, then a
-        /// binary one, then answers each text with "Echo: " and it, each binary with the same
-        /// bytes and each ping with a pong, until a close, which it answers. See
-        /// ``ProxyClient/webSocket(_:sending:)``. `together` sends the first message in the same
-        /// packet as the upgrade's answer.
+        /// binary one, right behind the upgrade's answer, then answers each text with "Echo: " and
+        /// it, each binary with the same bytes and each ping with a pong, until a close, which it
+        /// answers. See ``ProxyClient/webSocket(_:sending:)``. `quiet` leaves out the first two
+        /// messages, so the WebSocket carries none until the app sends one.
         case webSocket = "/ws"
         /// "ok", as any other path answers.
         case ok = "/ok"
@@ -126,7 +126,7 @@ final class TestServer: Sendable {
                 HTTPWire.value("Upgrade", in: headers)?.lowercased() == "websocket",
                 let key = HTTPWire.value("Sec-WebSocket-Key", in: headers)
             {
-                serveWebSocket(wire, key: key, together: Self.split(target).query["together"] != nil)
+                serveWebSocket(wire, key: key, greets: Self.split(target).query["quiet"] == nil)
                 return
             }
             guard var answer = Self.answer(target, headers: headers, body: body) else { return }
@@ -152,22 +152,19 @@ final class TestServer: Sendable {
     }
 
     /// A WebSocket on `wire`, once its upgrade is answered: the greeting, a text message and a
-    /// binary one, then an echo of each message, until either end closes. The greeting goes a
-    /// tenth of a second after the upgrade's answer, unless `together`: Reqly's proxy loses what a
-    /// server sends right behind its 101, in the same read, so the parts' WebSockets wait, and
-    /// `?together` shows it.
-    private func serveWebSocket(_ wire: HTTPWire, key: String, together: Bool) {
+    /// binary one, unless it `greets` not, then an echo of each message, until either end closes.
+    /// The greeting goes right behind the upgrade's answer, in the same write, as a server may
+    /// send it, which Reqly's proxy passes on.
+    private func serveWebSocket(_ wire: HTTPWire, key: String, greets: Bool) {
         let accept = WebSocketFrame.accept(for: key)
         let head =
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
             + "Sec-WebSocket-Accept: \(accept)\r\n\r\n"
-        guard wire.write(Array(head.utf8)) else { return }
-        if !together {
-            usleep(100_000)
-        }
-        guard wire.write(WebSocketFrame.encode(.text, Array(Self.webSocketGreeting.utf8))),
-            wire.write(WebSocketFrame.encode(.binary, Self.webSocketBytes))
-        else { return }
+        let greeting =
+            greets
+            ? WebSocketFrame.encode(.text, Array(Self.webSocketGreeting.utf8))
+                + WebSocketFrame.encode(.binary, Self.webSocketBytes) : []
+        guard wire.write(Array(head.utf8) + greeting) else { return }
         while let frame = WebSocketFrame.read(from: wire) {
             let reply: [UInt8]
             switch frame.opcode {
