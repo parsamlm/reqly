@@ -303,6 +303,7 @@ extension SelfCheck {
                 self.app.secondaries.allSatisfy { before.contains($0.window) }
             }
             gtk_window_present(cast(window.window))
+            try FakeInput.focus(window.window)
             try await until("the live window in front again") { gtk_window_is_active(cast(window.window)) != 0 }
             await settle()
             note("Breakpoints opened \(names.joined(separator: ", ")), closed")

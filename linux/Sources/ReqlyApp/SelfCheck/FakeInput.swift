@@ -66,6 +66,15 @@ enum FakeInput {
         _ = x.flush(x.display)
     }
 
+    /// Gives `window` X's focus, as a hand bringing it to the front does. With no window manager,
+    /// GTK's own request for the focus, as a window is presented, carries the time of the last
+    /// input GTK saw, and X ignores it once a press here has moved the focus since.
+    static func focus(_ window: Widget) throws {
+        let x = try X.shared()
+        _ = x.setFocus(x.display, try x.window(of: window), 2, 0)
+        _ = x.flush(x.display)
+    }
+
     /// Moves the pointer to the middle of `widget`, which shows, with no button down.
     static func hover(_ widget: Widget) throws {
         let x = try X.shared()
