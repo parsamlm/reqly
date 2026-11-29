@@ -122,6 +122,7 @@ let package = Package(
                 "ReqlyApp", "AppSetup", "LinuxDesktop", "LinuxApps", "LinuxTrust",
                 .product(name: "CoreInterface", package: "core-interface"),
                 .product(name: "BodyKit", package: "core"),
+                .product(name: "DeviceBridge", package: "core"),
                 .product(name: "Presentation", package: "core"),
                 .product(name: "ReqlyModel", package: "core"),
             ]
