@@ -101,13 +101,14 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
         switcherBar = adw_view_switcher_bar_new()
         adw_view_switcher_bar_set_stack(cast(switcherBar), stack)
 
+        // Toasts over the pages only, so they never cover the tabs at the bottom.
+        toasts = adw_toast_overlay_new()
+        adw_toast_overlay_set_child(cast(toasts), cast(stack))
         let toolbar = adw_toolbar_view_new()!
         adw_toolbar_view_add_top_bar(cast(toolbar), header)
-        adw_toolbar_view_set_content(cast(toolbar), cast(stack))
+        adw_toolbar_view_set_content(cast(toolbar), toasts)
         adw_toolbar_view_add_bottom_bar(cast(toolbar), switcherBar)
-        toasts = adw_toast_overlay_new()
-        adw_toast_overlay_set_child(cast(toasts), toolbar)
-        adw_application_window_set_content(cast(window), toasts)
+        adw_application_window_set_content(cast(window), toolbar)
 
         // Two tabs and the window's buttons fit from about 500 pixels; narrower, the code goes
         // over its words too.
