@@ -293,6 +293,8 @@ extension SelfCheck {
         try await until("Breakpoints to turn on") { breakpointsOn() }
         let opened = app.secondaries.map(\.window).filter { !before.contains($0) }
         if !opened.isEmpty {
+            // Named while they're there.
+            let names = opened.map { string(gtk_window_get_title(cast($0))).map { "“\($0)”" } ?? typeName(raw($0)) }
             for secondary in opened {
                 await settle(secondary)
                 gtk_window_close(cast(secondary))
@@ -303,7 +305,7 @@ extension SelfCheck {
             gtk_window_present(cast(window.window))
             try await until("the live window in front again") { gtk_window_is_active(cast(window.window)) != 0 }
             await settle()
-            note("Breakpoints opened \(opened.map { typeName(raw($0)) }.joined(separator: ", ")), closed")
+            note("Breakpoints opened \(names.joined(separator: ", ")), closed")
         }
         let words = "Breakpoints on"
         try await until("the status line's note") { statusLine.contains(" · \(words) · ") }
