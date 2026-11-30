@@ -2,7 +2,7 @@ import CGtk
 import Foundation
 import GtkBinding
 
-// What the files, composer and resend parts share: GTK's own file dialog driven as you would,
+// What the files, composer, resend and protobuf parts share: GTK's own file dialog driven as you would,
 // SQLite reached as Reqly's core reaches it, the windows and widgets that show, the clipboard,
 // and pictures in light and dark.
 
@@ -160,6 +160,7 @@ struct FileChooser {
 
     private typealias GetString = @convention(c) (UnsafeMutableRawPointer?) -> UnsafeMutablePointer<CChar>?
     private typealias GetBool = @convention(c) (UnsafeMutableRawPointer?) -> gboolean
+    private typealias GetInt = @convention(c) (UnsafeMutableRawPointer?) -> Int32
     private typealias GetModel = @convention(c) (UnsafeMutableRawPointer?) -> OpaquePointer?
     private typealias GetFilter = @convention(c) (UnsafeMutableRawPointer?) -> OpaquePointer?
     private typealias SetFile =
@@ -186,6 +187,13 @@ struct FileChooser {
         return FileChooser(window: try check.present(found, "no file dialog opened"))
     }
 
+    /// The dialog `open` opens, once it shows.
+    static func opened(in check: SelfCheck, by open: () -> Void) async throws -> FileChooser {
+        let before = check.shownWindows()
+        open()
+        return try await opened(since: before, in: check)
+    }
+
     var title: String { string(gtk_window_get_title(cast(window))) ?? "" }
 
     /// The name it starts from, when it saves.
@@ -195,6 +203,12 @@ struct FileChooser {
 
     func selectsSeveral() throws -> Bool {
         try Self.call("gtk_file_chooser_get_select_multiple", as: GetBool.self)(raw(window)) != 0
+    }
+
+    /// Whether it chooses a folder, rather than files.
+    func choosesFolders() throws -> Bool {
+        try Self.call("gtk_file_chooser_get_action", as: GetInt.self)(raw(window))
+            == Int32(GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER.rawValue)
     }
 
     /// Its filters' names, in order, and the one chosen.
@@ -276,9 +290,43 @@ struct FileChooser {
         try await accept(check)
     }
 
-    /// Closes it as Cancel does.
-    func cancel() throws {
+    /// Chooses `folder`, when it chooses folders: in its own folder, again until the dialog says
+    /// it would give it, as it reads its folders first, or, failing that after 1.5 s, shown with
+    /// nothing chosen; then its Select button.
+    func choose(_ folder: URL, check: SelfCheck) async throws {
+        let setFile = try Self.call("gtk_file_chooser_set_file", as: SetFile.self)
+        let setFolder = try Self.call("gtk_file_chooser_set_current_folder", as: SetFile.self)
+        let wanted = folder.resolvingSymlinksInPath().path
+        let file = g_file_new_for_path(folder.path)
+        defer { g_object_unref(raw(file)) }
+        let start = monotonicMicroseconds()
+        var picked: String?
+        repeat {
+            if monotonicMicroseconds() - start < 1_500_000 {
+                _ = setFile(raw(window), file, nil)
+            } else {
+                _ = setFolder(raw(window), file, nil)
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+            picked = try chosenFile()
+        } while picked != wanted && monotonicMicroseconds() - start < 3_000_000
+        try check.require(picked == wanted, "GTK's file dialog would give \(picked ?? "nothing"), not \(wanted)")
+        try await accept(check)
+        try await settle()
+    }
+
+    /// Closes it as Cancel does, and waits for it to go.
+    func cancel(check: SelfCheck) async throws {
         try Self.call("gtk_dialog_response", as: Respond.self)(raw(window), GTK_RESPONSE_CANCEL.rawValue)
+        let window = window
+        try await check.until("GTK's file dialog to close", seconds: 10) { !check.shownWindows().contains(window) }
+        try await settle()
+    }
+
+    /// Waits for what GTK 4.14 may leave as its dialog closes, which goes within a second (see
+    /// `FileDialogs.closeWhatTheDialogLeft()`), for a part that checks GTK's warnings next.
+    private func settle() async throws {
+        try? await Task.sleep(for: .milliseconds(1100))
     }
 
     /// Answers as its accept button does, once it has read its folder, and again 3 s later while

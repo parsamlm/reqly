@@ -67,27 +67,27 @@ extension SelfCheck {
             try await bodyPictures(view, "protobuf-by-number")
 
             // The hint's Add .proto Files…: GTK's file dialog, for several .proto files; cancelled.
-            let files = try await ProtoFileDialog.opened(in: self) {
+            let files = try await FileChooser.opened(in: self) {
                 emit(raw(view.typeMenu.hintButton), "clicked")
             }
-            let (filesTitle, filters) = (files.title, try files.filters())
+            let (filesTitle, filters) = (files.title, try files.filters().names)
             try require(
                 filesTitle == "Add .proto Files" && (try files.selectsSeveral()) && filters == [".proto Files"],
                 "Add .proto Files… opened “\(filesTitle)”, filters \(filters)")
-            try await files.cancel(in: self)
+            try await files.cancel(check: self)
             try require(model.protobuf?.sources.isEmpty == true, "a cancelled file dialog added a file")
             note("the hint's Add .proto Files…: GTK's “\(filesTitle)”, several, “.proto Files”; cancelled, none added")
 
             // Add Folder…, from the menu: GTK's folder dialog, and the folder chosen in it.
             let reads = (view.typeMenu.readCount, second.typeMenu.readCount)
-            let folders = try await ProtoFileDialog.opened(in: self) {
+            let folders = try await FileChooser.opened(in: self) {
                 g_action_group_activate_action(cast(view.typeMenu.actions), "add-proto-folder", nil)
             }
             let foldersTitle = folders.title
             try require(
                 foldersTitle == "Add a Folder of .proto Files" && (try folders.choosesFolders()),
                 "Add Folder… opened “\(foldersTitle)”, which doesn't choose folders")
-            try await folders.choose(folder, in: self)
+            try await folders.choose(folder, check: self)
             try await until("the folder to be on the list", seconds: 10) {
                 model.protobuf?.sources.map { URL(filePath: $0.path).resolvingSymlinksInPath().path }
                     == [folder.resolvingSymlinksInPath().path]
@@ -440,126 +440,5 @@ private final class OtherDetails {
 
     func close() {
         gtk_window_destroy(cast(window))
-    }
-}
-
-/// GTK's own file dialog, which GtkFileDialog shows where there's no file portal, as in the
-/// self-check's container, found as it opens and answered as you would. Its calls are deprecated
-/// since GTK 4.10, though every GTK 4 has them, so they're looked up as the part runs.
-@MainActor
-private struct ProtoFileDialog {
-    let window: Widget
-
-    private typealias GetBool = @convention(c) (UnsafeMutableRawPointer?) -> gboolean
-    private typealias GetInt = @convention(c) (UnsafeMutableRawPointer?) -> Int32
-    private typealias GetModel = @convention(c) (UnsafeMutableRawPointer?) -> OpaquePointer?
-    private typealias GetFile = @convention(c) (UnsafeMutableRawPointer?) -> OpaquePointer?
-    private typealias SetFile =
-        @convention(c) (UnsafeMutableRawPointer?, OpaquePointer?, UnsafeMutablePointer<UnsafeMutablePointer<GError>?>?)
-        -> gboolean
-    private typealias Respond = @convention(c) (UnsafeMutableRawPointer?, Int32) -> Void
-
-    private static func call<Function>(_ name: String, as type: Function.Type) throws -> Function {
-        guard let function = Newer.lookup(name, as: type) else { throw SelfCheck.Failure("GTK has no \(name)") }
-        return function
-    }
-
-    /// The windows that show now.
-    static func shown() -> [Widget] {
-        let windows = gtk_window_get_toplevels()
-        return (0..<g_list_model_get_n_items(windows)).compactMap { index in
-            guard let window = g_list_model_get_item(windows, index) else { return nil }
-            g_object_unref(window)
-            let widget: Widget = cast(window)
-            return gtk_widget_get_mapped(widget) != 0 ? widget : nil
-        }
-    }
-
-    /// The file dialog `open` opens, once it shows.
-    static func opened(in check: SelfCheck, by open: () -> Void) async throws -> ProtoFileDialog {
-        let before = shown()
-        open()
-        var found: Widget?
-        try await check.until("GTK's file dialog to open", seconds: 10) {
-            found = shown().first { !before.contains($0) && typeName(raw($0)).hasPrefix("GtkFileChooser") }
-            return found != nil
-        }
-        return ProtoFileDialog(window: try check.present(found, "no file dialog opened"))
-    }
-
-    var title: String { string(gtk_window_get_title(cast(window))) ?? "" }
-
-    func selectsSeveral() throws -> Bool {
-        try Self.call("gtk_file_chooser_get_select_multiple", as: GetBool.self)(raw(window)) != 0
-    }
-
-    /// Whether it chooses a folder, rather than files.
-    func choosesFolders() throws -> Bool {
-        try Self.call("gtk_file_chooser_get_action", as: GetInt.self)(raw(window))
-            == Int32(GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER.rawValue)
-    }
-
-    /// Its filters' names, in order.
-    func filters() throws -> [String] {
-        guard let list = try Self.call("gtk_file_chooser_get_filters", as: GetModel.self)(raw(window)) else {
-            return []
-        }
-        defer { g_object_unref(raw(list)) }
-        return (0..<g_list_model_get_n_items(list)).compactMap { index -> String? in
-            guard let filter = g_list_model_get_item(list, index) else { return nil }
-            defer { g_object_unref(filter) }
-            return string(gtk_file_filter_get_name(cast(filter)))
-        }
-    }
-
-    /// What it would give now.
-    private func chosen() throws -> String? {
-        guard let file = try Self.call("gtk_file_chooser_get_file", as: GetFile.self)(raw(window)) else { return nil }
-        defer { g_object_unref(raw(file)) }
-        return takeString(g_file_get_path(file)).map { URL(filePath: $0).resolvingSymlinksInPath().path }
-    }
-
-    /// Chooses `folder`, again until the dialog says it would give it, as it reads its folders
-    /// first, then answers as its Select button does.
-    func choose(_ folder: URL, in check: SelfCheck) async throws {
-        let setFile = try Self.call("gtk_file_chooser_set_file", as: SetFile.self)
-        let setFolder = try Self.call("gtk_file_chooser_set_current_folder", as: SetFile.self)
-        let wanted = folder.resolvingSymlinksInPath().path
-        let file = g_file_new_for_path(folder.path)
-        defer { g_object_unref(raw(file)) }
-        let start = monotonicMicroseconds()
-        var picked: String?
-        repeat {
-            // The folder chosen in its own folder, or, failing that, shown with nothing chosen.
-            if monotonicMicroseconds() - start < 1_500_000 {
-                _ = setFile(raw(window), file, nil)
-            } else {
-                _ = setFolder(raw(window), file, nil)
-            }
-            try? await Task.sleep(for: .milliseconds(200))
-            picked = try chosen()
-        } while picked != wanted && monotonicMicroseconds() - start < 3_000_000
-        try check.require(picked == wanted, "GTK's file dialog would give \(picked ?? "nothing"), not \(wanted)")
-        try await respond(GTK_RESPONSE_ACCEPT.rawValue, in: check)
-    }
-
-    func cancel(in check: SelfCheck) async throws {
-        try await respond(GTK_RESPONSE_CANCEL.rawValue, in: check)
-    }
-
-    /// Answers, once, and again a second later while it still shows, up to ten times.
-    private func respond(_ response: Int32, in check: SelfCheck) async throws {
-        let respond = try Self.call("gtk_dialog_response", as: Respond.self)
-        for _ in 0..<10 {
-            guard Self.shown().contains(window) else { break }
-            respond(raw(window), response)
-            let answered = monotonicMicroseconds() + 1_000_000
-            while monotonicMicroseconds() < answered, Self.shown().contains(window) {
-                try? await Task.sleep(for: .milliseconds(20))
-            }
-        }
-        try check.require(!Self.shown().contains(window), "GTK's file dialog didn't close")
-        // What GTK 4.14 may leave as it closes goes within a second (FileDialogs).
-        try? await Task.sleep(for: .milliseconds(1100))
     }
 }
