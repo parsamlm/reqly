@@ -48,6 +48,56 @@ enum FakeInput {
         return (rootX, rootY)
     }
 
+    /// Drags with the left button from the middle of `source` to `target`, `fraction` of its height
+    /// down, in steps, past GTK's drag threshold, as a hand drags a row onto another.
+    static func drag(_ source: Widget, to target: Widget, at fraction: Double) throws {
+        let x = try X.shared()
+        let (startX, startY) = try middle(of: source, x)
+        let (endX, middleY) = try middle(of: target, x)
+        let endY = middleY + Int32((fraction - 0.5) * Double(gtk_widget_get_height(target)))
+        _ = x.fakeMotion(x.display, -1, startX, startY, 0)
+        _ = x.fakeButton(x.display, 1, 1, 30)
+        for step in Int32(1)...12 {
+            _ = x.fakeMotion(
+                x.display, -1, startX + (endX - startX) * step / 12, startY + (endY - startY) * step / 12, 30)
+        }
+        _ = x.fakeMotion(x.display, -1, endX, endY, 80)
+        _ = x.fakeButton(x.display, 1, 0, 150)
+        _ = x.flush(x.display)
+    }
+
+    /// Gives `window` X's focus, as a hand bringing it to the front does. With no window manager,
+    /// GTK's own request for the focus, as a window is presented, carries the time of the last
+    /// input GTK saw, and X ignores it once the focus has moved since, as a press here or a window
+    /// shown later moves it.
+    static func focus(_ window: Widget) throws {
+        let x = try X.shared()
+        _ = x.setFocus(x.display, try x.window(of: window), 2, 0)
+        _ = x.flush(x.display)
+    }
+
+    /// Sets GDK's time of the last input on `window`'s X screen back to X's own time when it's
+    /// later, and gives both: GTK's requests for the focus carry it, and X ignores any request
+    /// whose time is later than its clock, as no window manager here passes them on. Seen now and
+    /// then after the rules part, on GTK 4.14 and 4.18, its cause not found. Nil when it isn't
+    /// later, or off X.
+    static func userTimeSetBack(on window: Widget) -> (was: UInt32, now: UInt32)? {
+        typealias Time = @convention(c) (OpaquePointer?) -> UInt32
+        typealias SetID = @convention(c) (OpaquePointer?, UnsafePointer<CChar>?) -> Void
+        guard let display = gtk_widget_get_display(window), typeName(raw(display)) == "GdkX11Display",
+            let userTime = Newer.lookup("gdk_x11_display_get_user_time", as: Time.self),
+            let serverTime = Newer.lookup("gdk_x11_get_server_time", as: Time.self),
+            let setID = Newer.lookup("gdk_x11_display_set_startup_notification_id", as: SetID.self)
+        else { return nil }
+        let surface: OpaquePointer? = gtk_native_get_surface(cast(window)).map { cast($0) }
+        let (user, server) = (userTime(display), serverTime(surface))
+        // Later as X compares its times, which wrap around.
+        guard user != 0, user != server, user &- server < UInt32.max / 2 else { return nil }
+        // GDK takes the time after "_TIME" in a startup ID as the last input's.
+        setID(display, "reqly-self-check_TIME\(server)")
+        return (user, userTime(display))
+    }
+
     /// Moves the pointer to the middle of `widget`, which shows, with no button down.
     static func hover(_ widget: Widget) throws {
         let x = try X.shared()

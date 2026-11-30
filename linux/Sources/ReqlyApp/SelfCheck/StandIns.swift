@@ -87,14 +87,10 @@ extension SelfCheck {
         let summaries = await session.rows(await session.rowIDs().ids)
         try require(
             summaries.contains { $0.isWebSocket }, "the session has no WebSocket: \(summaries.map(\.path))")
-        // What a server sends right behind its 101 doesn't reach the app through Reqly: noted,
-        // not failed, as the parts' WebSockets don't rely on it.
-        let together = try? await traffic.client.webSocket(traffic.server.url(.webSocket, "together"), sending: [])
         try await stopTraffic()
-        note("through Reqly: the WebSocket's greeting, bytes and echo, and the Forecast in protobuf")
         note(
-            "a greeting sent right behind the 101 "
-                + (together == nil ? "doesn't come through Reqly" : "comes through Reqly too"))
+            "through Reqly: the WebSocket's greeting and bytes, sent with its 101, and echo, and the Forecast in "
+                + "protobuf")
 
         let folder = try scratchFolder("adb")
         let adb = try Self.adbStandIn(in: folder)
