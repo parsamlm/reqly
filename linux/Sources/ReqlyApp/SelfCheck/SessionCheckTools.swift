@@ -158,6 +158,10 @@ extension SelfCheck {
 struct FileChooser {
     let window: Widget
 
+    /// Whether the last answer went through the dialog's "response.activate" action, for a part's
+    /// notes: see ``accept(_:)``.
+    private(set) static var answeredThroughAction = false
+
     private typealias GetString = @convention(c) (UnsafeMutableRawPointer?) -> UnsafeMutablePointer<CChar>?
     private typealias GetBool = @convention(c) (UnsafeMutableRawPointer?) -> gboolean
     private typealias GetInt = @convention(c) (UnsafeMutableRawPointer?) -> Int32
@@ -329,13 +333,26 @@ struct FileChooser {
         try? await Task.sleep(for: .milliseconds(1100))
     }
 
-    /// Answers as its accept button does, once it has read its folder, and again 3 s later while
-    /// it still shows, up to ten times. GTK 4.14 may still be checking the file it was given a
-    /// second later on a busy computer, as in CI's container beside other builds, and a second
-    /// answer then makes it log a gtk_box_remove critical as the dialog goes.
+    /// Answers as its accept button does, once, through the dialog's "response.activate" action:
+    /// what its GtkFileChooserWidget asks for once it has checked the file it was given, which the
+    /// dialog answers at once, without checking the file again.
+    ///
+    /// An answer through gtk_dialog_response makes GTK check the file first, asynchronously, and
+    /// answer once that's done, or not at all while it still reads its folder, so a driver answers
+    /// again while the dialog shows; answering again while GTK checks, as on a busy computer, answers
+    /// twice, and GTK 4.14 logs a gtk_box_remove critical as the dialog goes. Through the action
+    /// there's no check to wait for, and nothing to answer again. Without the action, as a later GTK
+    /// may be, it answers through gtk_dialog_response, again 3 s later while the dialog still shows.
     private func accept(_ check: SelfCheck) async throws {
-        let respond = try Self.call("gtk_dialog_response", as: Respond.self)
         let window = window
+        Self.answeredThroughAction = gtk_widget_activate_action_variant(window, "response.activate", nil) != 0
+        if Self.answeredThroughAction {
+            try await check.until("GTK's file dialog to take the file", seconds: 20) {
+                !check.shownWindows().contains(window)
+            }
+            return
+        }
+        let respond = try Self.call("gtk_dialog_response", as: Respond.self)
         for _ in 0..<10 {
             guard check.shownWindows().contains(window) else { return }
             respond(raw(window), GTK_RESPONSE_ACCEPT.rawValue)
