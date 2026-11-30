@@ -99,8 +99,15 @@ extension SelfCheck {
         // Where neither GNOME's nor KDE's settings are, capturing sets no proxy, as the status line
         // and Settings say: step 1 says to point apps at Reqly, as for a copy that doesn't set it.
         let standIn = try standInFile()
-        let yours = try Data(contentsOf: standIn)
-        defer { try? yours.write(to: standIn) }
+        // As it was, or none, as before any part wrote it.
+        let yours = try? Data(contentsOf: standIn)
+        defer {
+            if let yours {
+                try? yours.write(to: standIn)
+            } else {
+                try? FileManager.default.removeItem(at: standIn)
+            }
+        }
         try JSONEncoder().encode(DesktopProxySettings(gnome: nil, kde: nil)).write(to: standIn)
         activate("welcome")
         try await until("Welcome again", seconds: 5) { WelcomeDialog.current != nil }
