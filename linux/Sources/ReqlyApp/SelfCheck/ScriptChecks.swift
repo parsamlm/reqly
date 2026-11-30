@@ -53,6 +53,7 @@ extension SelfCheck {
                 ("a script that fails", { try await self.checkFailingScript(traffic) }),
                 ("the editor's keys", { try await self.checkScriptKeys() }),
                 ("the editor's sizes", { try await self.checkScriptSizes() }),
+                ("a script from a request", { try await self.checkScriptFromARequest(traffic) }),
                 ("a request that's gone", { try await self.checkTrialOfAGoneRequest(traffic) }),
             ]
             for (name, step) in steps {
@@ -338,6 +339,32 @@ extension SelfCheck {
             RulesCheckKit.words(in: editor.resultsBox) == [ScriptWords.beforeTrying],
             "editing the code didn't clear the results")
         note("Try It on “\(RuleDraft.describe(editor.matching[0]))”: \(trials.map(\.detail).joined(separator: " / "))")
+    }
+
+    /// Add Rule ▸ Script… on a live request: the editor over the Rules window, its match from the
+    /// request, Try It On on that request.
+    private func checkScriptFromARequest(_ traffic: Traffic) async throws {
+        let session = try await session()
+        let summary = try await newestRequest(session) { $0.path == "/json" && $0.port == traffic.server.port }
+        let before = Set(app.scriptEditors.map { ObjectIdentifier($0) })
+        window.run(.addRule(.script), on: summary)
+        var found: ScriptEditor?
+        try await until("Add Rule ▸ Script… to open the script editor") {
+            found = self.app.scriptEditors.first { !before.contains(ObjectIdentifier($0)) }
+            return found.map { gtk_widget_get_mapped($0.window) != 0 } ?? false
+        }
+        let editor = try present(found, "no script editor")
+        defer { editor.close() }
+        let rules = try present(app.rulesWindow, "no Rules window")
+        try require(
+            gtk_window_get_transient_for(cast(editor.window)) == rules.window, "the editor isn't over the Rules window")
+        try require(
+            RulesCheckKit.text(editor.hostEntry) == "127.0.0.1:\(traffic.server.port)"
+                && RulesCheckKit.text(editor.pathEntry) == "/json",
+            "the script's match isn't the request's")
+        try await until("Try It On to offer the request", seconds: 10) { editor.trialRequest == summary.id }
+        try require(rules.kind == .script, "the Rules window shows \(rules.kind)")
+        note("Add Rule ▸ Script…: over the Rules window on Scripts, its match the request's, Try It On on it")
     }
 
     /// The request a script was to be tried on has gone: "The request isn't there anymore."
