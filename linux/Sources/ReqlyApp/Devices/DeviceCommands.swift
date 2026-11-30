@@ -155,11 +155,26 @@ final class DeviceQuestion {
         guard !hasClosed, let model = window?.appModel else { return }
         let read = model.devices?.waiting.map(\.id) ?? []
         guard let waiting = Self.waiting(device.id, named: model.waitingDevice, read: read) else {
-            closedUnanswered = true
-            adw_dialog_force_close(cast(alert))
+            closeUnanswered()
             return
         }
         showMore(waiting)
+    }
+
+    /// Closes the question, answering nothing. libadwaita 1.5 keeps a dialog that's still coming
+    /// into view as it's closed, so it's closed again every quarter second, for up to 10 s, until
+    /// it has.
+    private func closeUnanswered() {
+        guard !closedUnanswered else { return }
+        closedUnanswered = true
+        adw_dialog_force_close(cast(alert))
+        var tries = 0
+        timeout(250) { [weak self] in
+            guard let self, !hasClosed, tries < 40 else { return false }
+            tries += 1
+            adw_dialog_force_close(cast(alert))
+            return true
+        }
     }
 
     /// How many devices wait, the one with `id` with them, from the device the latest event

@@ -422,9 +422,25 @@ extension SelfCheck {
             second.closedUnanswered && second.answer == nil,
             "the question answered \(String(describing: second.answer))")
         await settle()
+
+        // Turned off as the question is still coming into view.
+        model.handle(.deviceWaiting(id: "made-up-7", address: "192.0.2.27", waiting: 1))
+        try await until("the banner a third time") { window.deviceBanner.isShowing }
+        window.reviewWaitingDevice()
+        try await until("the third question") {
+            DeviceQuestion.shown.map { $0 !== second && visibleDialog(over: window.window) == $0.alert } ?? false
+        }
+        let third = try present(DeviceQuestion.shown, "there's no third question")
+        model.devicesChanged(await session.setAllowsNetworkDevices(false))
+        try await until("the question just shown to close as devices were turned off", seconds: 10) {
+            visibleDialog(over: window.window) == nil
+        }
+        try require(third.closedUnanswered && third.answer == nil, "the third question answered")
+        await settle()
         note(
             "the question follows who waits: turned away in Waiting for You, it closed, answering nothing; "
-                + "“1 more device is waiting.” as another asked; closed as devices were turned off")
+                + "“1 more device is waiting.” as another asked; closed as devices were turned off, and so did one "
+                + "turned off as it came into view")
     }
 
     private func shownQuestion(over window: MainWindow) async throws -> DeviceQuestion {
