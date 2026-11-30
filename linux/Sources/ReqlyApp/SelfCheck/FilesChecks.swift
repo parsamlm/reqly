@@ -132,9 +132,10 @@ extension SelfCheck {
         }
         try require(model.settings.hidesSecretsInSessions, "the switch wasn't remembered")
         note("Save Session…: “\(heading)”, “\(body)”, with “\(title)” off; \(pictures)")
+        let answer = FileChooser.answeredThroughAction ? "response.activate" : "gtk_dialog_response"
         note(
-            "    then GTK's “\(chooserTitle)” from “\(name)”: Weatherly saved as Weatherly.reqly, “\(SessionWords.saved)”"
-        )
+            "    then GTK's “\(chooserTitle)” from “\(name)”, answered through \(answer): Weatherly saved as "
+                + "Weatherly.reqly, “\(SessionWords.saved)”")
 
         let opened = try await openInItsWindow(file, rows: 62)
         let session = try present(opened.model.session, "the saved file's session isn't open")

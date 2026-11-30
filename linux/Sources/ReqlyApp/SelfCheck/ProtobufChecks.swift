@@ -93,8 +93,7 @@ extension SelfCheck {
                     == [folder.resolvingSymlinksInPath().path]
             }
             let folderPath = try present(model.protobuf?.sources.first?.path, "the list has no folder")
-            let answer = FileChooser.answeredThroughAction ? "response.activate" : "gtk_dialog_response"
-            note("the menu's Add Folder…: GTK's “\(foldersTitle)”, the folder chosen in it (\(answer)), on the list")
+            note("the menu's Add Folder…: GTK's “\(foldersTitle)”, the folder chosen in it, and on the list")
             try await until("both bodies to be read again with the files", seconds: 10) {
                 view.typeMenu.readCount > reads.0 && second.typeMenu.readCount > reads.1
                     && view.body?.hasMessageTypes == true && second.body?.hasMessageTypes == true

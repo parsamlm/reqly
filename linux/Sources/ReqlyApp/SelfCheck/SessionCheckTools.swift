@@ -315,7 +315,10 @@ struct FileChooser {
             picked = try chosenFile()
         } while picked != wanted && monotonicMicroseconds() - start < 3_000_000
         try check.require(picked == wanted, "GTK's file dialog would give \(picked ?? "nothing"), not \(wanted)")
-        try await accept(check)
+        // Not through "response.activate": in whole runs, a folder's dialog taken at once that
+        // way, perhaps while GTK still read the folder, was followed by a thaw_updates critical
+        // on GTK 4.22 and a crash on GTK 4.18, as the part changed files in that folder.
+        try await answerUntilGone(check)
         try await settle()
     }
 
@@ -342,7 +345,7 @@ struct FileChooser {
     /// again while the dialog shows; answering again while GTK checks, as on a busy computer, answers
     /// twice, and GTK 4.14 logs a gtk_box_remove critical as the dialog goes. Through the action
     /// there's no check to wait for, and nothing to answer again. Without the action, as a later GTK
-    /// may be, it answers through gtk_dialog_response, again 3 s later while the dialog still shows.
+    /// may be, it answers as ``answerUntilGone(_:)`` does.
     private func accept(_ check: SelfCheck) async throws {
         let window = window
         Self.answeredThroughAction = gtk_widget_activate_action_variant(window, "response.activate", nil) != 0
@@ -352,6 +355,13 @@ struct FileChooser {
             }
             return
         }
+        try await answerUntilGone(check)
+    }
+
+    /// Answers as its accept button does, through gtk_dialog_response, and again 3 s later while it
+    /// still shows, up to ten times.
+    private func answerUntilGone(_ check: SelfCheck) async throws {
+        let window = window
         let respond = try Self.call("gtk_dialog_response", as: Respond.self)
         for _ in 0..<10 {
             guard check.shownWindows().contains(window) else { return }
