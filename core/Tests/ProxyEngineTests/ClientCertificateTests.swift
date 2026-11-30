@@ -92,6 +92,21 @@ import X509
         }
     }
 
+    #if os(Linux)
+        /// Linux keeps each certificate under a key of its own, as its release can't write an array
+        /// into a property list, and still reads a chain kept in an array, as a debug build wrote it.
+        @Test func keepsEachCertificateUnderAKeyOfItsOwnOnLinux() throws {
+            let identity = try ClientIdentity(pkcs12: Fixtures.modernPKCS12, password: "secret", hosts: localhost)
+            let serialized = try identity.serialized
+            let list = try #require(
+                try PropertyListSerialization.propertyList(from: serialized, format: nil) as? [String: Data])
+            #expect(list["chain0"] != nil && list["key"] != nil && list["chain"] == nil)
+            let older: [String: Any] = ["chain": [try #require(list["chain0"])], "key": try #require(list["key"])]
+            let olderData = try PropertyListSerialization.data(fromPropertyList: older, format: .binary, options: 0)
+            #expect(try ClientIdentity(serialized: olderData, hosts: localhost).name == identity.name)
+        }
+    #endif
+
     @Test(arguments: [false, true]) func presentsItToServersThatAskForOne(http2: Bool) async throws {
         let clientRoot = try RootIdentity.create()
         try await withDecryptingHarness(http2Origin: http2, clientCertificatesFrom: clientRoot) { harness in

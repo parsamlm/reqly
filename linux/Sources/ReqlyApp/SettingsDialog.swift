@@ -2,8 +2,9 @@ import CGtk
 import GtkBinding
 
 /// Settings: an AdwPreferencesDialog whose pages come from the features that own them, General
-/// from capturing (`Capture/GeneralPage.swift`) and HTTPS from HTTPS decryption
-/// (`HTTPS/HTTPSPage.swift`).
+/// from capturing (`Capture/GeneralPage.swift`), HTTPS from HTTPS decryption
+/// (`HTTPS/HTTPSPage.swift`), Connections (`Connections/ConnectionsPage.swift`) and Protobuf
+/// (`Protobuf/ProtobufPage.swift`).
 ///
 /// The window makes it once and presents it again each time, and each page shows things as they
 /// are then. libadwaita never frees a page that has been in a dialog, so a new dialog each time
@@ -14,6 +15,9 @@ final class SettingsDialog {
     let dialog: Widget
     /// Settings › HTTPS.
     private(set) var httpsPage: HTTPSPage?
+    /// Settings › Connections and Protobuf.
+    private(set) var connectionsPage: ConnectionsPage?
+    private(set) var protobufPage: ProtobufPage?
     /// The pages' titles, in order.
     private(set) var pageTitles: [String] = []
     /// Whether it's open, over the window.
@@ -27,10 +31,19 @@ final class SettingsDialog {
         // Kept for as long as the window is, rather than freed as it closes.
         g_object_ref_sink(raw(dialog))
         adw_dialog_set_title(cast(dialog), "Settings")
+        // Wide enough for its four pages' names, Connections the longest, as libadwaita's 640
+        // isn't on 1.5. Never wider than the window.
+        adw_dialog_set_content_width(cast(dialog), 720)
         add(generalPage())
         let https = HTTPSPage(settings: self, https: model.https)
         httpsPage = https
         add(https.page)
+        let connections = ConnectionsPage(settings: self)
+        connectionsPage = connections
+        add(connections.page)
+        let protobuf = ProtobufPage(settings: self)
+        protobufPage = protobuf
+        add(protobuf.page)
         connect(dialog, "closed") { [weak self] in self?.isShowing = false }
     }
 

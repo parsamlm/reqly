@@ -13,6 +13,9 @@ struct ConnectionsBook {
     private(set) var missing: Set<UUID> = []
     /// Why the settings couldn't be read or saved, if they couldn't.
     private(set) var problem: String?
+    /// Why the secrets couldn't be read as the settings last opened, if they couldn't: until they
+    /// open again and read them, a certificate may show as missing its key though it's kept.
+    private var secretsProblem: String?
     private var identities: [UUID: ClientIdentity] = [:]
     private var file: URL?
     private var secretFile: (any SecretStorage)?
@@ -31,14 +34,23 @@ struct ConnectionsBook {
     ) {
         file = url
         self.secretFile = secretFile
+        #if os(Linux)
+            // Linux opens them again as Settings › Connections shows after a reading that failed,
+            // as when your keyring stayed locked, so a certificate whose key it reads now isn't
+            // missing any more. Windows and the Mac open them once.
+            missing = []
+            identities = [:]
+        #endif
         let read = ConnectionsFile.load(from: url)
         contents = read.contents
         problem = read.problem
+        secretsProblem = nil
         do {
             secrets = try (loaded ?? Result { try secretFile.load() }).get()
         } catch {
             secrets = [:]
-            problem = "Reqly couldn't read the passwords and keys it keeps. \(error.localizedDescription)"
+            secretsProblem = "Reqly couldn't read the passwords and keys it keeps. \(error.localizedDescription)"
+            problem = secretsProblem
         }
         // Keys of certificates no longer listed, such as one removed while its key couldn't be
         // read, go with the next save.
@@ -80,8 +92,8 @@ struct ConnectionsBook {
             secrets[Self.passwordName] = nil
         }
         save()
-        // After the settings, so that a password that couldn't be kept is the problem that shows.
-        saveSecrets(failure: "Reqly couldn't keep the proxy's password.")
+        // The session keeps the secrets next, off its actor, so that a password that couldn't be
+        // kept is the problem that shows.
     }
 
     // MARK: Reverse proxies
@@ -109,19 +121,26 @@ struct ConnectionsBook {
 
     // MARK: Client certificates
 
-    /// Keeps a certificate and its private key, and adds it, switched on, last in the list.
-    mutating func addClientCertificate(_ identity: ClientIdentity) {
+    /// A certificate for `identity`, with its private key among the secrets to keep, which the
+    /// session keeps next, then calls ``add(_:with:isKept:)``; or `nil` when the key can't be
+    /// written down, and the problem says why.
+    mutating func keep(_ identity: ClientIdentity) -> ClientCertificate? {
         let certificate = ClientCertificate(
             hosts: identity.hosts, name: identity.name, issuer: identity.issuer, expires: identity.expires)
-        let name = Self.keyName(certificate.id)
         do {
-            secrets[name] = try identity.serialized
+            secrets[Self.keyName(certificate.id)] = try identity.serialized
         } catch {
             problem = "Reqly couldn't keep the certificate. \(error.localizedDescription)"
-            return
+            return nil
         }
-        guard saveSecrets(failure: "Reqly couldn't keep the certificate.") else {
-            secrets[name] = nil
+        return certificate
+    }
+
+    /// Adds a certificate ``keep(_:)`` gave, switched on, last in the list, once its key is kept;
+    /// one whose key couldn't be kept isn't added.
+    mutating func add(_ certificate: ClientCertificate, with identity: ClientIdentity, isKept: Bool) {
+        guard isKept else {
+            secrets[Self.keyName(certificate.id)] = nil
             return
         }
         identities[certificate.id] = identity
@@ -148,7 +167,7 @@ struct ConnectionsBook {
         missing.remove(id)
         secrets[Self.keyName(id)] = nil
         save()
-        saveSecrets(failure: "Reqly couldn't remove the certificate's key.")
+        // The session keeps the secrets without its key next, off its actor.
     }
 
     // MARK: Saving
@@ -160,21 +179,28 @@ struct ConnectionsBook {
         do {
             try ConnectionsFile.save(saved, to: file)
             problem = nil
+            #if os(Linux)
+                // The secrets still weren't read: Linux opens the connections again for them as
+                // Settings › Connections shows, and the banner says so till then.
+                problem = secretsProblem
+            #endif
         } catch {
             problem = ConnectionsFile.saveProblem(error)
         }
     }
 
+    /// The secrets as changes left them, and where to keep them, which may wait for you to unlock
+    /// your keyring, so the session keeps them off its actor.
+    var secretsToSave: (storage: any SecretStorage, secrets: [String: Data])? {
+        secretFile.map { ($0, secrets) }
+    }
+
+    /// The secrets were kept, or `problem` says why they couldn't be. Whether they were.
     @discardableResult
-    private mutating func saveSecrets(failure: String) -> Bool {
-        guard let secretFile else { return true }
-        do {
-            try secretFile.save(secrets)
-            return true
-        } catch {
-            problem = "\(failure) \(error.localizedDescription)"
-            return false
-        }
+    mutating func secretsSaved(problem error: String?, failure: String) -> Bool {
+        guard let error else { return true }
+        problem = "\(failure) \(error)"
+        return false
     }
 
     /// The settings as Settings show them, with why each reverse proxy that's on isn't listening.
@@ -188,7 +214,7 @@ struct ConnectionsBook {
             clientCertificates: contents.clientCertificates.map {
                 ConnectionsState.ClientCertificateRow(certificate: $0, isMissing: missing.contains($0.id))
             },
-            problem: problem)
+            problem: problem, secretsUnread: secretsProblem != nil)
     }
 }
 
@@ -226,16 +252,21 @@ public struct ConnectionsState: Sendable, Equatable {
     /// In the order they're tried: the first one for a host is the one presented.
     public var clientCertificates: [ClientCertificateRow]
     public var problem: String?
+    /// Whether the secrets couldn't be read as the connections last opened, as when your keyring
+    /// stayed locked, so a certificate may show as missing its key though it's kept, until they
+    /// open again. Not a problem saving them, which opening again would lose.
+    public var secretsUnread: Bool
 
     public init(
         upstreamProxy: UpstreamProxyDraft, activeUpstreamProxy: UpstreamProxy? = nil, reverseProxies: [ReverseProxyRow],
-        clientCertificates: [ClientCertificateRow], problem: String? = nil
+        clientCertificates: [ClientCertificateRow], problem: String? = nil, secretsUnread: Bool = false
     ) {
         self.upstreamProxy = upstreamProxy
         self.activeUpstreamProxy = activeUpstreamProxy
         self.reverseProxies = reverseProxies
         self.clientCertificates = clientCertificates
         self.problem = problem
+        self.secretsUnread = secretsUnread
     }
 }
 

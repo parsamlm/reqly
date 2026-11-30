@@ -51,6 +51,8 @@ public actor SessionHost {
     private var connectionsBook = ConnectionsBook()
     /// Why each reverse proxy that's on isn't listening, while capturing.
     private var reverseProxyProblems: [UUID: String] = [:]
+    /// The connections' secrets being kept, one save after another, off the actor.
+    private var secretSaves: Task<Void, Never>?
     /// The devices you let in, the ones waiting, and the names you gave devices.
     private var devicesBook = DevicesBook()
     private var devicesFile: URL?
@@ -885,14 +887,18 @@ public actor SessionHost {
         draft.problem(proxyPort: proxyPort)
     }
 
-    /// Applies the upstream proxy, which reconnects what goes another way now.
-    public func setUpstreamProxy(_ draft: UpstreamProxyDraft, proxyPort: Int) throws(Problem) -> ConnectionsState {
+    /// Applies the upstream proxy, which reconnects what goes another way now, and keeps its
+    /// password.
+    public func setUpstreamProxy(_ draft: UpstreamProxyDraft, proxyPort: Int) async throws(Problem)
+        -> ConnectionsState
+    {
         if let problem = draft.problem(proxyPort: proxyPort) {
             throw Problem(.badRequest, problem)
         }
         let proxy = draft.proxy
         connectionsBook.setUpstreamProxy(proxy, isOn: draft.isOn && proxy != nil)
         capture.setUpstreamProxy(connectionsBook.activeUpstreamProxy)
+        await saveConnectionSecrets(failure: "Reqly couldn't keep the proxy's password.")
         return connectionsState
     }
 
@@ -974,8 +980,9 @@ public actor SessionHost {
         HostList(text)
     }
 
-    /// Reads a certificate and its private key from files, and presents them to the hosts from now on.
-    public func addClientCertificate(files: [URL], password: String = "", hosts text: String) throws(Problem)
+    /// Reads a certificate and its private key from files, keeps the key, and presents them to
+    /// the hosts from now on.
+    public func addClientCertificate(files: [URL], password: String = "", hosts text: String) async throws(Problem)
         -> ConnectionsState
     {
         let hosts = try Self.hosts(text)
@@ -985,8 +992,11 @@ public actor SessionHost {
         } catch {
             throw Problem(.badRequest, error.message)
         }
-        connectionsBook.addClientCertificate(identity)
-        capture.setClientIdentities(connectionsBook.activeIdentities)
+        if let certificate = connectionsBook.keep(identity) {
+            let isKept = await saveConnectionSecrets(failure: "Reqly couldn't keep the certificate.")
+            connectionsBook.add(certificate, with: identity, isKept: isKept)
+            capture.setClientIdentities(connectionsBook.activeIdentities)
+        }
         return connectionsState
     }
 
@@ -1005,14 +1015,39 @@ public actor SessionHost {
     }
 
     @discardableResult
-    public func removeClientCertificate(_ id: UUID) -> ConnectionsState {
+    public func removeClientCertificate(_ id: UUID) async -> ConnectionsState {
         connectionsBook.removeClientCertificate(id)
         capture.setClientIdentities(connectionsBook.activeIdentities)
+        await saveConnectionSecrets(failure: "Reqly couldn't remove the certificate's key.")
         return connectionsState
     }
 
     private var connectionsState: ConnectionsState {
         connectionsBook.state(reverseProxyProblems: reverseProxyProblems)
+    }
+
+    /// Keeps the connections' secrets as the latest change left them, off the actor, as your
+    /// keyring may ask to be unlocked first, and the session's other calls go on meanwhile. One
+    /// save waits for the one before, so the last change's secrets are the ones kept. Whether
+    /// they were kept; if not, the connections' problem says why.
+    @discardableResult
+    private func saveConnectionSecrets(failure: String) async -> Bool {
+        guard let toSave = connectionsBook.secretsToSave else { return true }
+        let (storage, secrets) = toSave
+        let before = secretSaves
+        let save = Task { () -> String? in
+            await before?.value
+            return await offThread {
+                do {
+                    try storage.save(secrets)
+                    return nil
+                } catch {
+                    return error.localizedDescription
+                }
+            }
+        }
+        secretSaves = Task { _ = await save.value }
+        return connectionsBook.secretsSaved(problem: await save.value, failure: failure)
     }
 
     /// Gives the session the reverse proxies, which listen while it captures, and keeps why any can't.

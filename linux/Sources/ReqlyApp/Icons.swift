@@ -32,6 +32,23 @@ enum Icons {
                     }.joined())
         ),
         (warning, svg(#"<path fill-rule="evenodd" d="M8 1 15.5 15H.5zM7 6v4.5h2V6zm0 5.5v2h2v-2z"/>"#)),
+        // Settings › Connections and Protobuf, and the Protobuf page's files and folders.
+        (connections, svg(#"<path d="M2 4h8V1.5L14 5l-4 3.5V6H2zm12 6H6V7.5L2 11l4 3.5V12h8z"/>"#)),
+        (
+            protobuf,
+            svg(
+                #"<path d="M3 2h3v1.5H4.5V7H3zm0 7h1.5v3.5H6V14H3zM1 7.25h2.5v1.5H1zM10 2h3v5h-1.5V3.5H10zm1.5 7H13v5h-3v-1.5h1.5zm1-1.75H15v1.5h-2.5z"/>"#
+            )
+        ),
+        (folder, svg(#"<path d="M1 3h5l1.5 2H15v8H1z"/>"#)),
+        (document, svg(#"<path fill-rule="evenodd" d="M3 1h6l4 4v10H3zM5 8v1.5h6V8zm0 3v1.5h6V11z"/>"#)),
+        (openFolder, svg(#"<path d="M1 3h5l1.5 2H13v2H3.5L1 12zm3 5h12l-3 6H1z"/>"#)),
+        (
+            newFolder,
+            svg(
+                #"<path fill-rule="evenodd" d="M1 3h5l1.5 2H15v8H1zm6.25 3.5v1.75H5.5v1.5h1.75v1.75h1.5V9.75h1.75v-1.5H8.75V6.5z"/>"#
+            )
+        ),
         (pause, svg(#"<path d="M4 2h3v12H4zm5 0h3v12H9z"/>"#)),
         (pin, svg(#"<path d="M5 1h6v1.5L10 3v4l2.5 2.5V11H8.75v4h-1.5v-4H3.5V9.5L6 7V3L5 2.5z"/>"#)),
         (
@@ -57,6 +74,14 @@ enum Icons {
     static let pause = "media-playback-pause-symbolic"
     static let pin = "view-pin-symbolic"
     static let comment = "edit-comment-symbolic"
+    /// Settings' Connections and Protobuf pages, and a `.proto` file's or folder's row, with the
+    /// button that opens the folder it's in, and Add Folder….
+    static let connections = "reqly-connections-symbolic"
+    static let protobuf = "reqly-protobuf-symbolic"
+    static let folder = "folder-symbolic"
+    static let document = "text-x-generic-symbolic"
+    static let openFolder = "folder-open-symbolic"
+    static let newFolder = "folder-new-symbolic"
 
     /// Writes the icons to their folder and adds it to the icon theme's search path. Without a
     /// display, or a folder to write in, the theme's own icons are all there is.
