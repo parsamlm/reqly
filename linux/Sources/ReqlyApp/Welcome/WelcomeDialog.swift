@@ -100,17 +100,14 @@ final class WelcomeDialog {
             let suffix = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)!
             gtk_widget_set_valign(suffix, GTK_ALIGN_CENTER)
             gtk_widget_set_halign(suffix, GTK_ALIGN_START)
-            // The words get at least one and a half times the button's width beside it.
-            let line = WrapLine.make(spacing: 12, share: 1.5)
-            gtk_widget_set_hexpand(line, 1)
-            gtk_widget_set_valign(line, GTK_ALIGN_CENTER)
+            // The number, then the words, which get at least one and a half times the button's
+            // width beside it.
+            let line = WrapLine.make(spacing: 12, share: 1.5, leads: true)
+            gtk_widget_add_css_class(line, "welcome-step-content")
+            gtk_box_append(cast(line), badge)
             gtk_box_append(cast(line), words)
             gtk_box_append(cast(line), suffix)
-            let content = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12)!
-            gtk_widget_add_css_class(content, "welcome-step-content")
-            gtk_box_append(cast(content), badge)
-            gtk_box_append(cast(content), line)
-            gtk_list_box_row_set_child(cast(row), content)
+            gtk_list_box_row_set_child(cast(row), line)
             gtk_list_box_append(cast(list), row)
             rows.append(row)
             badges.append((badge, number, check))

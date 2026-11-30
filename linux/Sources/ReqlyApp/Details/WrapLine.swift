@@ -6,17 +6,21 @@ import GtkBinding
 /// direction, or a Welcome step's words and its button. It asks for the height of the way it lays
 /// them out at each width, so the details' scroller, which gives each page its smallest height
 /// once the page is taller than it, never squeezes the two lines into one line's height, and it
-/// follows the text's size, as it measures the widgets themselves.
+/// follows the text's size, as it measures the widgets themselves. A line may lead with a widget
+/// of its own, such as a step's number, beside both ways: in it, rather than beside it in a box,
+/// as GTK 4.18's boxes ask a line for its height at its narrowest, one under the other, but for
+/// its natural height at the width it gets, side by side, and say the two don't agree.
 enum WrapLine {
     private static let key = "reqly-wrap-line"
 
-    /// A line of its own, with `spacing` between the two widgets appended to it, each way, and the
+    /// A line of its own, with `spacing` between the widgets appended to it, each way, and the
     /// second under the first where the first would get less than `share` times the second's
-    /// width beside it.
+    /// width beside it. With `leads`, the first widget appended goes before both, at its own
+    /// width, and the two after it are the ones laid out so.
     @MainActor
-    static func make(spacing: Int32, share: Double) -> Widget {
+    static func make(spacing: Int32, share: Double, leads: Bool = false) -> Widget {
         let line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)!
-        let packed = Int(spacing) << 16 | Int((share * 100).rounded())
+        let packed = (leads ? 1 << 30 : 0) | Int(spacing) << 16 | Int((share * 100).rounded())
         g_object_set_data(cast(line), key, UnsafeMutableRawPointer(bitPattern: packed))
         let layout = gtk_custom_layout_new(
             { _ in GTK_SIZE_REQUEST_HEIGHT_FOR_WIDTH },
@@ -24,7 +28,7 @@ enum WrapLine {
                 guard let widget else { return }
                 let (least, most) = WrapLine.measure(widget, orientation, forSize)
                 minimum?.pointee = least
-                natural?.pointee = most
+                natural?.pointee = max(least, most)
             },
             { widget, width, height, _ in
                 guard let widget else { return }
@@ -39,12 +43,15 @@ enum WrapLine {
     static func isOneLine(_ line: Widget) -> Bool {
         let parts = parts(of: line)
         guard let second = parts.second else { return true }
-        return fitsBeside(parts, second, width: gtk_widget_get_width(line))
+        return fitsBeside(parts, second, width: gtk_widget_get_width(line) - parts.leadWidth)
     }
 
     // MARK: - Layout
 
     private struct Parts {
+        /// The widget before both, and the width it takes with the spacing after it.
+        var lead: Widget?
+        var leadWidth: Int32 = 0
         var first: Widget?
         var second: Widget?
         /// A second widget with nothing in it, which still gets a size, of none, as GTK draws only
@@ -64,11 +71,19 @@ enum WrapLine {
             }
             child = gtk_widget_get_next_sibling(widget)
         }
+        let spacing = Int32((packed >> 16) & 0x3FFF)
+        var parts = Parts(spacing: spacing, share: Double(packed & 0xFFFF) / 100)
+        if packed & 1 << 30 != 0, let lead = shown.first {
+            shown.removeFirst()
+            parts.lead = lead
+            parts.leadWidth = size(lead, GTK_ORIENTATION_HORIZONTAL, -1).natural + spacing
+        }
         // A second widget with nothing in it, such as a step with no button, takes no room.
         let second = shown.dropFirst().first.flatMap { size($0, GTK_ORIENTATION_HORIZONTAL, -1).natural > 0 ? $0 : nil }
-        return Parts(
-            first: shown.first, second: second, empty: second == nil ? shown.dropFirst().first : nil,
-            spacing: Int32(packed >> 16), share: Double(packed & 0xFFFF) / 100)
+        parts.first = shown.first
+        parts.second = second
+        parts.empty = second == nil ? shown.dropFirst().first : nil
+        return parts
     }
 
     private static func size(_ widget: Widget, _ orientation: GtkOrientation, _ forSize: Int32) -> (
@@ -90,6 +105,17 @@ enum WrapLine {
 
     private static func measure(_ line: Widget, _ orientation: GtkOrientation, _ forSize: Int32) -> (Int32, Int32) {
         let parts = parts(of: line)
+        let (least, most) = measureTwo(parts, orientation, forSize < 0 ? -1 : max(0, forSize - parts.leadWidth))
+        guard let lead = parts.lead else { return (least, most) }
+        let leading = size(lead, orientation, -1)
+        if orientation == GTK_ORIENTATION_HORIZONTAL {
+            return (parts.leadWidth + least, parts.leadWidth + most)
+        }
+        return (max(leading.minimum, least), max(leading.natural, most))
+    }
+
+    /// The two widgets' sizes, as they're laid out in `forSize`.
+    private static func measureTwo(_ parts: Parts, _ orientation: GtkOrientation, _ forSize: Int32) -> (Int32, Int32) {
         guard let first = parts.first else { return (0, 0) }
         guard let second = parts.second else { return size(first, orientation, forSize) }
         if orientation == GTK_ORIENTATION_HORIZONTAL {
@@ -112,16 +138,23 @@ enum WrapLine {
         return (one.minimum + parts.spacing + two.minimum, one.natural + parts.spacing + two.natural)
     }
 
-    private static func allocate(_ line: Widget, _ width: Int32, _ height: Int32) {
+    private static func allocate(_ line: Widget, _ fullWidth: Int32, _ height: Int32) {
         let parts = parts(of: line)
+        if let lead = parts.lead {
+            let width = parts.leadWidth - parts.spacing
+            _ = size(lead, GTK_ORIENTATION_VERTICAL, width)
+            gtk_widget_size_allocate(lead, [GtkAllocation(x: 0, y: 0, width: width, height: height)], -1)
+        }
+        let x = parts.leadWidth
+        let width = max(0, fullWidth - x)
         guard let first = parts.first else { return }
         // Measured before it's given its size, as GTK asks.
         _ = size(first, GTK_ORIENTATION_HORIZONTAL, -1)
         guard let second = parts.second else {
-            gtk_widget_size_allocate(first, [GtkAllocation(x: 0, y: 0, width: width, height: height)], -1)
+            gtk_widget_size_allocate(first, [GtkAllocation(x: x, y: 0, width: width, height: height)], -1)
             if let empty = parts.empty {
                 _ = size(empty, GTK_ORIENTATION_VERTICAL, 0)
-                gtk_widget_size_allocate(empty, [GtkAllocation(x: width, y: 0, width: 0, height: height)], -1)
+                gtk_widget_size_allocate(empty, [GtkAllocation(x: x + width, y: 0, width: 0, height: height)], -1)
             }
             return
         }
@@ -130,18 +163,17 @@ enum WrapLine {
             let firstWidth = width - parts.spacing - secondWidth
             _ = size(first, GTK_ORIENTATION_VERTICAL, firstWidth)
             _ = size(second, GTK_ORIENTATION_VERTICAL, secondWidth)
-            gtk_widget_size_allocate(first, [GtkAllocation(x: 0, y: 0, width: firstWidth, height: height)], -1)
+            gtk_widget_size_allocate(first, [GtkAllocation(x: x, y: 0, width: firstWidth, height: height)], -1)
             gtk_widget_size_allocate(
-                second, [GtkAllocation(x: width - secondWidth, y: 0, width: secondWidth, height: height)], -1)
+                second, [GtkAllocation(x: x + width - secondWidth, y: 0, width: secondWidth, height: height)], -1)
             return
         }
         let firstHeight = size(first, GTK_ORIENTATION_VERTICAL, width).natural
         let narrowest = min(width, secondWidth)
         let secondHeight = size(second, GTK_ORIENTATION_VERTICAL, narrowest).natural
         let top = min(firstHeight, max(0, height - parts.spacing - secondHeight))
-        gtk_widget_size_allocate(first, [GtkAllocation(x: 0, y: 0, width: width, height: top)], -1)
+        gtk_widget_size_allocate(first, [GtkAllocation(x: x, y: 0, width: width, height: top)], -1)
         gtk_widget_size_allocate(
-            second,
-            [GtkAllocation(x: 0, y: top + parts.spacing, width: narrowest, height: secondHeight)], -1)
+            second, [GtkAllocation(x: x, y: top + parts.spacing, width: narrowest, height: secondHeight)], -1)
     }
 }
