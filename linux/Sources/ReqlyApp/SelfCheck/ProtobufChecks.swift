@@ -66,6 +66,14 @@ extension SelfCheck {
             note("its menu: \(entries.joined(separator: ", "))")
             try await bodyPictures(view, "protobuf-by-number")
 
+            // GTK's own file dialog opens on the recent files, and GTK 4.18 crashes, and 4.22
+            // complains of a thaw_updates assertion, when it goes while it still reads them, as
+            // Cancel here does after a long run has left many; so it starts with none.
+            var problem: UnsafeMutablePointer<GError>?
+            let cleared = gtk_recent_manager_purge_items(gtk_recent_manager_get_default(), &problem)
+            if let problem {
+                g_error_free(problem)
+            }
             // The hint's Add .proto Files…: GTK's file dialog, for several .proto files; cancelled.
             let files = try await FileChooser.opened(in: self) {
                 emit(raw(view.typeMenu.hintButton), "clicked")
@@ -76,7 +84,9 @@ extension SelfCheck {
                 "Add .proto Files… opened “\(filesTitle)”, filters \(filters)")
             try await files.cancel(check: self)
             try require(model.protobuf?.sources.isEmpty == true, "a cancelled file dialog added a file")
-            note("the hint's Add .proto Files…: GTK's “\(filesTitle)”, several, “.proto Files”; cancelled, none added")
+            note(
+                "the hint's Add .proto Files…, the \(cleared) recent files cleared first: GTK's “\(filesTitle)”, several, "
+                    + "“.proto Files”; cancelled, none added")
 
             // Add Folder…, from the menu: GTK's folder dialog, and the folder chosen in it.
             let reads = (view.typeMenu.readCount, second.typeMenu.readCount)
