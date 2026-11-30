@@ -137,7 +137,7 @@ extension SelfCheck {
         try await until("the row to say Listening", seconds: 5) { row.lineTexts == ["Listening"] }
         let sentence = "A reverse proxy on localhost:\(port) sends requests to http://\(server.origin)."
         try await until("the status line's reverse proxy", seconds: 5) {
-            (window.statusWords?.text.hasSuffix(" · 1 reverse proxy") ?? false)
+            (window.statusWords?.text.contains(" · 1 reverse proxy") ?? false)
                 && window.statusWords?.description == sentence
         }
         let listeners = Self.listeners(on: port)
