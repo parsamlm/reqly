@@ -52,6 +52,134 @@ import Testing
             protectsSecrets: false)
     }
 
+    #if os(Linux)
+        /// Linux opens the connections again as Settings › Connections shows after a reading that
+        /// failed: a certificate whose key it can read again is no longer missing, and one whose
+        /// key has gone is.
+        @Test func opensTheConnectionsAgainAfterAReadingThatFailed() async throws {
+            let folder = SessionAPITests.folder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let host = try await Self.open(folder)
+            _ = await Self.openConnections(host, in: folder)
+            let pem = folder.appending(path: "client.pem")
+            try Data((ConnectionsTests.certificate + ConnectionsTests.key).utf8).write(to: pem)
+            var state = try await host.addClientCertificate(files: [pem], hosts: "api.bank.dev")
+            #expect(state.clientCertificates.map(\.isMissing) == [false])
+            let secrets = folder.appending(path: "Secrets.json")
+            let kept = try Data(contentsOf: secrets)
+            try Data("not the secrets".utf8).write(to: secrets)
+            state = await Self.openConnections(host, in: folder)
+            #expect(state.problem?.hasPrefix("Reqly couldn't read the passwords and keys it keeps.") == true)
+            #expect(state.clientCertificates.map(\.isMissing) == [true] && state.secretsUnread)
+            try kept.write(to: secrets)
+            state = await Self.openConnections(host, in: folder)
+            #expect(state.problem == nil && !state.secretsUnread)
+            #expect(state.clientCertificates.map(\.isMissing) == [false])
+            try Data("{}".utf8).write(to: secrets)
+            state = await Self.openConnections(host, in: folder)
+            #expect(state.problem == nil && state.clientCertificates.map(\.isMissing) == [true])
+            await host.close()
+        }
+
+        /// Linux keeps the secrets' problem through the changes saved after it, as they still
+        /// weren't read, until the connections open again and read them. A problem saving the
+        /// settings isn't one: opening them again would lose the changes that couldn't be saved.
+        @Test func keepsTheSecretsProblemUntilTheyAreRead() async throws {
+            let folder = SessionAPITests.folder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let host = try await Self.open(folder)
+            _ = await Self.openConnections(host, in: folder)
+            let pem = folder.appending(path: "client.pem")
+            try Data((ConnectionsTests.certificate + ConnectionsTests.key).utf8).write(to: pem)
+            var state = try await host.addClientCertificate(files: [pem], hosts: "api.bank.dev")
+            let id = try #require(state.clientCertificates.first?.certificate.id)
+            let secrets = folder.appending(path: "Secrets.json")
+            let kept = try Data(contentsOf: secrets)
+            try Data("not the secrets".utf8).write(to: secrets)
+            state = await Self.openConnections(host, in: folder)
+            let unread = "Reqly couldn't read the passwords and keys it keeps."
+            #expect(state.secretsUnread && state.problem?.hasPrefix(unread) == true)
+            // Switched off, which saves Connections.json, and only that.
+            state = await host.setClientCertificateOn(id, isOn: false)
+            #expect(state.secretsUnread && state.problem?.hasPrefix(unread) == true)
+            #expect(state.clientCertificates.map(\.isMissing) == [true])
+            try kept.write(to: secrets)
+            state = await Self.openConnections(host, in: folder)
+            #expect(!state.secretsUnread && state.problem == nil)
+            #expect(state.clientCertificates.map(\.isMissing) == [false])
+
+            // Connections.json can't be saved: the problem says so, and the secrets were read.
+            let file = folder.appending(path: "Connections.json")
+            try FileManager.default.removeItem(at: file)
+            try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+            state = await host.setClientCertificateOn(id, isOn: true)
+            #expect(state.problem != nil && state.problem?.hasPrefix(unread) == false && !state.secretsUnread)
+            #expect(state.clientCertificates.map(\.certificate.isOn) == [true])
+            await host.close()
+        }
+    #endif
+
+    /// Keeping the connections' secrets, which may wait for you to unlock your keyring, doesn't
+    /// hold up the session's other calls meanwhile.
+    @Test(.timeLimit(.minutes(1))) func keepsTheSecretsOffTheSessionsActor() async throws {
+        let folder = SessionAPITests.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let held = HeldSecrets()
+        var system = SystemParts.standIns
+        system.secrets = { _, _ in held }
+        let host = try await Self.open(folder, system: system)
+        _ = await Self.openConnections(host, in: folder)
+        var draft = UpstreamProxyDraft()
+        draft.isOn = true
+        draft.host = "proxy.example.com"
+        draft.port = "8080"
+        draft.username = "reqly"
+        draft.password = "kept"
+        let saving = Task { try await host.setUpstreamProxy(draft, proxyPort: 9090) }
+        await held.saveStarted()
+        // The session answers while the password waits to be kept.
+        let checked = await host.checkProxyPort("9091")
+        #expect(checked.port == 9091)
+        held.letSaveFinish()
+        let state = try await saving.value
+        #expect(state.problem == nil && state.activeUpstreamProxy?.address == "proxy.example.com:8080")
+        #expect(held.saved["Reqly Upstream Proxy/password"] == Data("kept".utf8))
+        await host.close()
+    }
+
+    /// Secrets whose save waits until the test lets it finish, as a keyring that asks to be
+    /// unlocked does.
+    final class HeldSecrets: SecretStorage, @unchecked Sendable {
+        private let started = DispatchSemaphore(value: 0)
+        private let finish = DispatchSemaphore(value: 0)
+        private let lock = NSLock()
+        private var kept: [String: Data] = [:]
+
+        func load() throws -> [String: Data] { [:] }
+
+        func save(_ secrets: [String: Data]) throws {
+            started.signal()
+            finish.wait()
+            lock.withLock { kept = secrets }
+        }
+
+        var saved: [String: Data] { lock.withLock { kept } }
+
+        /// Waits, off Swift's shared threads, until a save has started.
+        func saveStarted() async {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                Thread {
+                    self.started.wait()
+                    done.resume()
+                }.start()
+            }
+        }
+
+        func letSaveFinish() {
+            finish.signal()
+        }
+    }
+
     /// A system with no adb, which keeps ports below 1024 for administrators, as Linux does.
     @Test func takesAdbAndTheLowestPortFromTheSystemsParts() async throws {
         let folder = SessionAPITests.folder()

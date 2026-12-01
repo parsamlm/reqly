@@ -120,10 +120,12 @@ enum FileDialogs {
                         error.pointee.domain == gtk_dialog_error_quark()
                         && (error.pointee.code == Int32(GTK_DIALOG_ERROR_DISMISSED.rawValue)
                             || error.pointee.code == Int32(GTK_DIALOG_ERROR_CANCELLED.rawValue))
-                    if !isDismissed {
+                    // message() frees the error.
+                    if isDismissed {
+                        g_error_free(error)
+                    } else {
                         AppLog.write("the file dialog failed: \(message(error))")
                     }
-                    g_error_free(error)
                 }
                 if chosen == nil {
                     closeWhatTheDialogLeft()
