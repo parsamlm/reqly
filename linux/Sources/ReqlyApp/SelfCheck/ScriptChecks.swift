@@ -323,9 +323,15 @@ extension SelfCheck {
         put(Self.throughReqly, in: editor)
         try await waitForNoProblems(editor, "the script")
         try await until("Try It to be on") { gtk_widget_get_sensitive(editor.tryButton) != 0 }
+        // From the keyboard: Try It keeps the focus once it's done.
+        gtk_widget_grab_focus(editor.tryButton)
         emit(raw(editor.tryButton), "clicked")
         try await until("Try It's results", seconds: 10) { editor.trials != nil }
         await settle(editor.window)
+        let focus = gtk_root_get_focus(cast(editor.window))
+        try require(
+            focus == editor.tryButton,
+            "after Try It, the focus is on \(focus.map { typeName(raw($0)) } ?? "nothing"), not Try It")
         let trials = try present(editor.trials, "no results")
         let words = RulesCheckKit.words(in: editor.resultsBox)
         try require(

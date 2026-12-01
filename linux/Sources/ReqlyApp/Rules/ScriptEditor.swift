@@ -912,6 +912,9 @@ final class ScriptEditor: SecondaryWindow {
     /// would do. Nothing is sent. Screen readers hear the results.
     func tryIt() {
         guard let id = trialRequest, !isTrying, let session = app.model.session else { return }
+        // Try It goes off while it runs, which takes the keyboard's focus from it: it comes back
+        // after, as long as nothing else took it meanwhile.
+        let hadFocus = gtk_widget_has_focus(tryButton) != 0
         isTrying = true
         showTryButton()
         let code = draft.code
@@ -925,6 +928,9 @@ final class ScriptEditor: SecondaryWindow {
                 announce(resultsBox, ScriptWords.spoken(trials), priority: GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_MEDIUM)
             }
             showTryButton()
+            if hadFocus, gtk_root_get_focus(cast(window)) == nil {
+                gtk_widget_grab_focus(gtk_widget_get_sensitive(tryButton) != 0 ? tryButton : view)
+            }
         }
     }
 
