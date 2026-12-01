@@ -1072,11 +1072,16 @@ final class ScriptEditor: SecondaryWindow {
     /// Save: checks the script once more, then the rule goes to the live session, which turns a
     /// new script's kind on, and the window closes, its row chosen in the Rules window. A problem
     /// keeps it open, saying what to fix.
+    ///
+    /// The Rules window stays usable meanwhile, so a saved script keeps its switch as the Rules
+    /// window has it now, and one deleted there stays deleted: its editor closes. Closing the
+    /// window while it saves doesn't stop the save, and the app's rules follow it.
     func save() {
         guard !isSaving, draft.problem == nil, syntaxProblem == nil, let session = app.model.session else { return }
         isSaving = true
         showCheck()
         let draft = draft
+        let app = app
         Task { [weak self] in
             if let problem = await session.scriptProblem(draft.code) {
                 guard let self, !isGone else { return }
@@ -1085,10 +1090,18 @@ final class ScriptEditor: SecondaryWindow {
                 showCheck()
                 return
             }
+            var saving = draft
+            if !draft.isNew {
+                guard let rule = await session.rules().set.rules.first(where: { $0.id == draft.id }) else {
+                    self?.close()
+                    return
+                }
+                saving.isOn = rule.isOn
+            }
             do throws(Problem) {
-                let state = try await session.saveRuleDraft(draft)
-                guard let self, !isGone else { return }
+                let state = try await session.saveRuleDraft(saving)
                 app.model.rules = state
+                guard let self, !isGone else { return }
                 if let rules = app.rulesWindow, let page = rules.pages[.script] {
                     rules.choose(.script, showingPage: true)
                     page.focus(draft.id)

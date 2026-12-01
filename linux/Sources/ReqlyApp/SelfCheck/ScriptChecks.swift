@@ -51,6 +51,8 @@ extension SelfCheck {
                 ("find", { try await self.checkScriptFind() }),
                 ("a script through Reqly", { try await self.checkScriptThroughReqly(traffic) }),
                 ("one editor per script", { try await self.checkOneEditorPerScript() }),
+                ("Save and the Rules window's changes", { try await self.checkSaveKeepsRulesChanges() }),
+                ("Save, then closed at once", { try await self.checkSaveThenClose(traffic) }),
                 ("a script that fails", { try await self.checkFailingScript(traffic) }),
                 ("the editor's keys", { try await self.checkScriptKeys() }),
                 ("the editor's sizes", { try await self.checkScriptSizes() }),
@@ -582,6 +584,84 @@ extension SelfCheck {
             self.model.rules?.set.rules.contains { $0.id == rule.id } == true
         }
         note("one editor per script: “\(title)”, Edit… again brought it forward; Delete closed it; Undo")
+    }
+
+    /// The Rules window stays usable while a saved script's editor is open: Save keeps the
+    /// script's switch as the Rules window has it now, and a script deleted as Save starts, before
+    /// the editor hears of it, stays deleted, its editor closed.
+    private func checkSaveKeepsRulesChanges() async throws {
+        let rules = try await openRules(on: .script)
+        let rule = try present(
+            model.rules?.set.rules.first { $0.kind == .script && $0.name == "Sign In" }, "no Sign In script")
+        let editor = try await openEditor(of: rule.id, in: rules)
+        // Off in the Rules window, as its switch does it, while the editor is open.
+        await rules.changeRules { await $0.setRuleOn(rule.id, isOn: false) }
+        var end = GtkTextIter()
+        gtk_text_buffer_get_end_iter(editor.buffer, &end)
+        gtk_text_buffer_insert(editor.buffer, &end, "// Edited while off.\n", -1)
+        try await waitForNoProblems(editor, "the edited script")
+        try await until("Save to be on") { gtk_widget_get_sensitive(editor.saveButton) != 0 }
+        emit(raw(editor.saveButton), "clicked")
+        try await until("Save to close the editor", seconds: 10) { editor.isGone }
+        let saved = try present(model.rules?.set.rules.first { $0.id == rule.id }, "Save lost the script")
+        try require(!saved.isOn, "Save turned the script back on")
+        guard case .script(let script) = saved.action, script.code.hasSuffix("// Edited while off.\n") else {
+            throw Failure("Save didn't save the edited code")
+        }
+        // Deleted as Save starts.
+        let again = try await openEditor(of: rule.id, in: rules)
+        put("function onRequest(request) {}\n", in: again)
+        try await waitForNoProblems(again, "the script")
+        try await until("Save to be on") { gtk_widget_get_sensitive(again.saveButton) != 0 }
+        let session = try await session()
+        await session.removeRules([rule.id])
+        emit(raw(again.saveButton), "clicked")
+        try await until("Save to close the deleted script's editor", seconds: 10) { again.isGone }
+        let after = await session.rules()
+        model.rules = after
+        try require(!after.set.rules.contains { $0.id == rule.id }, "Save put the deleted script back")
+        note("Save kept the script off as the Rules window turned it, and didn't bring back a deleted one")
+    }
+
+    /// The editor of the saved rule `id`, as Edit… opens it.
+    private func openEditor(of id: UUID, in rules: RulesWindow) async throws -> ScriptEditor {
+        rules.editRule(id)
+        var found: ScriptEditor?
+        try await until("Edit… to open the script's editor") {
+            found = self.app.scriptEditors.first { $0.draft.id == id && !$0.isGone }
+            return found.map { gtk_widget_get_mapped($0.window) != 0 } ?? false
+        }
+        let editor = try present(found, "no script editor")
+        await settle(editor.window)
+        return editor
+    }
+
+    /// Save, then the editor closed at once, before the save is done: the script is saved, and the
+    /// app's rules and the Rules window have it, Scripts on.
+    private func checkSaveThenClose(_ traffic: Traffic) async throws {
+        let (rules, editor) = try await newScriptEditor()
+        RulesCheckKit.type("127.0.0.1:\(traffic.server.port)", in: editor.hostEntry)
+        RulesCheckKit.type("/closed-at-once", in: editor.pathEntry)
+        RulesCheckKit.type("Closed at Once", in: editor.nameEntry)
+        put("function onRequest(request) {}\n", in: editor)
+        try await waitForNoProblems(editor, "the script")
+        try await until("Save to be on") { gtk_widget_get_sensitive(editor.saveButton) != 0 }
+        emit(raw(editor.saveButton), "clicked")
+        editor.close()
+        try require(editor.isGone, "the editor didn't close at once")
+        try await until("the app's rules to have the script saved as its editor closed", seconds: 10) {
+            self.model.rules?.set.rules.contains { $0.name == "Closed at Once" } == true
+        }
+        let session = try await session()
+        let state = await session.rules()
+        try require(
+            state.set.rules.contains { $0.name == "Closed at Once" } && state.set.kindsOn.contains(.script),
+            "the session doesn't have the script, Scripts on")
+        try require(model.rules?.set.kindsOn.contains(.script) == true, "the app's rules have Scripts off")
+        await settle(rules.window)
+        let rows = RulesCheckKit.words(in: try present(rules.pages[.script], "no Scripts page").widget)
+        try require(rows.contains("Closed at Once"), "the Scripts page doesn't list the script: \(rows)")
+        note("Save, then closed at once: saved, in the app's rules and on the Scripts page")
     }
 
     /// A script that fails leaves the traffic as it was, and its Overview says why.
