@@ -88,6 +88,8 @@ final class ScriptEditor: SecondaryWindow {
     /// Whether fields are being set by the editor, rather than by you.
     private var isShowing = false
     private var observer: Int?
+    /// The live session's listener: new requests, or a cleared session, check the draft again.
+    private var listener: Int?
     /// Whether the window has gone: tasks that finish later do nothing.
     private(set) var isGone = false
     /// Whether the rule was in the rules the last time they changed, so deleting it closes this.
@@ -321,6 +323,11 @@ final class ScriptEditor: SecondaryWindow {
         addShortcuts()
         ruleWasThere = app.model.rules?.set.rules.contains { $0.id == draft.id } ?? false
         observer = app.model.observe { [weak self] in self?.rulesChanged() }
+        listener = app.model.live.listen { [weak self] event in
+            if case .rows = event {
+                self?.trafficChanged()
+            }
+        }
         gtk_window_set_focus(cast(window), view)
         scheduleCheck(after: 0)
         checkDraftNow()
@@ -343,6 +350,10 @@ final class ScriptEditor: SecondaryWindow {
         if let observer {
             app.model.stopObserving(observer)
             self.observer = nil
+        }
+        if let listener {
+            app.model.live.stopListening(listener)
+            self.listener = nil
         }
     }
 
@@ -745,6 +756,18 @@ final class ScriptEditor: SecondaryWindow {
             g_source_remove(draftTimer)
         }
         draftTimer = timeout(150) { [weak self] in
+            self?.draftTimer = nil
+            self?.checkDraftNow()
+            return false
+        }
+    }
+
+    /// The live session's rows changed, as when requests come or the session is cleared: the draft
+    /// is checked again, at most every 300 ms while traffic flows, so the match count and the
+    /// requests to try it on follow, as the Mac's do.
+    private func trafficChanged() {
+        guard !isGone, draftTimer == nil else { return }
+        draftTimer = timeout(300) { [weak self] in
             self?.draftTimer = nil
             self?.checkDraftNow()
             return false

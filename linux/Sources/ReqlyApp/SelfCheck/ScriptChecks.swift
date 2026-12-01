@@ -55,6 +55,7 @@ extension SelfCheck {
                 ("the editor's keys", { try await self.checkScriptKeys() }),
                 ("the editor's sizes", { try await self.checkScriptSizes() }),
                 ("a script from a request", { try await self.checkScriptFromARequest(traffic) }),
+                ("new traffic and a cleared session", { try await self.checkScriptFollowsTraffic(traffic) }),
                 ("a request that's gone", { try await self.checkTrialOfAGoneRequest(traffic) }),
             ]
             for (name, step) in steps {
@@ -406,15 +407,54 @@ extension SelfCheck {
         note("Add Rule ▸ Script…: over the Rules window on Scripts, its match the request's, Try It On on it")
     }
 
-    /// The request a script was to be tried on has gone: "The request isn't there anymore."
+    /// While the editor is open, new requests join the match count and Try It On, newest first,
+    /// the request chosen staying chosen; clearing the session empties them.
+    private func checkScriptFollowsTraffic(_ traffic: Traffic) async throws {
+        let (_, editor) = try await newScriptEditor()
+        defer { editor.close() }
+        let port = traffic.server.port
+        RulesCheckKit.type("127.0.0.1:\(port)", in: editor.hostEntry)
+        RulesCheckKit.type("/text", in: editor.pathEntry)
+        let session = try await session()
+        let before = await session.checkRuleDraft(editor.draft).matching?.count ?? 0
+        let count = { string(gtk_label_get_text(cast(editor.countLabel))) ?? "" }
+        try await until("the match count for /text", seconds: 10) {
+            editor.matching.count == before && editor.matching.allSatisfy { $0.path == "/text" }
+                && count() == ScriptWords.matchCount(before)
+        }
+        let chosen = editor.trialRequest
+        for _ in 0..<3 {
+            _ = try await traffic.client.send(traffic.server.url(.text))
+        }
+        try await until("the match count to follow the new requests", seconds: 10) {
+            editor.matching.count == before + 3 && count() == ScriptWords.matchCount(before + 3)
+        }
+        let newest = try await newestRequest(session) { $0.path == "/text" && $0.port == port }
+        try require(editor.matching.first?.id == newest.id, "Try It On doesn't offer the newest request first")
+        try require(
+            chosen == nil || editor.trialRequest == chosen, "the request chosen to try it on changed as requests came")
+        let list: OpaquePointer = cast(gtk_drop_down_get_model(cast(editor.tryChoice)))
+        let offered = g_list_model_get_n_items(cast(list))
+        try require(Int(offered) == before + 3, "Try It On offers \(offered) requests")
+        await session.clear()
+        try await until("clearing the session to empty Try It On and the match count", seconds: 10) {
+            editor.matching.isEmpty && count() == ScriptWords.matchCount(0)
+                && gtk_widget_get_sensitive(editor.tryChoice) == 0 && gtk_widget_get_sensitive(editor.tryButton) == 0
+        }
+        note("following traffic: \(before) → \(before + 3) /text requests, newest first; cleared: “\(count())”")
+    }
+
+    /// The request a script was to be tried on goes as Try It starts, the session cleared before
+    /// the editor hears of it: "The request isn't there anymore."
     private func checkTrialOfAGoneRequest(_ traffic: Traffic) async throws {
         _ = try await traffic.client.send(traffic.server.url(.json))
         let (_, editor) = try await newScriptEditor()
         defer { editor.close() }
         try await until("a request to try it on", seconds: 10) { !editor.matching.isEmpty }
+        try await until("Try It to be on") { gtk_widget_get_sensitive(editor.tryButton) != 0 }
         let session = try await session()
         await session.clear()
-        try await until("Try It to be on") { gtk_widget_get_sensitive(editor.tryButton) != 0 }
+        try require(editor.trialRequest != nil, "the editor heard of the clear before Try It could start")
         emit(raw(editor.tryButton), "clicked")
         try await until("Try It's answer", seconds: 10) { editor.trials != nil }
         let words = RulesCheckKit.words(in: editor.resultsBox)
