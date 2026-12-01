@@ -176,6 +176,9 @@ extension App {
             let show: @MainActor () -> Void = { [weak self] in self?.show(attention) }
             if let window = ([liveWindow].compactMap { $0 } + fileWindows).first(where: { $0.window == active }) {
                 window.toast(attention.title, button: attention.button, isUrgent: true, onButton: show)
+            } else if let devices = devicesWindow, devices.window == active {
+                // Its toasts are over its pages, inside its content.
+                devices.toast(attention.title, button: attention.button, isUrgent: true, onButton: show)
             } else {
                 DetailsBlocks.toast(
                     attention.title, from: windowContent(active), button: attention.button, isUrgent: true,
@@ -207,7 +210,7 @@ extension App {
         guard let window = presentLive(fromDesktop: fromDesktop) else { return }
         switch attention.subject {
         case .paused(let id, _, _): window.showPaused(id)
-        case .deviceWaiting: window.reviewWaitingDevice()
+        case .deviceWaiting: window.reviewWaitingDevice(fromDesktop: fromDesktop)
         }
     }
 

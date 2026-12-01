@@ -459,6 +459,7 @@ final class MainWindow {
         }
         addActions()
         followPausedRequests()
+        followWaitingDevices()
         focusCaptureSwitchOnClick()
         countInputs()
         showSidebarToggle()

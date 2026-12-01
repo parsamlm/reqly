@@ -74,6 +74,7 @@ struct FilterToken: Equatable {
     /// What the filter is on, as the token names it.
     enum Kind: String {
         case app = "App"
+        case device = "Device"
         case host = "Host"
         case method = "Method"
         case contents = "Content Type"
@@ -88,11 +89,15 @@ struct FilterToken: Equatable {
     /// What the token's tooltip says, such as "Host: api.example.com", with the popover's words.
     var tip: String { "\(kind == .contents ? "Content type" : kind.rawValue): \(title)" }
 
-    /// A token for each filter that's set, apart from the status buttons', in the popover's order.
-    static func tokens(for filter: TrafficFilter) -> [FilterToken] {
+    /// A token for each filter that's set, apart from the status buttons', in the popover's order,
+    /// with `deviceName` for the device chosen, such as "Pixel 9", or "This Computer".
+    static func tokens(for filter: TrafficFilter, deviceName: String? = nil) -> [FilterToken] {
         var tokens: [FilterToken] = []
         if let source = filter.source {
             tokens.append(FilterToken(kind: .app, title: source.name))
+        }
+        if filter.device != nil {
+            tokens.append(FilterToken(kind: .device, title: deviceName ?? "Device"))
         }
         if let host = filter.host {
             tokens.append(FilterToken(kind: .host, title: host))
@@ -117,6 +122,7 @@ struct FilterToken: Equatable {
     func clear(_ filter: inout TrafficFilter) {
         switch kind {
         case .app: filter.source = nil
+        case .device: filter.device = nil
         case .host: filter.host = nil
         case .method: filter.method = nil
         case .contents: filter.contents = []

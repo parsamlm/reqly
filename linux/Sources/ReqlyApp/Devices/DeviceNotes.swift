@@ -1,5 +1,5 @@
 extension AppModel {
-    /// The devices' status note, " · Devices can connect", while devices on the network may send
-    /// their traffic through Reqly. None yet: it's filled in with the Devices window.
-    var devicesNotes: [StatusNote] { [] }
+    /// The devices' status note, " · Devices can connect", while Reqly captures and devices on the
+    /// network may send their traffic through it: see ``DeviceNotes``.
+    var devicesNotes: [StatusNote] { DeviceNotes.notes(isCapturing: isCapturing, devices: devices) }
 }

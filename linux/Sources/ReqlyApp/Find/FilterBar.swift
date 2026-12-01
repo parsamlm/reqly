@@ -7,9 +7,10 @@ import ReqlyModel
 /// The filter bar, under the search bar, as the Mac's: the status buttons, All, 2xx to 5xx and
 /// Failed, each with its dot, any of which may match, and All for every status; a token for each
 /// other filter that's set, with a button that removes it, which fold into one, such as
-/// "3 filters", when they don't fit; and Filters, whose popover has the App, Host and Method menus,
-/// the content types, two to a row, Clear All, and how many requests the list shows. A menu keeps
-/// a choice whose traffic has gone. The session does the filtering, through
+/// "3 filters", when they don't fit; and Filters, whose popover has the App, Device, Host and Method
+/// menus, the content types, two to a row, Clear All, and how many requests the list shows. A menu
+/// keeps a choice whose traffic has gone. The Device menu shows once a device sent traffic, or
+/// while one is chosen. The session does the filtering, through
 /// ``SessionHost/setFilter(_:)``.
 ///
 /// The bar is hidden while the session is empty. A narrow window shows a menu of the statuses in
@@ -32,6 +33,9 @@ final class FilterBar {
     let filtersButton: Widget
     let popover: Widget
     let appChoice: Widget
+    /// The Device menu, and its title in the popover, which show once a device sent traffic.
+    let deviceChoice: Widget
+    let deviceTitle: Widget
     let hostChoice: Widget
     let methodChoice: Widget
     private(set) var contentChecks: [ContentGroup: Widget] = [:]
@@ -54,6 +58,11 @@ final class FilterBar {
     /// What each menu offers, after its "Any": what the session has, and the choice, even when its
     /// traffic has gone.
     private var apps: [Source] = []
+    /// This computer and the devices, as the Device menu names them.
+    private(set) var devices: [(choice: DeviceChoice, name: String)] = []
+    /// What each device was called when its traffic was last there, for a choice whose traffic has
+    /// gone.
+    private var deviceNames: [DeviceChoice: String] = [:]
     private var hosts: [String] = []
     private var methods: [String] = []
     private var latest: CoreInterface.Sidebar?
@@ -136,24 +145,29 @@ final class FilterBar {
         gtk_menu_button_set_label(cast(filtersButton), "Filters")
         // Its own name, or GTK makes one from the open popover's words too.
         setAccessibleLabel(filtersButton, "Filters")
-        gtk_widget_set_tooltip_text(filtersButton, "Filter by app, host, method or content type")
+        gtk_widget_set_tooltip_text(filtersButton, "Filter by app, device, host, method or content type")
         gtk_box_append(cast(bar), filtersButton)
 
         // The popover: a menu each for the app, the host and the method, and the content types.
         appChoice = Self.choice("App")
+        deviceChoice = Self.choice("Device")
         hostChoice = Self.choice("Host")
         methodChoice = Self.choice("Method")
+        deviceTitle = Self.rowTitle("Device")
         let grid = gtk_grid_new()!
         gtk_grid_set_column_spacing(cast(grid), 12)
         gtk_grid_set_row_spacing(cast(grid), 8)
-        for (row, (title, choice)) in [("App", appChoice), ("Host", hostChoice), ("Method", methodChoice)].enumerated()
-        {
-            gtk_grid_attach(cast(grid), Self.rowTitle(title), 0, Int32(row), 1, 1)
+        let choices = [
+            (Self.rowTitle("App"), appChoice), (deviceTitle, deviceChoice), (Self.rowTitle("Host"), hostChoice),
+            (Self.rowTitle("Method"), methodChoice),
+        ]
+        for (row, (title, choice)) in choices.enumerated() {
+            gtk_grid_attach(cast(grid), title, 0, Int32(row), 1, 1)
             gtk_grid_attach(cast(grid), choice, 1, Int32(row), 1, 1)
         }
         let contentTitle = Self.rowTitle("Content type")
         gtk_widget_set_valign(contentTitle, GTK_ALIGN_START)
-        gtk_grid_attach(cast(grid), contentTitle, 0, 3, 1, 1)
+        gtk_grid_attach(cast(grid), contentTitle, 0, Int32(choices.count), 1, 1)
         let contents = gtk_grid_new()!
         gtk_grid_set_column_spacing(cast(contents), 12)
         gtk_grid_set_column_homogeneous(cast(contents), 1)
@@ -162,7 +176,7 @@ final class FilterBar {
             contentChecks[group] = check
             gtk_grid_attach(cast(contents), check, Int32(index % 2), Int32(index / 2), 1, 1)
         }
-        gtk_grid_attach(cast(grid), contents, 1, 3, 1, 1)
+        gtk_grid_attach(cast(grid), contents, 1, Int32(choices.count), 1, 1)
         clearAllButton = gtk_button_new_with_label("Clear All")
         gtk_widget_add_css_class(clearAllButton, "flat")
         shownLabel = gtk_label_new(nil)
@@ -202,7 +216,7 @@ final class FilterBar {
         for (group, check) in contentChecks {
             connect(check, "toggled") { [weak self] in self?.contentToggled(group) }
         }
-        for choice in [appChoice, hostChoice, methodChoice] {
+        for choice in [appChoice, deviceChoice, hostChoice, methodChoice] {
             connect(choice, "notify::selected") { [weak self] in self?.chose(in: choice) }
         }
         connect(clearAllButton, "clicked") { [weak self] in self?.clear() }
@@ -286,6 +300,8 @@ final class FilterBar {
         var filter = self.filter
         if choice == appChoice {
             filter.source = apps.indices.contains(index) ? apps[index] : nil
+        } else if choice == deviceChoice {
+            filter.device = devices.indices.contains(index) ? devices[index].choice : nil
         } else if choice == hostChoice {
             filter.host = hosts.indices.contains(index) ? hosts[index] : nil
         } else {
@@ -314,8 +330,15 @@ final class FilterBar {
     private func received(_ sidebar: CoreInterface.Sidebar) {
         latest = sidebar
         counted(total: sidebar.total)
+        for device in sidebar.devices {
+            deviceNames[device.device] = device.name ?? SidebarRows.thisComputer
+        }
         if gtk_widget_get_visible(popover) != 0 {
             showChoices()
+        }
+        // A device chosen may have a new name.
+        if filter.device != nil {
+            showTokens()
         }
     }
 
@@ -351,6 +374,21 @@ final class FilterBar {
             return available + [chosen]
         }
         isShowing = true
+        let sent = (latest?.devices ?? []).map { (choice: $0.device, name: $0.name ?? SidebarRows.thisComputer) }
+        for device in sent {
+            deviceNames[device.choice] = device.name
+        }
+        var newDevices = sent
+        if let chosen = filter.device, !sent.contains(where: { $0.choice == chosen }) {
+            newDevices.append((chosen, deviceName(chosen)))
+        }
+        let devicesChanged =
+            newDevices.map(\.choice) != devices.map(\.choice) || newDevices.map(\.name) != devices.map(\.name)
+        Self.offer(deviceChoice, "Any device", newDevices.map(\.name), changed: devicesChanged)
+        devices = newDevices
+        // Once a device sent traffic, or while one is chosen, as on the Mac.
+        gtk_widget_set_visible(deviceTitle, cBool(!devices.isEmpty))
+        gtk_widget_set_visible(deviceChoice, cBool(!devices.isEmpty))
         let newApps = keeping(latest?.sources ?? [], filter.source)
         let newHosts = keeping(latest?.hosts.map(\.name) ?? [], filter.host)
         let newMethods = keeping(latest?.methods ?? [], filter.method)
@@ -360,6 +398,7 @@ final class FilterBar {
         (apps, hosts, methods) = (newApps, newHosts, newMethods)
         let chosen = [
             (appChoice, filter.source.flatMap { apps.firstIndex(of: $0) }),
+            (deviceChoice, filter.device.flatMap { chosen in devices.firstIndex { $0.choice == chosen } }),
             (hostChoice, filter.host.flatMap { hosts.firstIndex(of: $0) }),
             (methodChoice, filter.method.flatMap { methods.firstIndex(of: $0) }),
         ]
@@ -372,9 +411,18 @@ final class FilterBar {
         isShowing = false
     }
 
+    /// What the Device menu and its token call a device: its name when its traffic was last there,
+    /// or This Computer.
+    func deviceName(_ choice: DeviceChoice) -> String {
+        switch choice {
+        case .thisMac: SidebarRows.thisComputer
+        case .device: deviceNames[choice] ?? "Device"
+        }
+    }
+
     /// A token for each filter set in the popover, or while they don't fit, one for them all.
     private func showTokens() {
-        let tokens = FilterToken.tokens(for: filter)
+        let tokens = FilterToken.tokens(for: filter, deviceName: filter.device.map(deviceName))
         guard tokens != self.tokens || gtk_widget_get_first_child(tokensBox) == nil else { return }
         self.tokens = tokens
         for box in [tokensBox, foldedToken] {

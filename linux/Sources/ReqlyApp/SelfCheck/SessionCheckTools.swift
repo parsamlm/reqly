@@ -140,12 +140,14 @@ extension SelfCheck {
         }
     }
 
-    /// Whether `window`'s content fits its width: what it needs, and what it has.
+    /// Whether `window`'s content fits its width: what it needs, and what the window has. Content
+    /// that needs more is given more than the window has, and cut off, so it's measured against
+    /// the window.
     func contentFits(_ window: Widget) -> (fits: Bool, needs: Int32, has: Int32) {
         guard let content = adw_application_window_get_content(cast(window)) else { return (false, 0, 0) }
         var minimum: Int32 = 0
         gtk_widget_measure(content, GTK_ORIENTATION_HORIZONTAL, -1, &minimum, nil, nil, nil)
-        let width = gtk_widget_get_width(content)
+        let width = min(gtk_widget_get_width(content), gtk_widget_get_width(window))
         return (minimum <= width, minimum, width)
     }
 }

@@ -131,7 +131,18 @@ extension DetailsPane {
             setAccessibleDescription(button, note.text)
             let host = note.host
             connect(button, "clicked") { [weak self] in self?.decrypt(action == .decrypt, host) }
-            gtk_box_append(cast(side), button)
+            if note.setsUpDevice {
+                // Set Up Device… first, as on the Mac, beside Stop Decrypting.
+                let buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8)!
+                let setUp = gtk_button_new_with_label(DecryptionNote.setUpDevice)!
+                gtk_actionable_set_action_name(cast(setUp), "app.devices")
+                setAccessibleDescription(setUp, note.text)
+                gtk_box_append(cast(buttons), setUp)
+                gtk_box_append(cast(buttons), button)
+                gtk_box_append(cast(side), buttons)
+            } else {
+                gtk_box_append(cast(side), button)
+            }
         }
         gtk_box_append(cast(card), icon)
         gtk_box_append(cast(card), side)
