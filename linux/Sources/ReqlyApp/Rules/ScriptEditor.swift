@@ -631,6 +631,8 @@ final class ScriptEditor: SecondaryWindow {
         draft.code = code
         saveProblem = nil
         isChecking = true
+        // A check asked before this change says nothing of the code now.
+        checkTurn += 1
         if trials != nil {
             trials = nil
             showResults()
