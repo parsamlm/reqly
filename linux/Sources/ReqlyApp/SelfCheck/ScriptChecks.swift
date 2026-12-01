@@ -47,6 +47,7 @@ extension SelfCheck {
                 ("typing and undo", { try await self.checkScriptTyping() }),
                 ("the check and its line", { try await self.checkScriptProblem() }),
                 ("Try It", { try await self.checkTryIt(traffic) }),
+                ("a long log", { try await self.checkLongLog(traffic) }),
                 ("find", { try await self.checkScriptFind() }),
                 ("a script through Reqly", { try await self.checkScriptThroughReqly(traffic) }),
                 ("one editor per script", { try await self.checkOneEditorPerScript() }),
@@ -341,6 +342,44 @@ extension SelfCheck {
         note("Try It on “\(RuleDraft.describe(editor.matching[0]))”: \(trials.map(\.detail).joined(separator: " / "))")
     }
 
+    /// A script that logs a line of 200,000 characters: Try It comes back at once, its card a few
+    /// lines high, the line cut short with "…".
+    private func checkLongLog(_ traffic: Traffic) async throws {
+        let (_, editor) = try await newScriptEditor()
+        defer { editor.close() }
+        RulesCheckKit.type("127.0.0.1:\(traffic.server.port)", in: editor.hostEntry)
+        RulesCheckKit.type("/me", in: editor.pathEntry)
+        try await until("Try It On to offer /me", seconds: 10) { editor.matching.first?.path == "/me" }
+        put("function onRequest(request) {\n  console.log(\"x\".repeat(200000));\n}\n", in: editor)
+        try await waitForNoProblems(editor, "the long log")
+        try await until("Try It to be on") { gtk_widget_get_sensitive(editor.tryButton) != 0 }
+        // The window's frames from Try It on: the results' frame comes soon, and none takes long.
+        let frames = FrameTimes()
+        let clock = try present(gtk_widget_get_frame_clock(editor.window), "the editor has no frame clock")
+        let handler = connect(clock, "after-paint") { frames.all.append(monotonicMicroseconds()) }
+        defer { g_signal_handler_disconnect(raw(clock), handler) }
+        let start = monotonicMicroseconds()
+        emit(raw(editor.tryButton), "clicked")
+        try await until("Try It's results", seconds: 10) { editor.trials != nil }
+        let answered = monotonicMicroseconds()
+        try await until("a frame with the results", seconds: 10) { frames.all.contains { $0 > answered } }
+        await settle(editor.window)
+        let shownAfter = ((frames.all.first { $0 > answered } ?? answered) - start) / 1000
+        let longest = zip(frames.all.dropFirst(), frames.all).map { ($0 - $1) / 1000 }.max() ?? 0
+        let logged = editor.trials?.first?.logs.first?.count ?? 0
+        try require(logged == 200_000, "the script logged \(logged) characters")
+        let shown = RulesCheckKit.words(in: editor.resultsBox).first { $0.hasPrefix("xxx") } ?? ""
+        try require(
+            shown.count == ScriptWords.lineCharacters + 1 && shown.hasSuffix("…"),
+            "the results show \(shown.count) characters of the line")
+        let height = gtk_widget_get_height(editor.resultsBox)
+        try require(height > 0 && height < 300, "the results are \(height) px high")
+        try require(shownAfter < 3000, "Try It's results came in a frame \(shownAfter) ms after it was clicked")
+        note(
+            "a 200,000-character log line: shown as \(shown.count) characters, \(shownAfter) ms after Try It, "
+                + "\(height) px high; the longest time between frames \(longest) ms")
+    }
+
     /// Add Rule ▸ Script… on a live request: the editor over the Rules window, its match from the
     /// request, Try It On on that request.
     private func checkScriptFromARequest(_ traffic: Traffic) async throws {
@@ -608,4 +647,10 @@ extension SelfCheck {
         }
         note("sizes: \(widths.joined(separator: ", ")); \(pictures.joined(separator: ", "))")
     }
+}
+
+/// The times a window's frames ended.
+@MainActor
+private final class FrameTimes {
+    var all: [Int] = []
 }

@@ -935,14 +935,18 @@ final class ScriptEditor: SecondaryWindow {
             gtk_label_set_wrap(cast(part), 0)
             gtk_label_set_selectable(cast(part), 0)
             gtk_widget_set_valign(part, GTK_ALIGN_START)
-            let detail = label(trial.detail, trial.failed ? ["warning"] : [])
+            let detail = label(ScriptWords.shownDetail(trial.detail), trial.failed ? ["warning"] : [])
             gtk_widget_set_hexpand(detail, 1)
             gtk_box_append(cast(line), part)
             gtk_box_append(cast(line), detail)
             let one = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4)!
             gtk_box_append(cast(one), line)
             if !trial.logs.isEmpty {
-                gtk_box_append(cast(one), label(ScriptWords.shownLogs(trial.logs), ["monospace", "dim-label"]))
+                // Six lines at most, as wrapped, as on the Mac.
+                let logs = label(ScriptWords.shownLogs(trial.logs), ["monospace", "dim-label"])
+                gtk_label_set_lines(cast(logs), Int32(ScriptWords.logLines))
+                gtk_label_set_ellipsize(cast(logs), PANGO_ELLIPSIZE_END)
+                gtk_box_append(cast(one), logs)
             }
             gtk_box_append(cast(resultsBox), one)
         }

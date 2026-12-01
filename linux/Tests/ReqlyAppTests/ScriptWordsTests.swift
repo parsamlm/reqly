@@ -57,6 +57,26 @@ import Testing
         #expect(ScriptWords.requestGone == "The request isn't there anymore.")
     }
 
+    /// A line a script logged, however long, shows its first 500 characters and "…", as laying
+    /// out a whole body would hold the window up; a long error too.
+    @Test func cutsLongLogLinesShort() {
+        let long = String(repeating: "x", count: 200_000)
+        #expect(ScriptWords.shownLogs([long]) == String(repeating: "x", count: 500) + "…")
+        let fits = String(repeating: "y", count: 500)
+        #expect(ScriptWords.shownLogs([fits]) == fits)
+        // Long lines and more than six: six lines, each cut short, the sixth's "…" saying so.
+        let many = ScriptWords.shownLogs(Array(repeating: long, count: 8) + ["\(long)\n\(long)"])
+        let lines = many.split(separator: "\n")
+        #expect(lines.count == 6)
+        #expect(lines.allSatisfy { $0.count == 501 && $0.hasSuffix("…") && !$0.hasSuffix("……") })
+        // A log of 200,000 lines stops at six.
+        let tall = (1...200_000).map(String.init).joined(separator: "\n")
+        #expect(ScriptWords.shownLogs([tall]) == "1\n2\n3\n4\n5\n6…")
+        #expect(ScriptWords.shownLogs(["1\n2\n3\n4\n5\n6\n7", "8"]) == "1\n2\n3\n4\n5\n6…")
+        #expect(ScriptWords.shownDetail("Failed: Error: " + long).count == 501)
+        #expect(ScriptWords.shownDetail("Changed 1 header.") == "Changed 1 header.")
+    }
+
     /// The Script Reference, the Mac's, entry by entry.
     @Test func explainsWhatScriptsCanUse() {
         #expect(

@@ -66,12 +66,34 @@ enum ScriptWords {
     /// The most lines of `console.log` a trial's result shows, as on the Mac.
     static let logLines = 6
 
+    /// The most characters a line of a trial's result shows: a script may log a whole body, and
+    /// laying out megabytes would hold the window up.
+    static let lineCharacters = 500
+
     /// The lines a trial printed, as its result shows them: up to six, the sixth ending in "…"
-    /// when there were more.
+    /// when there were more, each cut short with "…" after 500 characters.
     static func shownLogs(_ logs: [String]) -> String {
-        let lines = logs.flatMap { $0.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) }
+        var lines: [String] = []
+        for log in logs where lines.count <= logLines {
+            for line in log.split(separator: "\n", maxSplits: logLines, omittingEmptySubsequences: false)
+            where lines.count <= logLines {
+                lines.append(shortened(line))
+            }
+        }
         guard lines.count > logLines else { return lines.joined(separator: "\n") }
-        return (lines.prefix(logLines - 1) + [lines[logLines - 1] + "…"]).joined(separator: "\n")
+        let last = lines[logLines - 1]
+        return (lines.prefix(logLines - 1) + [last.hasSuffix("…") ? last : last + "…"]).joined(separator: "\n")
+    }
+
+    /// What a trial found, as its result shows it, cut short with "…" after 500 characters, as a
+    /// script's error may carry a whole body.
+    static func shownDetail(_ detail: String) -> String {
+        shortened(detail[...])
+    }
+
+    private static func shortened(_ line: Substring) -> String {
+        guard line.count > lineCharacters else { return String(line) }
+        return String(line.prefix(lineCharacters)) + "…"
     }
 
     /// How many captured requests the script matches, from the requests offered to try it on,
