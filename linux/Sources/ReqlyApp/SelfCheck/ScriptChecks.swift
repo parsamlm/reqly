@@ -576,9 +576,10 @@ extension SelfCheck {
         let title = string(gtk_window_get_title(cast(editor.window))) ?? ""
         try require(title == "Edit Script", "a saved script's editor is “\(title)”")
         try require(editor.code == Self.throughReqly, "the saved script's code isn't in its editor")
-        rules.editRule(rule.id)
-        await settle(editor.window)
-        try await Task.sleep(for: .milliseconds(300))
+        // Edit… again, as Edit… does it, its draft awaited here: the editor opens or comes forward
+        // as the draft is handed over.
+        let again = try await session().ruleDraft(rule.id)
+        rules.edit(again)
         try require(app.scriptEditors.count == 1, "Edit… again opened \(app.scriptEditors.count) editors")
         let page = try present(rules.pages[.script], "no Scripts page")
         page.delete(rule.id)
