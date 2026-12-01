@@ -509,7 +509,25 @@ extension SelfCheck {
         try FakeInput.press("Escape", in: editor.window)
         await settle(editor.window)
         try require(!editor.isGone && gtk_widget_get_mapped(editor.window) != 0, "a second Escape closed the editor")
-        note("find: Ctrl+F, “1 of 2”, Ctrl+G, round, Shift+Ctrl+G, “Not found”; Escape closed only the bar")
+        // The bar's close button, named for screen readers, closes it too.
+        editor.openFind()
+        try await until("the find bar to open again") { gtk_search_bar_get_search_mode(cast(editor.searchBar)) != 0 }
+        await settle(editor.window)
+        let close = try present(
+            RulesCheckKit.button(ScriptWords.closeFind, in: editor.searchBar), "the find bar's close button has no name"
+        )
+        let tree = try await AccessibilityTree.read(depth: 70, children: 200)
+        try require(
+            tree.nodes.contains { $0.name == ScriptWords.closeFind }, "screen readers have nothing called “Close Find”")
+        emit(raw(close), "clicked")
+        try await until("Close Find to close the find bar") {
+            gtk_search_bar_get_search_mode(cast(editor.searchBar)) == 0
+        }
+        await settle(editor.window)
+        try require(gtk_widget_has_focus(editor.view) != 0, "Close Find didn't put the focus back in the code")
+        note(
+            "find: Ctrl+F, “1 of 2”, Ctrl+G, round, Shift+Ctrl+G, “Not found”; Escape closed only the bar; "
+                + "“Close Find” closed it too")
     }
 
     // MARK: - Through Reqly

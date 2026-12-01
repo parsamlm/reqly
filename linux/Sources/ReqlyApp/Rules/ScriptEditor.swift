@@ -155,6 +155,11 @@ final class ScriptEditor: SecondaryWindow {
         gtk_search_bar_set_child(cast(searchBar), clamp)
         gtk_search_bar_connect_entry(cast(searchBar), cast(searchEntry))
         gtk_search_bar_set_show_close_button(cast(searchBar), 1)
+        // GTK 4.14 gives the bar's close button no name screen readers can say.
+        if let close = Self.closeButton(under: searchBar) {
+            gtk_widget_set_tooltip_text(close, ScriptWords.closeFind)
+            setAccessibleLabel(close, ScriptWords.closeFind)
+        }
 
         // The match.
         methods = RuleWords.methodChoices(for: draft.method)
@@ -413,6 +418,21 @@ final class ScriptEditor: SecondaryWindow {
         g_bytes_unref(bytes)
         gtk_drop_down_set_factory(cast(dropDown), factory)
         g_object_unref(raw(factory))
+    }
+
+    /// The find bar's own close button, GTK's.
+    private static func closeButton(under root: Widget) -> Widget? {
+        var child = gtk_widget_get_first_child(root)
+        while let widget = child {
+            if typeName(raw(widget)) == "GtkButton", gtk_widget_has_css_class(widget, "close") != 0 {
+                return widget
+            }
+            if let found = closeButton(under: widget) {
+                return found
+            }
+            child = gtk_widget_get_next_sibling(widget)
+        }
+        return nil
     }
 
     private func addExamples() {
@@ -1003,7 +1023,10 @@ final class ScriptEditor: SecondaryWindow {
         guard !isGone else { return }
         let isShown = gtk_search_bar_get_search_mode(cast(searchBar)) != 0
         gtk_source_search_context_set_highlight(cast(searchContext), cBool(isShown))
-        if !isShown, gtk_widget_has_focus(searchEntry) != 0 || gtk_root_get_focus(cast(window)) == nil {
+        // The focus goes back to the code from the bar, its entry's text or its close button, as
+        // the bar hides.
+        let focus = gtk_root_get_focus(cast(window))
+        if !isShown, focus.map({ $0 == searchBar || gtk_widget_is_ancestor($0, searchBar) != 0 }) ?? true {
             gtk_widget_grab_focus(view)
         }
     }

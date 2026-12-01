@@ -129,6 +129,9 @@ enum ScriptWords {
         "Each run has 1 second, and can't reach files or the network. A script that fails leaves the traffic as it "
         + "was."
 
+    /// The find bar's close button's name.
+    static let closeFind = "Close Find"
+
     /// The find bar's words: where the match the caret is on is among them all, or that there's
     /// none, or nothing while there's nothing to find or the count isn't known yet.
     static func found(position: Int, count: Int, locale: Locale = .current) -> String {
