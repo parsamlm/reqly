@@ -4,7 +4,8 @@ import GtkBinding
 
 /// A JSON or protobuf body as a tree, as the Mac's: each node's key, its value in code's colors,
 /// and its type, a row each, which a screen reader reads as one, with how deep it is and whether
-/// it's open. The rows are GTK's tree list,
+/// it's open: the tree item that has the keyboard's focus in each row says all three. The rows are
+/// GTK's tree list,
 /// whose nodes' children are made as they open; the root and its children start open, as
 /// ``TreeRows`` has it. "Filter keys and values" keeps the nodes it matches and those above them,
 /// open. Choosing a row shows its path, such as `days[0].high`, with Copy Path and Copy Value,
@@ -64,7 +65,13 @@ final class TreeView {
         gtk_widget_set_visible(noMatches, 0)
 
         let factory = gtk_signal_list_item_factory_new()!
-        list = gtk_list_view_new(cast(selection), factory)
+        // A tree to screen readers, whose rows are its items, as each row's expander is: see bind.
+        list = makeWidget(gtk_list_view_get_type(), role: GTK_ACCESSIBLE_ROLE_TREE)
+        // The list takes references of its own, in place of the ones they were made with.
+        gtk_list_view_set_model(cast(list), cast(selection))
+        g_object_unref(raw(selection))
+        gtk_list_view_set_factory(cast(list), factory)
+        g_object_unref(raw(factory))
         gtk_list_view_set_tab_behavior(cast(list), GTK_LIST_TAB_ITEM)
         setAccessibleLabel(list, "Tree")
         scroller = namedScroller("Tree")
@@ -102,7 +109,9 @@ final class TreeView {
         }
 
         connect(factory, "setup") { (arguments: Arguments) in
-            let expander = gtk_tree_expander_new()!
+            // The expander is what GTK gives the keyboard's focus in the row, so it's the tree's
+            // item, rather than the button GTK makes it, whose level screen readers never say.
+            let expander = makeWidget(gtk_tree_expander_get_type(), role: GTK_ACCESSIBLE_ROLE_TREE_ITEM)
             let row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8)!
             gtk_widget_add_css_class(row, "tree-row")
             // Widths in characters, which shrink in a narrow pane, a deep node's key and type
@@ -287,12 +296,11 @@ final class TreeView {
             }
         gtk_widget_add_css_class(value, style)
         gtk_widget_set_tooltip_text(type, node.typeName)
-        gtk_list_item_set_accessible_label(item, TreeRows.words(node))
-        // The row says how deep it is and whether it's open, which the expander in it says only
-        // of itself, so screen readers hear it with the row's words.
-        if let widget = gtk_widget_get_parent(expander) {
-            setAccessibleProperty(widget, GTK_ACCESSIBLE_PROPERTY_LEVEL, .int(Int32(node.depth + 1)))
-        }
+        // The expander, which has the keyboard's focus, says the row's words, how deep it is and
+        // whether it's open, as one tree item. GTK has it labelled by the row in it, whose words
+        // run together without the commas, which would come before the label.
+        gtk_accessible_reset_relation(cast(expander), GTK_ACCESSIBLE_RELATION_LABELLED_BY)
+        setAccessibleLabel(expander, TreeRows.words(node))
         unbind(item)
         showOpen(item, row)
         let handler = connect(raw(row), "notify::expanded", whileAlive: raw(item)) { [weak self] in
@@ -306,10 +314,17 @@ final class TreeView {
         g_signal_handler_disconnect(raw(row), handler)
     }
 
-    /// Whether a row that holds something is open, on its list item's widget, as the sidebar's
-    /// sections say it; a row that holds nothing says neither.
+    /// How deep a row is, and whether a row that holds something is open, on its expander, the
+    /// tree item that has the keyboard's focus, as the sidebar's sections say it; a row that holds
+    /// nothing says neither. The level is the tree's, the root's 1, in place of the one GTK gives
+    /// the expander, which Step 4's VM round found one more than that, and its description says
+    /// it, such as "Level 2", since GTK 4.14 hands screen readers no item's level.
     private func showOpen(_ item: OpaquePointer, _ row: OpaquePointer) {
-        guard let widget = gtk_list_item_get_child(item).flatMap({ gtk_widget_get_parent($0) }) else { return }
+        guard let widget = gtk_list_item_get_child(item), let id = Self.id(of: row) else { return }
+        let level = tree.node(id).depth + 1
+        setAccessibleProperty(widget, GTK_ACCESSIBLE_PROPERTY_LEVEL, .int(Int32(level)))
+        // GTK 4.14 tells screen readers no item's level, so its words say it too.
+        setAccessibleDescription(widget, TreeRows.level(level))
         if gtk_tree_list_row_is_expandable(row) != 0 {
             // A state that may be undefined takes a number, rather than a yes or no.
             let isOpen: Int32 = gtk_tree_list_row_get_expanded(row) != 0 ? 1 : 0

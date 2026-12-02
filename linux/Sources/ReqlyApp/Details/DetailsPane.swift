@@ -105,6 +105,8 @@ final class DetailsPane {
     let commentField: Widget
     /// The Request and Response pages' bodies, kept while the request shows.
     private(set) var bodies: [MessagePart: BodyView] = [:]
+    /// The Messages page, as built for the request shown: see MessagesPage.swift.
+    var messagesPage: MessagesPage?
     /// How many times the pane has read a request's details, which the self-check counts.
     private(set) var reads = 0
     let model: SessionModel
@@ -414,6 +416,7 @@ final class DetailsPane {
             g_object_ref(raw(widget))
         }
         bodies = [:]
+        messagesPage = nil
         for box in contents.values {
             DetailsBlocks.empty(box)
         }

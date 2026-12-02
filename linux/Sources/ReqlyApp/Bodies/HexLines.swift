@@ -5,9 +5,19 @@ import Foundation
 /// ASCII. Each line is text a screen reader reads as it is, such as
 /// `000010  48 54 54 50 2F 31 2E 31  20 32 30 30 20 4F 4B 0D  HTTP/1.1 200 OK.`
 enum HexLines {
-    /// A line has 16 bytes, or 8 when 16 don't fit.
+    /// A line has 16 bytes, or 8 when 16 don't fit, or 4 when 8 don't, as in the narrowest
+    /// details with the desktop's monospace font.
     static let wide = 16
     static let narrow = 8
+    static let narrowest = 4
+    /// Each length a line may have, the longest first.
+    static let lengths = [wide, narrow, narrowest]
+
+    /// The longest line whose width, as `width` measures a line of so many bytes, fits in
+    /// `room`, or the shortest when none does, whose lines then scroll sideways.
+    static func perLine(fitting room: Int32, width: (Int) -> Int32) -> Int {
+        lengths.first { width($0) <= room } ?? narrowest
+    }
 
     static func count(size: Int, perLine: Int) -> Int {
         (size + perLine - 1) / perLine

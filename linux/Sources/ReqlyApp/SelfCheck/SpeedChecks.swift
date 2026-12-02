@@ -191,7 +191,7 @@ private final class SpeedMeter {
         check.note("5 s after Clear, Reqly holds \(held / 1_024) MB of the \(took / 1_024) MB the requests took")
         try check.require(
             held * 5 <= took * 4, "5 s after Clear, Reqly holds \(held / 1_024) MB of the \(took / 1_024) MB")
-        guard ProcessInfo.processInfo.environment["MALLOC_ARENA_MAX"] == nil, let arenas = Memory.arenas() else {
+        guard !Malloc.capsArenas(ProcessInfo.processInfo.environment), let arenas = Memory.arenas() else {
             return
         }
         check.note("malloc's arenas: \(arenas), of at most \(Malloc.arenas)")

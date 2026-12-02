@@ -373,7 +373,12 @@ extension SelfCheck {
         let cityRow = treeRead.subtree { $0.role == "frame" && $0.name == BodyPage.title }.first {
             $0.name == #"city, "Tehran", string"#
         }
-        try require(cityRow != nil, "AT-SPI doesn't read the city row as one")
+        try require(
+            cityRow != nil,
+            "AT-SPI doesn't read the city row as one: "
+                + treeRead.subtree { $0.role == "frame" && $0.name == BodyPage.title }.filter {
+                    $0.role.hasPrefix("tree") || $0.role.hasPrefix("list")
+                }.prefix(12).map(\.line).joined(separator: " | "))
         note("    AT-SPI reads a row as one: a \(cityRow?.role ?? "") “\(cityRow?.name ?? "")”")
         // A row that holds something says whether it's open, and every row how deep it is.
         let treeRows = treeRead.subtree { $0.role == "frame" && $0.name == BodyPage.title }
@@ -384,8 +389,16 @@ extension SelfCheck {
         try require(
             cityRow?.has("expandable") == false && cityRow?.has("expanded") == false,
             "AT-SPI reads city, which holds nothing, as \(cityRow?.line ?? "")")
-        let levels = [cityRow, daysRow].map { $0?.attributes["level"] ?? "none" }
-        note("    AT-SPI: days “expandable, expanded”, city neither; their levels \(levels.joined(separator: " and "))")
+        // Each is a tree item, which says how deep it is: in its description, as GTK 4.14 hands
+        // screen readers no item's level, and as a level where GTK does.
+        let levels = [cityRow, daysRow].map { $0?.description ?? "" }
+        try require(
+            levels == ["Level 2", "Level 2"] && cityRow?.role == "tree item" && daysRow?.role == "tree item",
+            "AT-SPI reads city and days as \(cityRow?.line ?? "nothing") and \(daysRow?.line ?? "nothing")")
+        let given = [cityRow, daysRow].map { $0?.attributes["level"] ?? "none" }
+        note(
+            "    AT-SPI: tree items, days “expandable, expanded”, city neither; both say “Level 2”, and their level "
+                + "attributes are \(given.joined(separator: " and "))")
         tree.setFilter("rain")
         try await until("the filter to keep 4 rows") { tree.kept != nil && tree.rowCount == 4 }
         let kept = (0..<tree.rowCount).compactMap { tree.node(at: $0) }.map { presented.tree?.node($0).label ?? "" }
@@ -469,13 +482,19 @@ extension SelfCheck {
             named != nil && read != nil, "AT-SPI doesn't read the first hex line: \(own.prefix(60).map(\.line))")
         note("    pictures: \(try await pictures(of: page, "json-hex"))")
 
-        // Narrow, a line has 8 bytes.
+        // Narrow, a line has 8 bytes, or 4 where 8 don't fit, and fits.
         page.resize(width: 400)
-        try await until("hex lines of 8 bytes", seconds: 5) { hex.perLine == 8 && !hex.isReading }
+        try await until("hex lines of fewer bytes", seconds: 5) { hex.perLine < HexLines.wide && !hex.isReading }
         await settlePage()
         let narrow = hex.shownLines.first ?? ""
-        try require(narrow == "000000  7B 22 63 69 74 79 22 3A  {\"city\":", "a narrow first line is “\(narrow)”")
-        note("    400 pixels wide: “\(narrow)”; pictures: \(try await pictures(of: page, "json-hex-narrow"))")
+        let narrowFirst = HexLines.line(
+            at: 0, Array(Self.forecast.utf8.prefix(hex.perLine)), perLine: hex.perLine, size: hex.size)
+        try require(narrow == narrowFirst, "a narrow first line is “\(narrow)”, not “\(narrowFirst)”")
+        try require(
+            hex.linesFit,
+            "400 pixels wide, a line of \(hex.perLine) bytes, \(hex.lineWidth(hex.perLine)) px, doesn't fit")
+        let narrowPictures = try await pictures(of: page, "json-hex-narrow")
+        note("    400 pixels wide: “\(narrow)”, which fits; pictures: \(narrowPictures)")
         // The summary still shows whole beside "Body", as the details narrow to about this.
         let summary = string(gtk_label_get_text(cast(view.summary))) ?? ""
         try require(
@@ -794,20 +813,21 @@ extension SelfCheck {
         try require(read.prefix(3) == lines.prefix(3), "AT-SPI reads the hex lines as \(read.prefix(3))")
         note("    pictures: \(try await pictures(of: page, "bytes"))")
         // The desktop's monospace font at twice the size, which the lines show in from libadwaita
-        // 1.7: 8 bytes a line, and 16 again as it goes back.
+        // 1.7: 8 or 4 bytes a line, and 16 again as it goes back.
         guard LibraryVersion.adwaita(atLeast: 7) else { return }
         let settings = g_settings_new("org.gnome.desktop.interface")!
         defer { g_object_unref(raw(settings)) }
         g_settings_set_string(settings, "monospace-font-name", "Monospace 22")
         defer { g_settings_reset(settings, "monospace-font-name") }
-        try await until("8 bytes a line in the desktop's monospace font at 22", seconds: 5) {
-            hex.perLine == HexLines.narrow
+        try await until("fewer bytes a line in the desktop's monospace font at 22", seconds: 5) {
+            hex.perLine < HexLines.wide
         }
+        let large = hex.perLine
         g_settings_reset(settings, "monospace-font-name")
         try await until("16 bytes a line again in the desktop's own monospace font", seconds: 5) {
             hex.perLine == HexLines.wide
         }
-        note("    the desktop's monospace font at 22: 8 bytes a line, then 16 again as it goes back")
+        note("    the desktop's monospace font at 22: \(large) bytes a line, then 16 again as it goes back")
     }
 
     // MARK: - The mode chosen
