@@ -1240,7 +1240,7 @@ final class MainWindow {
 
     /// The monitor's work area, without the desktop's panels, where X11 says what it is, and the
     /// whole monitor elsewhere, as on Wayland: the first monitor's, since the window has none yet.
-    private static func workArea() -> (width: Int, height: Int) {
+    static func workArea() -> (width: Int, height: Int) {
         guard let display = gdk_display_get_default(), let monitors = gdk_display_get_monitors(display),
             let monitor = g_list_model_get_item(monitors, 0)
         else { return (1200, 760) }

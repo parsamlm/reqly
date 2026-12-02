@@ -14,7 +14,7 @@ extension SelfCheck {
     /// The Rules window: its kinds and pages; a kind turned on with no rules opens it, but Slow
     /// Network; each kind made in its editor, as you'd type it, the match count following, then
     /// fetched through Reqly: Map Local from a file, Block with a status and by closing, Map
-    /// Remote, Rewrite's status, header and body; Scripts' placeholder; the list's switch,
+    /// Remote, Rewrite's status, header and body; Scripts' editor opening; the list's switch,
     /// Duplicate, Move, a drag, Delete and Undo, with a change made before Undo kept; Enter edits;
     /// Overview's rules with their icons; a rule from a file window's request; a newer rules file
     /// and an unreadable one; the window and an editor at 360 px. GTK warns of nothing meanwhile.
@@ -185,7 +185,7 @@ extension SelfCheck {
     }
 
     /// Map Local from a file, Block with a status and by closing, Map Remote and Rewrite, each made
-    /// in its editor and fetched through Reqly; Breakpoint's choices; Scripts' placeholder.
+    /// in its editor and fetched through Reqly; Breakpoint's choices; Scripts' editor.
     private func checkEachKind(_ traffic: Traffic) async throws {
         let server = traffic.server
         let client = traffic.client
@@ -310,16 +310,19 @@ extension SelfCheck {
         try require(
             model.rules?.set.rules.contains { $0.kind == .breakpoint } == false, "Escape saved the breakpoint")
 
-        // Scripts have an editor of their own, which isn't here yet.
+        // Scripts have an editor of their own, a window over the Rules window: the scripts part
+        // checks it.
         let scripts = try await openRules(on: .script)
         emit(raw(scripts.addButton), "clicked")
-        try await until("the script editor's placeholder") { visibleDialog(over: scripts.window) != nil }
-        let placeholder = try present(visibleDialog(over: scripts.window), "no placeholder")
-        let heading = string(adw_alert_dialog_get_heading(cast(placeholder))) ?? ""
-        try require(heading == "The Script Editor Comes Later", "the placeholder says “\(heading)”")
-        await settle(scripts.window)
-        adw_dialog_close(cast(placeholder))
-        try await until("the placeholder to close", seconds: 5) { visibleDialog(over: scripts.window) == nil }
+        try await until("the script editor") {
+            self.app.scriptEditors.contains { gtk_widget_get_mapped($0.window) != 0 }
+        }
+        let scriptEditor = try present(app.scriptEditors.first, "no script editor")
+        let heading = string(gtk_window_get_title(cast(scriptEditor.window))) ?? ""
+        try require(heading == "New Script", "the script editor's title is “\(heading)”")
+        await settle(scriptEditor.window)
+        scriptEditor.close()
+        try await until("the script editor to close", seconds: 5) { scriptEditor.isGone }
         note("Breakpoint: Request, Response or Both, Both first; Escape cancelled; Scripts: “\(heading)”")
     }
 
