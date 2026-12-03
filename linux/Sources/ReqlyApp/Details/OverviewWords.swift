@@ -39,7 +39,9 @@ struct OverviewWords: Hashable {
     var rules: DetailsSection?
     /// The kind of each of ``rules``' rows, for its icon.
     var ruleKinds: [RuleKind]
-    /// Each script's lines, under the script's name and the part it ran on.
+    /// Each script's lines, under the script's name and the part it ran on, as the script
+    /// editor's Try It shows them: up to six, each cut short after 500 characters, as a script
+    /// may log a whole body, and laying out megabytes beside the list would hold the window up.
     var scripts: [DetailsRow]
     var sections: [DetailsSection]
 
@@ -59,7 +61,7 @@ struct OverviewWords: Hashable {
         scripts = exchange.scriptOutput.map {
             DetailsRow(
                 name: "\($0.rule) · \($0.part == .request ? "onRequest" : "onResponse")",
-                value: $0.lines.joined(separator: "\n"), isCode: true)
+                value: ScriptWords.shownLogs($0.lines), isCode: true)
         }
 
         var request = [DetailsRow(name: "Method", value: exchange.request.method)]
