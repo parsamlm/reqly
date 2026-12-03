@@ -54,6 +54,7 @@ extension SelfCheck {
                 ("Save and the Rules window's changes", { try await self.checkSaveKeepsRulesChanges() }),
                 ("Save, then closed at once", { try await self.checkSaveThenClose(traffic) }),
                 ("a script that fails", { try await self.checkFailingScript(traffic) }),
+                ("a long log in Overview", { try await self.checkLongLogInOverview(traffic) }),
                 ("the editor's keys", { try await self.checkScriptKeys() }),
                 ("the editor's sizes", { try await self.checkScriptSizes() }),
                 ("a script from a request", { try await self.checkScriptFromARequest(traffic) }),
@@ -713,6 +714,74 @@ extension SelfCheck {
         let failure = words.first { $0.contains("broken on purpose") }
         try require(failure != nil, "Overview doesn't say why the script failed: \(words)")
         note("a failing script, saved with Ctrl+Return: /text went as it was; Overview says “\(failure ?? "")”")
+    }
+
+    /// A saved script that logs a 200,000-character line: the request's Overview, beside the list,
+    /// shows it cut short, as Try It does, and doesn't hold the window up laying it out (whole,
+    /// it held GTK 4.14 up for minutes).
+    private func checkLongLogInOverview(_ traffic: Traffic) async throws {
+        let (_, editor) = try await newScriptEditor()
+        let port = traffic.server.port
+        RulesCheckKit.type("127.0.0.1:\(port)", in: editor.hostEntry)
+        RulesCheckKit.type("/json", in: editor.pathEntry)
+        RulesCheckKit.type("Long Log", in: editor.nameEntry)
+        put("function onRequest(request) {\n  console.log(\"x\".repeat(200000));\n}\n", in: editor)
+        try await waitForNoProblems(editor, "the long log")
+        try await until("Save to be on") { gtk_widget_get_sensitive(editor.saveButton) != 0 }
+        emit(raw(editor.saveButton), "clicked")
+        try await until("Save to close the editor", seconds: 10) {
+            editor.isGone && self.model.rules?.set.rules.contains { $0.name == "Long Log" } == true
+        }
+        let session = try await session()
+        let before = Set(await session.rowIDs().ids)
+        let answer = try await traffic.client.send(traffic.server.url(.json))
+        let ids = model.rules?.set.rules.filter { $0.name == "Long Log" }.map(\.id) ?? []
+        await session.removeRules(ids)
+        model.rules = await session.rules()
+        try require(answer.status == 200, "/json answered \(answer.status) through the long log's script")
+        // Only a row that wasn't there before: the session has an earlier /json.
+        let summary = try await newestRequest(session) {
+            !before.contains($0.id) && $0.path == "/json" && $0.port == port && $0.status == 200
+        }
+        // Wide enough for the details beside the list, where the line was laid out whole.
+        var width: Int32 = 0
+        var height: Int32 = 0
+        gtk_window_get_default_size(cast(window.window), &width, &height)
+        defer { gtk_window_set_default_size(cast(window.window), width, height) }
+        gtk_window_set_default_size(cast(window.window), 1280, 760)
+        try await until("the details to show beside the list", seconds: 5) {
+            gtk_widget_get_width(self.window.window) > 1260
+                && adw_navigation_split_view_get_collapsed(self.window.inner) == 0
+        }
+        let watch = ThreadWatch()
+        watch.start()
+        defer { watch.stop() }
+        let start = monotonicMicroseconds()
+        window.list.select(id: summary.id)
+        window.details.show(page: .overview)
+        defer { window.list.select(id: nil) }
+        try await until("Overview to show the request") {
+            self.window.details.shown == summary.id && self.window.details.isBuilt(.overview)
+        }
+        await settle()
+        let waits = watch.waits(from: start)
+        let box = try present(window.details.pages[.overview], "Overview has no box")
+        let label = try present(
+            RulesCheckKit.descendants(of: box).first {
+                typeName(raw($0)) == "GtkLabel" && (string(gtk_label_get_text(cast($0))) ?? "").hasPrefix("xxx")
+            }, "Overview doesn't show the long log")
+        let shown = string(gtk_label_get_text(cast(label))) ?? ""
+        try require(
+            shown.count == ScriptWords.lineCharacters + 1 && shown.hasSuffix("…"),
+            "Overview shows \(shown.count) characters of the line")
+        let labelHeight = gtk_widget_get_height(label)
+        try require(
+            gtk_widget_get_mapped(label) != 0 && labelHeight > 0 && labelHeight < 300,
+            "Overview's log is \(labelHeight) px high")
+        try require(waits.longest < 500, "Overview of the long log kept the window waiting \(Int(waits.longest)) ms")
+        note(
+            "a saved script's 200,000-character log line: Overview beside the list shows \(shown.count) characters, "
+                + "\(labelHeight) px high; \(waits)")
     }
 
     // MARK: - Keys and sizes
