@@ -34,11 +34,14 @@ try {
     $triple = if ($Arch -eq 'arm64') { 'aarch64-unknown-windows-msvc' } else { 'x86_64-unknown-windows-msvc' }
 
     # GRDB finds sqlite3.h in the bundled source and sqlite3.lib in the build folder, and NIOSSL
-    # finds CNIOBoringSSLAsm.lib in its own. Windows PowerShell takes a native program's warnings on
-    # stderr for errors, so only its exit code counts.
+    # finds CNIOBoringSSLAsm.lib in its own. A newer Visual Studio than Swift's Clang, as GitHub's
+    # machines now have (MSVC 14.52 asks for Clang 22), refuses to build BoringSSL's C++ unless
+    # told the mismatch is fine. Windows PowerShell takes a native program's warnings on stderr
+    # for errors, so only its exit code counts.
     $ErrorActionPreference = 'Continue'
     swift $Command --package-path $packagePath --triple $triple `
-        -Xcc "-I$root\windows\third-party\sqlite" -Xswiftc "-L$sqlite" -Xswiftc "-L$boringssl" @Rest
+        -Xcc "-I$root\windows\third-party\sqlite" -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH `
+        -Xswiftc "-L$sqlite" -Xswiftc "-L$boringssl" @Rest
     $code = $LASTEXITCODE
 }
 finally {
