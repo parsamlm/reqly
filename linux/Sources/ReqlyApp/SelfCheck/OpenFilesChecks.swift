@@ -44,6 +44,7 @@ extension SelfCheck {
         let two = try ChildRun(second.arguments() + ["--app-id", id, mac.path])
         defer { two.stop() }
         let secondStatus = await two.wait()
+        noteCrash(secondStatus, of: second, as: "the launch with Mac 1.0.reqly")
         try require(
             secondStatus == 0, "the launch with Mac 1.0.reqly ended with \(secondStatus.map(String.init) ?? "a signal")"
         )
@@ -59,11 +60,13 @@ extension SelfCheck {
         let three = try ChildRun(third.arguments() + ["--app-id", id])
         defer { three.stop() }
         let thirdStatus = await three.wait()
+        noteCrash(thirdStatus, of: third, as: "the launch without files")
         try require(
             thirdStatus == 0, "the launch without files ended with \(thirdStatus.map(String.init) ?? "a signal")")
         note("a launch without files, \(three.identifier), quit with status 0")
 
         let firstStatus = await one.wait()
+        noteCrash(firstStatus, of: first, as: "the first Reqly")
         let lines = (try? String(contentsOf: report, encoding: .utf8)) ?? ""
         for line in lines.split(separator: "\n").dropFirst() {
             note("first Reqly: \(line.trimmingCharacters(in: .whitespaces))")

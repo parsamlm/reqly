@@ -18,6 +18,8 @@ struct ChildFiles {
     /// The restore file Reqly keeps beside the stand-in when the command line names none.
     var standInsOwnRestoreFile: URL { folder.appending(path: "ProxySettings-Restore.json") }
     var sessions: URL { folder.appending(path: "Sessions") }
+    /// What its log has, or nothing when it has none.
+    var log: String { (try? String(contentsOf: folder.appending(path: "Reqly.log"), encoding: .utf8)) ?? "" }
 
     /// Its command line: its files and stand-ins, with its log unless `logs` is false, so its
     /// standard error stays where it was started with, and with ``restoreFile`` unless
@@ -132,12 +134,27 @@ extension SelfCheck {
         let lines = ((try? String(contentsOf: report, encoding: .utf8)) ?? "").split(separator: "\n").dropFirst()
             .map(String.init)
         guard status == 0 else {
+            if let crash = noteCrash(status, of: files, as: "the copy") {
+                let said = ([crash.reason] + lines).joined(separator: " | ")
+                throw Failure("the copy of Reqly, \(copy.identifier), crashed: \(said)")
+            }
             let ending = status.map { "status \($0)" } ?? "a signal, or its time limit of \(seconds) s"
-            let log = (try? String(contentsOf: files.folder.appending(path: "Reqly.log"), encoding: .utf8)) ?? ""
             throw Failure(
                 "the copy of Reqly, \(copy.identifier), ended with \(ending): "
-                    + (lines + log.split(separator: "\n").suffix(5).map(String.init)).joined(separator: " | "))
+                    + (lines + files.log.split(separator: "\n").suffix(5).map(String.init)).joined(separator: " | "))
         }
         return lines
+    }
+
+    /// When a signal ended a copy of Reqly and its log has Swift's report of the crash, notes why
+    /// it crashed and the crashed thread's first frames, each after `name`, so the part's failure
+    /// says where, and returns the report.
+    @discardableResult
+    func noteCrash(_ status: Int32?, of files: ChildFiles, as name: String) -> CrashReport? {
+        guard status == nil, let crash = CrashReport(log: files.log) else { return nil }
+        for line in crash.lines {
+            note("\(name)'s crash: \(line)")
+        }
+        return crash
     }
 }
