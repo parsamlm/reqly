@@ -32,6 +32,22 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         case reverse(ReverseRoute)
     }
 
+    /// Makes the generic handlers every HTTP/1 connection has, once, before connections come.
+    ///
+    /// Swift's runtime makes a generic class's metadata the first time it's used. When several
+    /// event loops first use `HTTPDecoder<In, Out>` at once, as a burst of new connections to a
+    /// Reqly that has had none does, one may check `ByteToMessageHandler`'s requirement on the
+    /// decoder's metadata while another is still finishing it, and Swift 6.4's runtime on Linux
+    /// then follows that root class's superclass, which is null, and crashes. Made here, on one
+    /// thread, before the proxy listens, the metadata is complete before any event loop asks.
+    static let handlersAreMade: Void = {
+        _ = ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes))
+        _ = ByteToMessageHandler(
+            HTTPResponseDecoder(leftOverBytesStrategy: .forwardBytes, informationalResponseStrategy: .forward))
+        _ = HTTPResponseEncoder()
+        _ = HTTPRequestEncoder()
+    }()
+
     /// Sets up a new connection to Reqly's proxy port.
     static func configure(_ channel: any Channel, engine: EngineContext) throws {
         let id = engine.makeConnectionID()

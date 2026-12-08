@@ -238,6 +238,7 @@ final class SentExchange {
 
     /// Connects to the server and sends the whole request, framed for its body as it is now.
     private func send(_ head: HTTPRequestHead, body: Data, to destination: Destination) {
+        _ = ClientConnectionHandler.handlersAreMade
         guard !isFinished else { return }
         if !plan.responseScripts.isEmpty {
             scriptRequest = ScriptRequest(head, destination: destination, body: body)
