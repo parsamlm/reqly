@@ -94,11 +94,28 @@ public struct ClientIdentity: Sendable {
     public init(serialized: Data, hosts: [HostPattern]) throws(Problem) {
         guard
             let list = try? PropertyListSerialization.propertyList(from: serialized, format: nil) as? [String: Any],
-            let certificates = list["chain"] as? [Data], let keyData = list["key"] as? Data,
+            let certificates = Self.chain(in: list), let keyData = list["key"] as? Data,
             let chain = try? certificates.map({ try NIOSSLCertificate(bytes: [UInt8]($0), format: .der) }),
             let key = try? NIOSSLPrivateKey(bytes: [UInt8](keyData), format: .der)
         else { throw .unreadable }
         try self.init(chain: chain, key: key, hosts: hosts)
+    }
+
+    /// The certificates' DER in a property list ``serialized`` made: an array under "chain", or
+    /// on Linux, one under "chain0", "chain1" and on.
+    private static func chain(in list: [String: Any]) -> [Data]? {
+        if let chain = list["chain"] as? [Data] {
+            return chain
+        }
+        #if os(Linux)
+            var chain: [Data] = []
+            while let certificate = list["chain\(chain.count)"] as? Data {
+                chain.append(certificate)
+            }
+            return chain.isEmpty ? nil : chain
+        #else
+            return nil
+        #endif
     }
 
     private init(chain: [NIOSSLCertificate], key: NIOSSLPrivateKey, hosts: [HostPattern]) throws(Problem) {
@@ -120,10 +137,21 @@ public struct ClientIdentity: Sendable {
     /// The certificate chain and the private key, in a property list, for keeping in the Keychain.
     public var serialized: Data {
         get throws {
-            let list: [String: Any] = [
-                "chain": try chain.map { Data(try $0.toDERBytes()) },
-                "key": Data(try key.derBytes),
-            ]
+            #if os(Linux)
+                // An array in a property list fails to write in a program with Swift's runtime
+                // linked in, as Linux's release is ("property lists cannot contain objects of type
+                // 'Not A Type'"), so each certificate has a key of its own. Secrets never leave the
+                // computer that wrote them, so no other system reads these.
+                var list: [String: Data] = ["key": Data(try key.derBytes)]
+                for (index, certificate) in chain.enumerated() {
+                    list["chain\(index)"] = Data(try certificate.toDERBytes())
+                }
+            #else
+                let list: [String: Any] = [
+                    "chain": try chain.map { Data(try $0.toDERBytes()) },
+                    "key": Data(try key.derBytes),
+                ]
+            #endif
             return try PropertyListSerialization.data(fromPropertyList: list, format: .binary, options: 0)
         }
     }

@@ -195,7 +195,7 @@ extension SessionHost {
         case .checkUpstreamProxy(let proxy, let port):
             return Reply.result(["problem": checkUpstreamProxy(proxy.draft, proxyPort: port)])
         case .setUpstreamProxy(let wire, let port):
-            return Reply.result(WireConnections(try setUpstreamProxy(wire.draft, proxyPort: port)))
+            return Reply.result(WireConnections(try await setUpstreamProxy(wire.draft, proxyPort: port)))
         case .newReverseProxy(let port):
             return Reply.result(WireReverseProxy(newReverseProxy(proxyPort: port)))
         case .checkReverseProxy(let wire, let port):
@@ -209,7 +209,7 @@ extension SessionHost {
         case .checkHosts(let text):
             return Reply.result(WireHostsCheck(checkHosts(text)))
         case .addClientCertificate(let files, let password, let hosts):
-            let state = try addClientCertificate(
+            let state = try await addClientCertificate(
                 files: files.map { URL(fileURLWithPath: $0) }, password: password, hosts: hosts)
             return Reply.result(WireConnections(state))
         case .setClientCertificateHosts(let id, let hosts):
@@ -217,7 +217,7 @@ extension SessionHost {
         case .setClientCertificateOn(let id, let isOn):
             return Reply.result(WireConnections(setClientCertificateOn(id, isOn: isOn)))
         case .removeClientCertificate(let id):
-            return Reply.result(WireConnections(removeClientCertificate(id)))
+            return Reply.result(WireConnections(await removeClientCertificate(id)))
         case .decide(let id, let changes):
             // The changes go onto the held message as you're editing it. With none, it stops.
             let id = ExchangeID(rawValue: id)
