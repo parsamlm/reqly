@@ -222,7 +222,7 @@ extension SelfCheck {
         try require(
             shown == welcome.dialog && WelcomeDialog.current === welcome,
             "once Set Up HTTPS closed, \(shown.map { typeName(raw($0)) } ?? "no dialog") shows")
-        try await until("HTTPS set up", seconds: 10) { welcome.steps[1].action == .tag("Trusted") }
+        try await until("HTTPS set up", seconds: 10) { welcome.steps[1].action == .tag("Installed") }
         try await expectSteps(welcome, [.done, .done, .next], focus: "Choose Hosts…")
         note("Set Up HTTPS… opens over Welcome, and sets HTTPS up there; then step 3 is next")
 

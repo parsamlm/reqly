@@ -140,7 +140,7 @@ enum WelcomeWords {
                 problem: facts.isTrusted ? nil : facts.httpsProblem, action: .button("Set Up HTTPS…"))
             if facts.isTrusted {
                 step.progress = .done
-                step.action = .tag("Trusted")
+                step.action = .tag("Installed")
             } else if facts.sessionFailed {
                 // Setting HTTPS up needs the session.
                 step.action = .none

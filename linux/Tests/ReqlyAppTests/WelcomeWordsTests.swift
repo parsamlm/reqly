@@ -82,7 +82,7 @@ import Testing
         #expect(step.problem == "You didn't unlock your keyring." && step.action == .button("Set Up HTTPS…"))
         facts.https = .trusted
         step = WelcomeWords.step(.https, facts)
-        #expect(step.action == .tag("Trusted") && step.problem == nil && step.progress == .done)
+        #expect(step.action == .tag("Installed") && step.problem == nil && step.progress == .done)
     }
 
     /// The hosts' step waits for HTTPS, then offers Choose Hosts…, then says how many.
