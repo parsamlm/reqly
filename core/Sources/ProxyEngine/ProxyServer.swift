@@ -235,6 +235,7 @@ public actor ProxyServer {
 
     private func bind(host: String, port: Int) async throws -> any Channel {
         let engine = self.engine
+        _ = ClientConnectionHandler.handlersAreMade
         do {
             return try await ServerBootstrap(group: group)
                 .serverChannelOption(.backlog, value: 256)

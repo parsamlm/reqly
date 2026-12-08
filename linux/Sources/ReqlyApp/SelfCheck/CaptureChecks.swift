@@ -428,6 +428,7 @@ extension SelfCheck {
         note("Reqly \(child.identifier) captures on port \(port ?? 0), its stand-in pointing at it")
         child.send(SIGTERM)
         let status = await child.wait()
+        noteCrash(status, of: files, as: "Reqly \(child.identifier)")
         try require(status == 0, "SIGTERM ended it with \(status.map(String.init) ?? "a signal")")
         try require(try hasYourSettings(files.standIn), "the stand-in isn't as it was")
         try require(!FileManager.default.fileExists(atPath: files.restoreFile.path), "the restore file is still there")
@@ -669,7 +670,9 @@ extension SelfCheck {
             .split(separator: "\n").filter { !$0.hasPrefix("libEGL ") }
         let complaints = log.filter { $0.contains("-CRITICAL **") || $0.contains("-WARNING **") }
         let ending = status.map { "status \($0)" } ?? "a signal"
-        note("    it ended with \(ending); its log: \(log.joined(separator: " | "))")
+        if noteCrash(status, of: files, as: "    Reqly") == nil {
+            note("    it ended with \(ending); its log: \(log.joined(separator: " | "))")
+        }
         try require(status == 0, "it ended with \(ending)")
         try require(complaints.isEmpty, "its log has \(complaints.joined(separator: " | "))")
         try require(!manager.unregistered, "it unregistered as the session ended")
@@ -724,11 +727,13 @@ extension SelfCheck {
         let two = try ChildRun(second.arguments() + ["--app-id", id])
         defer { two.stop() }
         let secondStatus = await two.wait()
+        noteCrash(secondStatus, of: second, as: "the second Reqly")
         try require(secondStatus == 0, "the second ended with \(secondStatus.map(String.init) ?? "a signal")")
         try require(
             !FileManager.default.fileExists(atPath: second.sessions.path), "the second opened a session of its own")
         note("the second Reqly, \(two.identifier), quit with status 0, with no session of its own")
         let firstStatus = await one.wait()
+        noteCrash(firstStatus, of: first, as: "the first Reqly")
         let lines = (try? String(contentsOf: report, encoding: .utf8)) ?? ""
         for line in lines.split(separator: "\n").dropFirst() {
             note("first Reqly, \(one.identifier): \(line.trimmingCharacters(in: .whitespaces))")
