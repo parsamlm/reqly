@@ -98,10 +98,18 @@ extension SelfCheck {
         return taken.joined(separator: ", ")
     }
 
-    /// Runs `step`, and fails if GTK, libadwaita or GLib warned meanwhile.
+    /// Runs `step`, and fails if GTK, libadwaita or GLib warned meanwhile, but for one critical of
+    /// GTK 4.14's for each of its file dialogs that `step` closed (see ``FileChooser/closings``).
     func withoutComplaints(_ name: String, _ step: () async throws -> Void) async throws {
+        let closed = FileChooser.closings
         let (_, lines) = try await standardError { try await step() }
-        let complaints = lines.filter { $0.contains("-WARNING **") || $0.contains("-CRITICAL **") }
+        var complaints = lines.filter { $0.contains("-WARNING **") || $0.contains("-CRITICAL **") }
+        if gtk_get_major_version() == 4, gtk_get_minor_version() == 14 {
+            for _ in closed..<FileChooser.closings {
+                guard let left = complaints.firstIndex(where: FileChooser.isWhatClosingLeaves) else { break }
+                complaints.remove(at: left)
+            }
+        }
         try require(complaints.isEmpty, "with \(name), GTK said \(complaints.prefix(3).joined(separator: " | "))")
     }
 
@@ -140,12 +148,14 @@ extension SelfCheck {
         }
     }
 
-    /// Whether `window`'s content fits its width: what it needs, and what it has.
+    /// Whether `window`'s content fits its width: what it needs, and what the window has. Content
+    /// that needs more is given more than the window has, and cut off, so it's measured against
+    /// the window.
     func contentFits(_ window: Widget) -> (fits: Bool, needs: Int32, has: Int32) {
         guard let content = adw_application_window_get_content(cast(window)) else { return (false, 0, 0) }
         var minimum: Int32 = 0
         gtk_widget_measure(content, GTK_ORIENTATION_HORIZONTAL, -1, &minimum, nil, nil, nil)
-        let width = gtk_widget_get_width(content)
+        let width = min(gtk_widget_get_width(content), gtk_widget_get_width(window))
         return (minimum <= width, minimum, width)
     }
 }
@@ -157,6 +167,17 @@ extension SelfCheck {
 @MainActor
 struct FileChooser {
     let window: Widget
+
+    /// How many of its dialogs the self-check has answered, with Cancel or as their accept button
+    /// does. GTK 4.14's dialog may still be checking the file it was given as it goes, on a busy
+    /// computer, as in CI's container beside other builds, and then logs a gtk_box_remove critical
+    /// as it closes, which the self-check can't wait out for certain.
+    static var closings = 0
+
+    /// Whether `line` is that critical.
+    static func isWhatClosingLeaves(_ line: String) -> Bool {
+        line.contains("Gtk-CRITICAL **") && line.contains("gtk_box_remove: assertion")
+    }
 
     private typealias GetString = @convention(c) (UnsafeMutableRawPointer?) -> UnsafeMutablePointer<CChar>?
     private typealias GetBool = @convention(c) (UnsafeMutableRawPointer?) -> gboolean
@@ -318,6 +339,7 @@ struct FileChooser {
     /// Closes it as Cancel does, and waits for it to go.
     func cancel(check: SelfCheck) async throws {
         try Self.call("gtk_dialog_response", as: Respond.self)(raw(window), GTK_RESPONSE_CANCEL.rawValue)
+        Self.closings += 1
         let window = window
         try await check.until("GTK's file dialog to close", seconds: 10) { !check.shownWindows().contains(window) }
         try await settle()
@@ -336,6 +358,7 @@ struct FileChooser {
     private func accept(_ check: SelfCheck) async throws {
         let respond = try Self.call("gtk_dialog_response", as: Respond.self)
         let window = window
+        Self.closings += 1
         for _ in 0..<10 {
             guard check.shownWindows().contains(window) else { return }
             respond(raw(window), GTK_RESPONSE_ACCEPT.rawValue)

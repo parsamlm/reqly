@@ -238,6 +238,23 @@ import Testing
         #expect(OverviewWords.tunnelEncryption(refused) == "Reqly tried to decrypt it, but the app's handshake failed")
     }
 
+    @Test func cutsWhatScriptsLoggedShort() {
+        var logged = Self.forecast()
+        logged.scriptOutput = [
+            ScriptOutput(rule: "Sign In", part: .response, lines: ["plan changed", "for Parsa"]),
+            ScriptOutput(rule: "Long Log", part: .request, lines: [String(repeating: "x", count: 200_000)]),
+            ScriptOutput(rule: "Chatty", part: .request, lines: (1...1000).map { "line \($0)" }),
+        ]
+        let words = OverviewWords(
+            ExchangeDetails(logged), locale: Self.english, timeLocale: Self.english, timeZone: Self.utc)
+        #expect(
+            words.scripts.map(\.name) == ["Sign In · onResponse", "Long Log · onRequest", "Chatty · onRequest"])
+        #expect(words.scripts.allSatisfy { $0.isCode })
+        #expect(words.scripts[0].value == "plan changed\nfor Parsa")
+        #expect(words.scripts[1].value == String(repeating: "x", count: 500) + "…")
+        #expect(words.scripts[2].value == "line 1\nline 2\nline 3\nline 4\nline 5\nline 6…")
+    }
+
     @Test func notesDecryptionInTheMacsWords() {
         let host = "api.weatherly.dev"
         #expect(DecryptionNote(.plain, host: host, isDecrypting: true) == nil)

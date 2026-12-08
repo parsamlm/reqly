@@ -13,7 +13,8 @@ import ReqlyModel
 /// body as the session presents it, again as it grows.
 ///
 /// The mode you choose stays for the next body of the same part, a request's or a response's,
-/// that has it, as on the Mac. Code past ``CodeText/lineLimit`` lines or ``CodeText/byteLimit``
+/// that has it, as on the Mac, or for the next WebSocket message, whose body the Messages page
+/// shows in one too, from the bytes it has: see ``Message``. Code past ``CodeText/lineLimit`` lines or ``CodeText/byteLimit``
 /// bytes shows its start, with Show Whole Body, which opens all of it in a view of its own. Each
 /// mode's view is made the first time it shows, and kept until the body changes.
 @MainActor
@@ -65,8 +66,22 @@ final class BodyView {
     /// out, as it had before the whole body opened.
     private var focusesShowWhole = false
 
-    /// The mode last chosen for each part's bodies, for the next body that has it.
+    /// The mode last chosen for each part's bodies, for the next body that has it, and for
+    /// messages'.
     static var chosen: [MessagePart: BodyMode] = [:]
+    static var chosenForMessages: BodyMode?
+
+    /// A WebSocket message whose body this shows, which the Messages page read, with its words.
+    struct Message {
+        /// Its place among the connection's messages, from 0.
+        var number: Int
+        var data: Data
+        /// What the body's line says while it's empty, such as "This message is empty."
+        var empty: String
+    }
+
+    /// The message whose body this shows, or `nil` for a request's or a response's.
+    let message: Message?
 
     private let model: SessionModel
     private let noteLabel: Widget
@@ -84,10 +99,11 @@ final class BodyView {
     /// The count the body waiting to show was asked for at.
     private var waitingReads = 0
 
-    init(model: SessionModel, id: ExchangeID, part: MessagePart) {
+    init(model: SessionModel, id: ExchangeID, part: MessagePart, message: Message? = nil) {
         self.model = model
         self.id = id
         self.part = part
+        self.message = message
         BodyStyles.install()
         widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8)
         g_object_ref_sink(raw(widget))
@@ -203,7 +219,7 @@ final class BodyView {
         let isEmpty = presented.wireSize == 0
         let modes = isEmpty ? [] : presented.modes
         let next =
-            Self.chosen[part].flatMap { modes.contains($0) ? $0 : nil }
+            (message == nil ? Self.chosen[part] : Self.chosenForMessages).flatMap { modes.contains($0) ? $0 : nil }
             ?? mode.flatMap { modes.contains($0) ? $0 : nil } ?? modes.first
         // Code the body still shows in gets the new text in place, once it's laid out: until then
         // the text before stays, with Show Whole Body, and the keyboard's focus in it. Hex still
@@ -221,7 +237,8 @@ final class BodyView {
             hex.show(presented.content)
         }
         clearViews(keeping: kept)
-        gtk_label_set_text(cast(summary), isEmpty ? BodyWords.empty(part) : BodyWords.summary(presented))
+        let empty = message?.empty ?? BodyWords.empty(part)
+        gtk_label_set_text(cast(summary), isEmpty ? empty : BodyWords.summary(presented))
         gtk_widget_set_visible(copyButton, cBool(!isEmpty))
         gtk_label_set_text(cast(noteLabel), presented.note ?? "")
         gtk_widget_set_visible(note, cBool(presented.note != nil && !isEmpty))
@@ -313,7 +330,11 @@ final class BodyView {
             }
             connect(button, "toggled") { [weak self] in
                 guard let self, !isShowingMode, gtk_toggle_button_get_active(cast(button)) != 0 else { return }
-                Self.chosen[part] = mode
+                if message == nil {
+                    Self.chosen[part] = mode
+                } else {
+                    Self.chosenForMessages = mode
+                }
                 show(mode: mode)
                 onMode?(mode)
             }
@@ -358,8 +379,15 @@ final class BodyView {
                 layOut(code, in: holder, for: mode)
             }
         case .tree:
-            let tree = TreeView(presented.tree ?? JSONTree(.null, rootLabel: "")) { [weak self] node in
-                guard let self, let session = model.session else { return nil }
+            let outline = presented.tree ?? JSONTree(.null, rootLabel: "")
+            let tree = TreeView(outline) { [weak self] node in
+                guard let self else { return nil }
+                // A message's tree is all here.
+                if message != nil {
+                    guard (0..<outline.count).contains(node) else { return nil }
+                    return (outline.path(to: node), outline.copyText(of: node))
+                }
+                guard let session = model.session else { return nil }
                 return try? await session.bodyNode(id, part: part == .request ? .request : .response, node: node)
             }
             tree.onCopy = { [weak self] _ in self?.say("Copied") }
@@ -388,7 +416,13 @@ final class BodyView {
             // same either way, and reading them as they came is quicker.
             let unpacked = presented.unpackedFrom != nil
             let hex = HexView(size: presented.content.count) { [weak self] offset, limit in
-                guard let self, let session = model.session else { return nil }
+                guard let self else { return nil }
+                // A message's bytes are all here.
+                if let data = message?.data {
+                    let start = data.startIndex + min(max(0, offset), data.count)
+                    return Data(data[start..<min(start + max(0, limit), data.endIndex)])
+                }
+                guard let session = model.session else { return nil }
                 return await session.body(
                     id, part: part == .request ? .request : .response, offset: offset, limit: limit, unpacked: unpacked)
             }
@@ -581,7 +615,9 @@ final class BodyView {
         guard let presented = body?.body, let mode, whole == nil, !opensWhole,
             let code = mode == .formatted ? presented.formatted ?? presented.raw : presented.raw
         else { return }
-        let title = part == .request ? "Request Body" : "Response Body"
+        let title =
+            message.map { "Message \(Format.count($0.number + 1))" }
+            ?? (part == .request ? "Request Body" : "Response Body")
         let summary = BodyWords.summary(presented)
         let shown = shown
         opensWhole = true
