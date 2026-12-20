@@ -474,18 +474,30 @@ extension SelfCheck {
         app.open([try Self.macSession()])
         try await until("Mac 1.0.reqly's window") { app.fileWindows.first?.list.total ?? 0 > 0 }
         let file = try present(app.fileWindows.first, "there's no file window")
-        _ = try await open()
+        // And one over it that goes with it, as the script editor goes with the Rules window: its
+        // parent's going frees it, so hiding the live window must not destroy it again.
+        let parent = try await open()
+        let child = FrameTestWindow(app: app)
+        app.addSecondary(child, over: parent.window)
+        gtk_window_set_destroy_with_parent(cast(child.window), 1)
+        gtk_window_present(cast(child.window))
+        try await until("the window over the window to show") { gtk_widget_get_mapped(child.window) != 0 }
+        let destroyed = DestroyCount()
+        for made in [parent, child] {
+            connect(made.window, "destroy") { destroyed.count += 1 }
+        }
         app.closeWindow(window)
-        try await until("the live window to hide, and its window with it") {
+        try await until("the live window to hide, and its windows with it") {
             !window.isShowing && self.secondaries(FrameTestWindow.self).isEmpty
         }
+        try require(destroyed.count == 2, "hiding the live window destroyed its two windows \(destroyed.count) times")
         try require(!app.isQuitting, "hiding the live window quit Reqly")
         app.presentLive()
         try await until("the live window to show again") { window.isShowing }
         app.closeWindow(file)
         try await until("the file's window to close") { app.fileWindows.isEmpty }
         await settle()
-        note("hiding the live window closes its windows")
+        note("hiding the live window closes its windows, one that goes with its parent once")
     }
 
     /// The live window's banners say their words to screen readers once, as they show, and again
@@ -659,6 +671,11 @@ private final class WeakWindow {
 /// A window the frame part makes, as Rules, Devices or a composer is: an AdwApplicationWindow,
 /// in a toast overlay, that belongs to the live window.
 @MainActor
+/// How many times windows were destroyed.
+private final class DestroyCount {
+    var count = 0
+}
+
 private final class FrameTestWindow: SecondaryWindow {
     let window: Widget
 

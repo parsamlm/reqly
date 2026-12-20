@@ -384,10 +384,13 @@ final class App {
     /// launch without files, brings it back.
     private func hideLive() {
         guard let liveWindow, liveWindow.isShowing else { return }
-        for secondary in secondaries {
-            gtk_window_destroy(cast(secondary.window))
+        // The newest first, reading the list again each time: a window destroyed with its parent,
+        // as the script editor is with the Rules window, is freed as its parent goes, and its
+        // "destroy" takes it out of the list.
+        while let window = secondaries.last?.window {
+            gtk_window_destroy(cast(window))
+            secondaries.removeAll { $0.window == window }
         }
-        secondaries = []
         gtk_widget_set_visible(liveWindow.window, 0)
         if !isQuitting {
             model.liveWindowHidden()
