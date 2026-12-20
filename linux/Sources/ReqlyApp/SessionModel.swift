@@ -25,6 +25,8 @@ final class SessionModel {
     private(set) var problem: String?
     /// Whether a file's session is still opening.
     private(set) var isOpening: Bool
+    /// Whether ``close()`` has started, after which no save starts.
+    private var isClosing = false
     /// Whether ``close()`` has finished.
     private(set) var isClosed = false
     /// The latest `exportProgress` event: how many of the requests a HAR export has written.
@@ -36,6 +38,10 @@ final class SessionModel {
     /// The events that came before the window listened, until ``startEvents()``.
     private var waiting: [Event]? = []
     private var opening: Task<Void, Never>?
+    /// The saves under way, which ``close()`` waits for, so a session never closes under its save.
+    private var saves: [Int: Task<Problem?, Never>] = [:]
+    /// Whether a save is under way.
+    var isSaving: Bool { !saves.isEmpty }
     /// The app model's observer of this session, which goes with it.
     private var appObserver: Int?
 
@@ -192,10 +198,38 @@ final class SessionModel {
         }
     }
 
-    /// Closes the session, which deletes its copy in the sessions folder, once it has opened.
+    /// Saves the session to `file`, as Save Session… does; ``close()`` waits for it to end, as
+    /// closing the session under it would save it without its bodies. Whether it started: not once
+    /// the session closes, or before it has opened.
+    func save(to file: URL, hidingSecrets: Bool) async throws(Problem) -> Bool {
+        guard let session, !isClosing else { return false }
+        lastID += 1
+        let id = lastID
+        let task = Task { () -> Problem? in
+            do throws(Problem) {
+                try await session.saveSession(to: file, hidingSecrets: hidingSecrets)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        saves[id] = task
+        defer { saves[id] = nil }
+        if let problem = await task.value {
+            throw problem
+        }
+        return true
+    }
+
+    /// Closes the session, which deletes its copy in the sessions folder, once it has opened and
+    /// its saves have ended.
     func close() async {
+        isClosing = true
         defer { isClosed = true }
         await opening?.value
+        for save in saves.values {
+            _ = await save.value
+        }
         guard let session else { return }
         await session.close()
         self.session = nil
