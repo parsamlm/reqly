@@ -277,6 +277,8 @@ final class RuleEditor {
             }
             // libadwaita 1.6's button rows aren't on 1.5: a button under the rows.
             let saveResponse = gtk_button_new_with_label("Save the Response as a File…")!
+            // What the Mac's save panel says, as GTK's file dialog has no words of Reqly's.
+            gtk_widget_set_tooltip_text(saveResponse, RuleWords.saveResponseNote)
             gtk_widget_set_halign(saveResponse, GTK_ALIGN_START)
             gtk_widget_set_margin_top(saveResponse, 12)
             gtk_widget_set_visible(saveResponse, 0)

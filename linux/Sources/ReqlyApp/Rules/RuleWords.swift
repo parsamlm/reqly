@@ -201,6 +201,9 @@ enum RuleWords {
 
     /// The toast after Delete.
     static let deleted = "Rule deleted"
+
+    /// Save the Response as a File…'s tooltip, as the Mac's save panel says it.
+    static let saveResponseNote = "Save the response. Change the file to change what Reqly answers with."
 }
 
 /// Where a deleted rule goes back to with Undo: after the rule that was before it among its kind's,
