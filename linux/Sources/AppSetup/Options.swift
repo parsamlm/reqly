@@ -256,11 +256,14 @@ public struct Options: Sendable, Equatable {
         A run with a stand-in, its own settings file, --app-id, --session-limit or a --smoke
         option is a test run: it runs beside the Reqly that's open, as the only run under its
         --app-id if it has one, and changes your desktop's own proxy only when given
-        --sets-system-proxy yes and no --proxy-settings-stand-in. It never uses your certificate
-        or keyring: it decrypts only with --root-stand-in. A stand-in for the proxy keeps its
-        restore file beside it, unless --proxy-restore-file names one. --smoke-session opens a
-        saved session in place of a new one, and --session-limit keeps that many requests at
-        most, in place of 100,000.
+        --sets-system-proxy yes and no --proxy-settings-stand-in. It never uses your
+        certificate: it decrypts only with --root-stand-in. A stand-in for the proxy keeps its
+        restore file beside it, unless --proxy-restore-file names one. Connections are yours,
+        with their secrets in your keyring, unless --connections-file names others, whose
+        secrets go in a file beside them that only you can read, or --secrets-stand-in names
+        one for them.
+        --smoke-session opens a saved session in place of a new one, and --session-limit keeps
+        that many requests at most, in place of 100,000.
 
         """
 }

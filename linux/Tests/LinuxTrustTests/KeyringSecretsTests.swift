@@ -133,18 +133,27 @@ import Testing
         }
     }
 
-    /// A test run's file is plain, and never asks the keyring.
+    /// A plain file, a stand-in's or beside connections the command line names, never asks the
+    /// keyring, and only you can read it, in a folder that stays as it was.
     @Test func keepsATestRunsInAPlainFile() throws {
         try Fixtures.withFolder { folder throws in
+            let shared = folder.appending(path: "Shared")
+            try FileManager.default.createDirectory(
+                at: shared, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
             let keyring = FakeKeyring()
             let secrets = KeyringSecrets(
-                file: folder.appending(path: "Secrets.json"), isProtected: false, keyring: keyring)
+                file: shared.appending(path: "Connections-Secrets.json"), isProtected: false, keyring: keyring)
             try secrets.save(Self.password)
             #expect(try secrets.load() == Self.password)
             #expect(keyring.saves.withLock { $0 } == 0)
             #expect(
                 try String(contentsOf: secrets.file, encoding: .utf8)
                     == #"{"Reqly Upstream Proxy/password":"aHVudGVyMg=="}"#)
+            func mode(_ url: URL) throws -> Int? {
+                try (FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue
+            }
+            #expect(try mode(secrets.file) == 0o600)
+            #expect(try mode(shared) == 0o755)
         }
     }
 }

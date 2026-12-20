@@ -24,8 +24,14 @@ public struct AppFolders: Sendable {
     public var proxyRestoreFile: URL
     /// Reqly's certificate, and its key when there's no keyring.
     public var rootFile: URL
-    /// The secrets, when there's no keyring for them, or a test run's plain file.
+    /// The secrets, when there's no keyring for them, or a plain file: `--secrets-stand-in`'s, or
+    /// one beside `--connections-file`'s file.
     public var secretsFile: URL
+    /// Whether the secrets are kept in your keyring, or in ``secretsFile`` while there's none.
+    /// Not for a run given connections of its own, whose secrets are in a plain file beside them,
+    /// as Connections-Secrets.json for Connections.json: your keyring keeps your connections'
+    /// secrets, which a save of the others' would have taken the place of.
+    public var protectsSecrets: Bool
     /// Whether the command line named the sessions folder, which may then be a folder of yours.
     private let namesSessionsFolder: Bool
 
@@ -58,7 +64,13 @@ public struct AppFolders: Sendable {
         }
         proxyRestoreFile = file(options.proxyRestoreFile, standInsRestoreFile ?? linux.proxyRestoreFile)
         rootFile = file(options.rootFile, linux.rootFile)
-        secretsFile = file(options.secretsStandIn, linux.secretsFile)
+        let connectionsSecrets = options.connectionsFile.map { path in
+            let connections = URL(filePath: path)
+            let name = connections.deletingPathExtension().lastPathComponent
+            return connections.deletingLastPathComponent().appending(path: "\(name)-Secrets.json")
+        }
+        secretsFile = file(options.secretsStandIn, connectionsSecrets ?? linux.secretsFile)
+        protectsSecrets = options.secretsStandIn == nil && options.connectionsFile == nil
     }
 
     /// Makes the sessions folder if it's missing, which only you can open: sessions hold whatever
