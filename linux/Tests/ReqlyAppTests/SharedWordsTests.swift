@@ -15,21 +15,21 @@ import Testing
         let noted = StatusLine(
             status: "Capturing on port 9090",
             notes: [
+                StatusNote(text: "Devices can connect", sentence: "Devices on this network can connect."),
                 StatusNote(
                     text: "Via proxy.example.com:8080",
                     sentence: "Traffic goes through the upstream proxy at proxy.example.com:8080."),
-                StatusNote(text: "Devices can connect", sentence: "Devices on this network can connect."),
             ])
-        #expect(noted.text == "Capturing on port 9090 · Via proxy.example.com:8080 · Devices can connect")
+        #expect(noted.text == "Capturing on port 9090 · Devices can connect · Via proxy.example.com:8080")
         #expect(
             noted.tooltip
-                == "Capturing on port 9090 · Via proxy.example.com:8080 · Devices can connect\n"
-                + "Traffic goes through the upstream proxy at proxy.example.com:8080.\n"
-                + "Devices on this network can connect.")
+                == "Capturing on port 9090 · Devices can connect · Via proxy.example.com:8080\n"
+                + "Devices on this network can connect.\n"
+                + "Traffic goes through the upstream proxy at proxy.example.com:8080.")
         #expect(
             noted.description
-                == "Traffic goes through the upstream proxy at proxy.example.com:8080. Devices on this network can "
-                + "connect.")
+                == "Devices on this network can connect. Traffic goes through the upstream proxy at "
+                + "proxy.example.com:8080.")
         // The rest of what capturing says comes last, after the notes, so a narrow window cuts it
         // first.
         let advice = "Apps keep connections they already had open, so restart Firefox to capture all of its traffic"
