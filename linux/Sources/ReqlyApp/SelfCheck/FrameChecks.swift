@@ -689,14 +689,15 @@ private final class WeakWindow {
     weak var window: MainWindow?
 }
 
-/// A window the frame part makes, as Rules, Devices or a composer is: an AdwApplicationWindow,
-/// in a toast overlay, that belongs to the live window.
-@MainActor
 /// How many times windows were destroyed.
+@MainActor
 private final class DestroyCount {
     var count = 0
 }
 
+/// A window the frame part makes, as Rules, Devices or a composer is: an AdwApplicationWindow,
+/// in a toast overlay, that belongs to the live window.
+@MainActor
 private final class FrameTestWindow: SecondaryWindow {
     let window: Widget
 
