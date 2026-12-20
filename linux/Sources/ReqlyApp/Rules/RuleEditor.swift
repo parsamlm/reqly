@@ -338,10 +338,10 @@ final class RuleEditor {
     private func showSaveResponse(_ button: Widget) {
         guard let id = draft.exchange else { return }
         let session = session
-        Task {
-            guard let summary = await session.rows([id]).first, summary.kind == .http, summary.status != nil else {
-                return
-            }
+        Task { [weak self] in
+            guard let summary = await session.rows([id]).first, summary.kind == .http, summary.status != nil,
+                let self, !isClosed
+            else { return }
             gtk_widget_set_visible(button, 1)
         }
     }
