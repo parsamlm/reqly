@@ -21,8 +21,13 @@ extension SelfCheck {
     ///
     /// In that copy, as its `TMPDIR` in /dev/shm says, the part is only that save and export.
     func checkFiles() async throws {
-        if ProcessInfo.processInfo.environment["TMPDIR"]?.hasPrefix("/dev/shm/") == true {
+        let environment = ProcessInfo.processInfo.environment
+        if environment["TMPDIR"]?.hasPrefix("/dev/shm/") == true {
             try await checkSavingOnAnotherFileSystem()
+            return
+        }
+        if let file = environment[Self.savesAsItQuits] {
+            try await startSavingAsItQuits(to: URL(filePath: file))
             return
         }
         let window = window
@@ -59,6 +64,46 @@ extension SelfCheck {
         where !line.hasSuffix("parts passed") {
             note("in a copy: \(line.trimmingCharacters(in: .whitespaces))")
         }
+        try await withoutComplaints("quitting as it saves") { try await self.checkQuittingAsItSaves() }
+    }
+
+    /// Names the file a copy's files part starts saving its live session to, as the copy quits.
+    static let savesAsItQuits = "REQLY_SELF_CHECK_SAVES_AS_IT_QUITS"
+
+    /// Reqly quits as Save Session… writes the live session's 40 MB of bodies, as Ctrl+Q right
+    /// after Save… would, in a copy: the session closes once the save has ended, so the file has
+    /// every body, rather than a file whose bodies went with the session's folder as it was
+    /// written. A file's window can't lose them so: its session keeps its bodies in its database.
+    private func checkQuittingAsItSaves() async throws {
+        let file = try scratchFolder("quitting").appending(path: "Quitting.reqly")
+        for line in try await runInCopy(["files"], options: [], environment: [Self.savesAsItQuits: file.path])
+        where !line.hasSuffix("parts passed") {
+            note("in a copy: \(line.trimmingCharacters(in: .whitespaces))")
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
+        try require(size > 40_000_000, "Reqly quit as it saved, and the file is \(size) bytes, not over 40 MB")
+        let left = try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)
+        try require(left == ["Quitting.reqly"], "beside the saved file: \(left.sorted())")
+        note("Reqly quit as it saved 40 MB of bodies: the save ended first, and the file has every body")
+    }
+
+    /// In a copy: 40 MB of bodies captured, which the session keeps in files, then Save Session… of
+    /// the live session to `file`, which the part doesn't wait for, so the copy quits as it saves.
+    private func startSavingAsItQuits(to file: URL) async throws {
+        let traffic = try await startTraffic()
+        defer { traffic.server.stop() }
+        let burst = await traffic.client.burst(
+            (1...40).map { traffic.server.url(.big, "bytes=1000000&n=\($0)") }, connections: 4)
+        try require(burst.answered == 40, "the big bodies went: \(burst)")
+        try await until("the big bodies' rows", seconds: 20) { self.window.list.total == 40 }
+        try await stopTraffic()
+        let window = window
+        Task { await window.saveSession(to: file, hidingSecrets: false) }
+        // Only as far as the save's start, with no wait the save could end in.
+        for _ in 0..<1000 where !window.model.isSaving {
+            await Task.yield()
+        }
+        try require(window.model.isSaving, "the save didn't start")
     }
 
     /// Save Session… and Export as HAR… are on exactly while `window`'s session has requests.

@@ -170,6 +170,28 @@ extension SelfCheck {
             model.rules?.set.rules.last { !before.contains($0.id) }, "the new rule isn't in the rules")
     }
 
+    /// With Save off, Enter in a field and Ctrl+Return each say `editor`'s problem, as screen
+    /// readers hear nothing of Save being off; and the editor stays.
+    private func checkSaysProblem(_ editor: RuleEditor, in rules: RulesWindow) async throws {
+        let problem = try present(editor.problem, "the editor has no problem")
+        gtk_widget_grab_focus(editor.hostRow)
+        await settle(rules.window)
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 60, children: 60)
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 5) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            try? FakeInput.press("Return", in: rules.window)
+            try? await Task.sleep(for: .milliseconds(700))
+            try? FakeInput.press("Control_L", "Return", in: rules.window)
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
+        let said = heard.filter { $0.detail == problem }.count
+        try require(said == 2, "with Save off, Enter and Ctrl+Return said “\(problem)” \(said) times, not twice")
+        try require(rules.editor === editor && editor.problem == problem, "the editor went, or its problem changed")
+        note("with Save off, Enter in a field and Ctrl+Return each say “\(problem)”")
+    }
+
     /// Types `number` in a spin row with the keys, as you would: its field takes the focus, its
     /// text is selected, then each digit goes in. GTK reads it only on Enter, or as the focus
     /// leaves it.
@@ -199,6 +221,7 @@ extension SelfCheck {
         try require(
             editor.problem == "Choose a file to answer with." && gtk_widget_get_sensitive(editor.saveButton) == 0,
             "a new Map Local rule's problem is \(editor.problem ?? "none"), and Save is on")
+        try await checkSaysProblem(editor, in: rules)
         typeMatch(editor, port: port, path: "/json")
         try await until("the match count to follow the typing") {
             string(gtk_label_get_text(cast(editor.countLabel))) == "Matches 1 request captured so far"
@@ -381,8 +404,19 @@ extension SelfCheck {
         try await until("the last rule's menu items to be on, but Move Down") {
             self.menuItemsOn(page) == ["Edit…", "Duplicate", "Move Up", "Delete"]
         }
-        gtk_widget_activate(try menuItem("Move Up", of: page))
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 60, children: 200)
+        let moveUp = try menuItem("Move Up", of: page)
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            gtk_widget_activate(moveUp)
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
         try await until("Move Up to move the copy") { names() == [blocked, "\(blocked) copy", closed] }
+        let moved = RuleWords.moved(place: 2, of: 3)
+        try require(
+            heard.contains { $0.detail == moved }, "Move Up didn't say “\(moved)”: \(heard.compactMap(\.detail))")
         try await until("the menu to close") { !page.isMenuOpen }
         try await until("the copy's row to keep the focus") {
             gtk_root_get_focus(cast(rules.window)).map { $0 == page.slots[1].row } ?? false
@@ -444,6 +478,8 @@ extension SelfCheck {
                 + rows.map { "“\($0.name)”, described by \($0.relations["described-by"] ?? [])" }.joined(
                     separator: "; "))
         try require(rows.count >= 3, "screen readers have \(rows.count) rule rows with what they match")
+        let heardOff = rows.filter { $0.relations["described-by"]?.last?.hasSuffix(". Off") == true }.map(\.name)
+        try require(heardOff == [closed], "the rows screen readers hear as off are \(heardOff), not the closing rule's")
         let switches = tree.nodes.filter { $0.name == "Use This Rule" }
         try require(switches.count >= 3, "screen readers have \(switches.count) Use This Rule switches")
         // A kind that's on says so in words, as its dot does in color.

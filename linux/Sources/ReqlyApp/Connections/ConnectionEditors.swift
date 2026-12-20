@@ -97,7 +97,7 @@ final class UpstreamProxyEditor: ConnectionEditor {
         proxyGroup = SettingsSubpage.group("Proxy", description: ConnectionWords.upstreamProxyGroup)
         serverRow = SettingsSubpage.entry("Server", purpose: GTK_INPUT_PURPOSE_URL)
         portRow = SettingsSubpage.entry("Port", purpose: GTK_INPUT_PURPOSE_DIGITS)
-        userRow = SettingsSubpage.entry("User Name")
+        userRow = SettingsSubpage.entry("User name")
         passwordRow = SettingsSubpage.password("Password")
         for row in [serverRow, portRow, userRow, passwordRow] {
             adw_preferences_group_add(cast(proxyGroup), row)
@@ -171,7 +171,10 @@ final class UpstreamProxyEditor: ConnectionEditor {
 
     func save() {
         let draft = draft
-        guard draft != saved, context.session.checkUpstreamProxy(draft, proxyPort: context.proxyPort) == nil else {
+        guard draft != saved else { return }
+        guard context.session.checkUpstreamProxy(draft, proxyPort: context.proxyPort) == nil else {
+            check()
+            subpage.sayProblem()
             return
         }
         gtk_widget_set_sensitive(subpage.actionButton, 0)
@@ -182,6 +185,7 @@ final class UpstreamProxyEditor: ConnectionEditor {
                 context.back(from: subpage)
             } catch {
                 self?.subpage.show(problem: error.message, canAct: true)
+                self?.subpage.sayProblem()
             }
         }
     }
@@ -215,7 +219,7 @@ final class ReverseProxyEditor: ConnectionEditor {
         isOn = draft.isOn
         subpage = SettingsSubpage(title: isNew ? "New Reverse Proxy" : "Reverse Proxy", action: isNew ? "Add" : "Save")
         let group = SettingsSubpage.group(description: ConnectionWords.reverseProxyGroup)
-        portRow = SettingsSubpage.entry("Local Port", purpose: GTK_INPUT_PURPOSE_DIGITS)
+        portRow = SettingsSubpage.entry("Local port", purpose: GTK_INPUT_PURPOSE_DIGITS)
         serverRow = SettingsSubpage.entry("Server", purpose: GTK_INPUT_PURPOSE_URL)
         redirectsRow = SettingsSubpage.switchRow(
             ConnectionWords.keepRedirects, subtitle: ConnectionWords.keepRedirectsDetail)
@@ -227,10 +231,12 @@ final class ReverseProxyEditor: ConnectionEditor {
             removeButton = nil
         } else {
             let (id, subpage) = (draft.id, subpage)
-            let remove = SettingsSubpage.removeGroup("Remove") {
-                Task {
+            let remove = SettingsSubpage.removeGroup("Remove") { [weak subpage] in
+                Task { [weak subpage] in
                     context.use(await context.session.removeReverseProxy(id))
-                    context.back(from: subpage)
+                    if let subpage {
+                        context.back(from: subpage)
+                    }
                 }
             }
             subpage.add(remove.group)
@@ -283,6 +289,7 @@ final class ReverseProxyEditor: ConnectionEditor {
                 context.back(from: subpage)
             } catch {
                 self?.subpage.show(problem: error.message, canAct: true)
+                self?.subpage.sayProblem()
                 self?.subpage.show(note: nil)
             }
         }
@@ -362,11 +369,14 @@ final class ClientCertificateAdder: ConnectionEditor {
     }
 
     func add() {
-        guard !isAdding, !files.isEmpty, !HostList(hosts).patterns.isEmpty else { return }
+        guard !isAdding, !files.isEmpty else { return }
+        // Before the hosts' count, as hosts that are all wrong leave none.
         if let problem = HostList(hosts).problem {
             showState(problem: problem)
+            subpage.sayProblem()
             return
         }
+        guard !HostList(hosts).patterns.isEmpty else { return }
         let (files, hosts, password, context, subpage) = (
             files, hosts, SettingsSubpage.text(passwordRow), context, subpage
         )
@@ -382,12 +392,14 @@ final class ClientCertificateAdder: ConnectionEditor {
                 guard state.clientCertificates.count > before else {
                     self?.isAdding = false
                     self?.showState(problem: state.problem ?? "Reqly couldn't keep the certificate.")
+                    self?.subpage.sayProblem()
                     return
                 }
                 context.back(from: subpage)
             } catch {
                 self?.isAdding = false
                 self?.showState(problem: error.message)
+                self?.subpage.sayProblem()
             }
         }
     }
@@ -413,10 +425,12 @@ final class CertificateHostsEditor: ConnectionEditor {
         adw_preferences_group_add(cast(group), hostsRow)
         subpage.add(group)
         let (id, subpage) = (certificate.id, subpage)
-        let remove = SettingsSubpage.removeGroup("Remove") {
-            Task {
+        let remove = SettingsSubpage.removeGroup("Remove") { [weak subpage] in
+            Task { [weak subpage] in
                 context.use(await context.session.removeClientCertificate(id))
-                context.back(from: subpage)
+                if let subpage {
+                    context.back(from: subpage)
+                }
             }
         }
         subpage.add(remove.group)
@@ -439,7 +453,12 @@ final class CertificateHostsEditor: ConnectionEditor {
     func save() {
         let hosts = SettingsSubpage.text(hostsRow)
         let list = HostList(hosts)
-        guard list.problem == nil, !list.patterns.isEmpty, hosts != saved else { return }
+        guard list.problem == nil else {
+            showState()
+            subpage.sayProblem()
+            return
+        }
+        guard !list.patterns.isEmpty, hosts != saved else { return }
         let (id, context, subpage) = (id, context, subpage)
         Task { [weak self] in
             do throws(Problem) {
@@ -447,6 +466,7 @@ final class CertificateHostsEditor: ConnectionEditor {
                 context.back(from: subpage)
             } catch {
                 self?.subpage.show(problem: error.message, canAct: true)
+                self?.subpage.sayProblem()
             }
         }
     }

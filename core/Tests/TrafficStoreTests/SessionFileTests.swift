@@ -155,6 +155,45 @@ import Testing
             let left = try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))
             #expect(left == ["Weatherly.reqly"])
         }
+
+        /// A session saved as a new file gets the permissions SQLite gives a new database, 0644
+        /// less the umask, as it did before saving went through a copy beside the file.
+        @Test func givesANewSessionTheUsualPermissions() async throws {
+            let store = try await sampleStore()
+            defer { store.discard() }
+            let folder = F.temporaryFolder()
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let url = folder.appending(path: "New.reqly")
+            try await store.saveSession(to: url, hidingSecrets: false)
+            let mask = umask(0o022)
+            umask(mask)
+            let mode =
+                try FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))[
+                    .posixPermissions] as? NSNumber
+            #expect(mode?.intValue == Int(0o644 & ~mask))
+        }
+
+        /// A session saved over a file that's read-only to you is saved, and stays read-only: the
+        /// copy SQLite writes is yours to write while it's written. Root may write any file, so
+        /// it doesn't run as root, as in the containers the Linux tests run in.
+        @Test(.enabled(if: geteuid() != 0)) func savesOverAFileThatsReadOnly() async throws {
+            let store = try await sampleStore()
+            defer { store.discard() }
+            let folder = F.temporaryFolder()
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let url = folder.appending(path: "Old.reqly")
+            try await store.saveSession(to: url, hidingSecrets: false)
+            chmod(url.path(percentEncoded: false), 0o444)
+            try await store.saveSession(to: url, hidingSecrets: false)
+            let mode =
+                try FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))[
+                    .posixPermissions] as? NSNumber
+            #expect(mode?.intValue == 0o444)
+            let left = try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))
+            #expect(left == ["Old.reqly"])
+        }
     #endif
 
     @Test func refusesFilesThatAreNotSessions() async throws {

@@ -529,7 +529,9 @@ final class RequestList {
         tick(view) { [weak self] in
             guard let self, !isGone, focusedExchange == focusedID else { return false }
             frames += 1
-            guard rowIsInView(targetID) || frames > 10, let place = shown.firstIndex(of: targetID) else { return true }
+            guard rowIsInView(targetID) || frames > 10 else { return true }
+            // A row the session's limit took away meanwhile has nowhere to be brought into view.
+            guard let place = shown.firstIndex(of: targetID) else { return false }
             // Taken away and given back, the focus is heard on the row in view.
             if targetID == focusedID {
                 gtk_root_set_focus(gtk_widget_get_root(view), nil)

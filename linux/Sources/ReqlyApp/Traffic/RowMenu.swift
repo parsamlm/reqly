@@ -126,6 +126,13 @@ final class RowMenu {
         gtk_widget_insert_action_group(view, "row", cast(actions))
     }
 
+    isolated deinit {
+        // The popover and the view hold the menus and actions they use, so the menu's own go.
+        for object in [menu, marks, decrypting, actions] {
+            g_object_unref(raw(object))
+        }
+    }
+
     /// Opens the menu for `summary`'s row, pointing at `rect`, in the view's coordinates.
     func open(for summary: ExchangeSummary, at rect: GdkRectangle) {
         target = summary

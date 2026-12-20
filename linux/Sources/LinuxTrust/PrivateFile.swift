@@ -12,10 +12,20 @@ struct TrustFailure: Error, LocalizedError, Equatable {
 enum PrivateFile {
     /// Writes `data` to `url` with `mode`, such as 0600 for a key or 0644 for a certificate, in
     /// a new file that then takes the old one's place, so a reader never sees half of it. Its
-    /// folder is made when it's missing, and only you can open it (0700).
-    static func write(_ data: Data, to url: URL, mode: mode_t) throws(TrustFailure) {
+    /// folder is made when it's missing, and only you can open it (0700), unless it's a folder of
+    /// yours (`protectsFolder` false), such as the one a file the command line names is in, which
+    /// stays as it is.
+    static func write(_ data: Data, to url: URL, mode: mode_t, protectsFolder: Bool = true) throws(TrustFailure) {
         let folder = url.deletingLastPathComponent()
-        try makeFolder(folder)
+        if protectsFolder {
+            try makeFolder(folder)
+        } else {
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            } catch {
+                throw TrustFailure(message: "Reqly couldn't make the folder \(folder.path).")
+            }
+        }
         let temporary = folder.appending(path: ".\(url.lastPathComponent).\(UUID().uuidString)").path
         let fd = open(temporary, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, mode)
         guard fd >= 0 else { throw failure("make", temporary) }

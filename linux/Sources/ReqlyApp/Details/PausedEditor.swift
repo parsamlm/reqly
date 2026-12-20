@@ -421,9 +421,13 @@ final class PausedEditor: PausedEditing {
             guard let self else { return }
             hasFocus = false
             keepBody()
+            // Not from inside show(), as removing the row with the focus leaves the editor: show()
+            // has the latest edit already, and would remove the rows it's removing.
             if redrawsOnLeaving {
                 redrawsOnLeaving = false
-                showTheEdit()
+                if !isShowing {
+                    showTheEdit()
+                }
             }
         }
         gtk_widget_add_controller(widget, focus)

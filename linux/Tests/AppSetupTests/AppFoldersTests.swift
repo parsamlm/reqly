@@ -40,6 +40,20 @@ import Testing
         #expect(folders.proxyRestoreFile.path == "/t/ProxyRestore.json")
         #expect(folders.rootFile.path == "/t/Certificate.dat")
         #expect(folders.secretsFile.path == "/t/Secrets.json")
+        #expect(!folders.protectsSecrets)
+    }
+
+    /// Connections of a run's own keep their secrets in a plain file beside them, unless a
+    /// stand-in names one, so they never take the place of yours in your keyring.
+    @Test func keepsOtherConnectionsSecretsBesideThem() throws {
+        let own = AppFolders(
+            options: try Options(["--connections-file", "/t/Connections.json"]), environment: environment)
+        #expect(own.secretsFile.path == "/t/Connections-Secrets.json")
+        #expect(!own.protectsSecrets)
+        let yours = AppFolders(options: try Options(["--settings-file", "/t/Settings.json"]), environment: environment)
+        #expect(yours.connectionsFile.path == "/c/reqly/Connections.json")
+        #expect(yours.secretsFile.path == "/d/reqly/Secrets.json")
+        #expect(yours.protectsSecrets)
     }
 
     @Test func opensTheLiveSessionWithTheStandIns() throws {

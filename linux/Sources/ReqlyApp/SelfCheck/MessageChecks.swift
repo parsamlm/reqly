@@ -74,8 +74,11 @@ extension SelfCheck {
         // The field says it changed a moment after the typing stops, as GTK's search fields do.
         page.setFilter("SKY")
         try await until("“SKY” to show the second message", seconds: 5) { page.shown == [1] }
-        let said = try await AccessibilityTree.events(["object:announcement"], seconds: 2) {
+        let said = try await AccessibilityTree.events(["object:announcement"], seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
             page.setFilter("snow")
+            try? await Task.sleep(for: .milliseconds(1000))
         }
         let none = string(gtk_label_get_text(cast(page.note))) ?? ""
         try require(

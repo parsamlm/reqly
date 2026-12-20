@@ -280,11 +280,11 @@ final class AppModel {
     }
 
     /// Opens the connections: the upstream proxy, the reverse proxies and the client
-    /// certificates, with their secrets, which may wait for your keyring. A test run's secrets
-    /// are a plain file.
+    /// certificates, with their secrets, which may wait for your keyring. A stand-in's secrets,
+    /// and those of connections the command line names, are a plain file.
     func openConnections(_ session: SessionHost) async {
         connections = await session.openConnections(
-            folders.connectionsFile, secrets: folders.secretsFile, protectsSecrets: options.secretsStandIn == nil)
+            folders.connectionsFile, secrets: folders.secretsFile, protectsSecrets: folders.protectsSecrets)
         followCapturingForConnections()
     }
 

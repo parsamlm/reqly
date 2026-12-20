@@ -311,9 +311,9 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
 
     // MARK: - Android emulators
 
-    /// Asks adb which emulators run, unless it's being asked already.
+    /// Asks adb which emulators run, unless it's being asked already or the window has gone.
     func refreshEmulators() {
-        guard let session = app.model.session, refreshing == nil else { return }
+        guard !isGone, let session = app.model.session, refreshing == nil else { return }
         emulatorsState.isRefreshing = true
         update()
         refreshing = Task {

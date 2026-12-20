@@ -277,6 +277,8 @@ final class RuleEditor {
             }
             // libadwaita 1.6's button rows aren't on 1.5: a button under the rows.
             let saveResponse = gtk_button_new_with_label("Save the Response as a File…")!
+            // What the Mac's save panel says, as GTK's file dialog has no words of Reqly's.
+            gtk_widget_set_tooltip_text(saveResponse, RuleWords.saveResponseNote)
             gtk_widget_set_halign(saveResponse, GTK_ALIGN_START)
             gtk_widget_set_margin_top(saveResponse, 12)
             gtk_widget_set_visible(saveResponse, 0)
@@ -338,10 +340,10 @@ final class RuleEditor {
     private func showSaveResponse(_ button: Widget) {
         guard let id = draft.exchange else { return }
         let session = session
-        Task {
-            guard let summary = await session.rows([id]).first, summary.kind == .http, summary.status != nil else {
-                return
-            }
+        Task { [weak self] in
+            guard let summary = await session.rows([id]).first, summary.kind == .http, summary.status != nil,
+                let self, !isClosed
+            else { return }
             gtk_widget_set_visible(button, 1)
         }
     }
@@ -458,7 +460,8 @@ final class RuleEditor {
         }
         connect(saveButton, "clicked") { [weak self] in self?.save() }
         connect(dialog, "closed") { [weak self] in self?.closed() }
-        // Ctrl+Return saves, before a field takes the Return.
+        // Ctrl+Return saves, before a field takes the Return. Enter in a field, which saves too,
+        // says what to fix while there's something, as Save is off then.
         let keys = gtk_event_controller_key_new()!
         gtk_event_controller_set_propagation_phase(cast(keys), GTK_PHASE_CAPTURE)
         connect(keys, "key-pressed") { [weak self] (arguments: Arguments) in
@@ -466,7 +469,14 @@ final class RuleEditor {
             let modifiers =
                 arguments.flags(3) & (GDK_CONTROL_MASK.rawValue | GDK_SHIFT_MASK.rawValue | GDK_ALT_MASK.rawValue)
             let isReturn = key == UInt32(GDK_KEY_Return) || key == UInt32(GDK_KEY_KP_Enter)
-            guard let self, isReturn, modifiers == GDK_CONTROL_MASK.rawValue else { return }
+            guard let self, isReturn else { return }
+            if modifiers == 0 {
+                if let problem = draft.problem, isInAField(dialog) {
+                    announce(dialog, problem, priority: GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_HIGH)
+                }
+                return
+            }
+            guard modifiers == GDK_CONTROL_MASK.rawValue else { return }
             save()
             arguments.returns(true)
         }
@@ -723,16 +733,23 @@ final class RuleEditor {
     /// closes. A problem keeps it open, saying what to fix.
     func save() {
         takeTypedNumbers()
-        guard !isSaving, draft.problem == nil else { return }
+        guard !isSaving else { return }
+        // Save is off, so Ctrl+Return says what to fix, as nothing else would.
+        if let problem = draft.problem {
+            announce(dialog, problem, priority: GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_HIGH)
+            return
+        }
         isSaving = true
         gtk_widget_set_sensitive(saveButton, 0)
         let draft = draft
         let session = session
+        // The rules are the session's even if the editor went as it saved, so they show.
+        let app = window?.app
         Task { [weak self] in
             do throws(Problem) {
                 let state = try await session.saveRuleDraft(draft)
+                app?.model.rules = state
                 guard let self else { return }
-                window?.app.model.rules = state
                 saved = draft.rule
                 isSaving = false
                 adw_dialog_close(cast(dialog))
@@ -741,6 +758,7 @@ final class RuleEditor {
                 isSaving = false
                 saveProblem = error.message
                 showProblem(error.message)
+                announce(dialog, error.message, priority: GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_HIGH)
             }
         }
     }

@@ -5,17 +5,18 @@ import Synchronization
 /// Secrets, such as the upstream proxy's password and client certificates' private keys, kept
 /// together, by name: in your keyring, as one item, "Reqly Secrets", when it can, and otherwise in
 /// a file only you can read (0600, in a folder only you can open), as Reqly's certificate is. The
-/// Mac keeps them in your Keychain, and Windows in a file it encrypts for you. A test run's are in
-/// a plain file instead.
+/// Mac keeps them in your Keychain, and Windows in a file it encrypts for you. A stand-in's, and
+/// those of connections the command line names, are in a plain file instead, which only you can
+/// read too (0600), but in a folder as it is, and which never asks your keyring.
 ///
 /// Both places hold the same JSON as Windows' file: each secret in base64, by name. Keyring calls
 /// run on threads of their own with a time limit, and may wait for you to unlock your keyring, so
 /// call these off the main thread.
 public final class KeyringSecrets: Sendable {
-    /// The file, used when the keyring isn't, or for a test run.
+    /// The file, used when the keyring isn't, or the plain file.
     public let file: URL
-    /// Whether only you can read the secrets, in your keyring or a private file. A test run's
-    /// file is plain.
+    /// Whether the secrets are in your keyring, or in a private file in a folder only you can
+    /// open, rather than in the plain file.
     public let isProtected: Bool
     /// The keyring, or `nil` to use only the file.
     public let keyring: (any Keyring)?
@@ -63,7 +64,12 @@ public final class KeyringSecrets: Sendable {
     /// since the caller never had the ones kept and can't say which to keep.
     public func save(_ secrets: [String: Data]) throws {
         guard isProtected else {
-            try FileReplacement.write(Self.encode(secrets), to: file)
+            let data = try Self.encode(secrets)
+            do {
+                try PrivateFile.write(data, to: file, mode: 0o600, protectsFolder: false)
+            } catch {
+                throw Problem(message: error.message)
+            }
             return
         }
         guard !lastLoadFailed.withLock({ $0 }) else {

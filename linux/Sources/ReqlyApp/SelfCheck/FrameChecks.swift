@@ -474,18 +474,30 @@ extension SelfCheck {
         app.open([try Self.macSession()])
         try await until("Mac 1.0.reqly's window") { app.fileWindows.first?.list.total ?? 0 > 0 }
         let file = try present(app.fileWindows.first, "there's no file window")
-        _ = try await open()
+        // And one over it that goes with it, as the script editor goes with the Rules window: its
+        // parent's going frees it, so hiding the live window must not destroy it again.
+        let parent = try await open()
+        let child = FrameTestWindow(app: app)
+        app.addSecondary(child, over: parent.window)
+        gtk_window_set_destroy_with_parent(cast(child.window), 1)
+        gtk_window_present(cast(child.window))
+        try await until("the window over the window to show") { gtk_widget_get_mapped(child.window) != 0 }
+        let destroyed = DestroyCount()
+        for made in [parent, child] {
+            connect(made.window, "destroy") { destroyed.count += 1 }
+        }
         app.closeWindow(window)
-        try await until("the live window to hide, and its window with it") {
+        try await until("the live window to hide, and its windows with it") {
             !window.isShowing && self.secondaries(FrameTestWindow.self).isEmpty
         }
+        try require(destroyed.count == 2, "hiding the live window destroyed its two windows \(destroyed.count) times")
         try require(!app.isQuitting, "hiding the live window quit Reqly")
         app.presentLive()
         try await until("the live window to show again") { window.isShowing }
         app.closeWindow(file)
         try await until("the file's window to close") { app.fileWindows.isEmpty }
         await settle()
-        note("hiding the live window closes its windows")
+        note("hiding the live window closes its windows, one that goes with its parent once")
     }
 
     /// The live window's banners say their words to screen readers once, as they show, and again
@@ -562,16 +574,28 @@ extension SelfCheck {
         app.open([try Self.macSession()])
         try await until("Mac 1.0.reqly's window") { app.fileWindows.first?.list.total ?? 0 > 0 }
         await settle()
-        let menu = UnsafeMutablePointer<GWeakRef>.allocate(capacity: 1)
-        menu.initialize(to: GWeakRef())
+        // The main menu, then the details' and the rows' menus and actions, which the panes keep.
+        let kept = [
+            "its main menu", "its details' actions", "its details' menu", "its rows' actions", "its rows' menu",
+        ]
+        let refs = UnsafeMutablePointer<GWeakRef>.allocate(capacity: kept.count)
+        refs.initialize(repeating: GWeakRef(), count: kept.count)
         defer {
-            g_weak_ref_clear(menu)
-            menu.deallocate()
+            for index in kept.indices {
+                g_weak_ref_clear(refs + index)
+            }
+            refs.deallocate()
         }
         do {
             let window = try present(app.fileWindows.first, "there's no file window")
             closed.window = window
-            g_weak_ref_init(menu, raw(window.menu))
+            let objects = [
+                raw(window.menu), raw(window.details.actions), raw(window.details.menu), raw(window.list.menu.actions),
+                raw(window.list.menu.menu),
+            ]
+            for (index, object) in objects.enumerated() {
+                g_weak_ref_init(refs + index, object)
+            }
             app.closeWindow(window)
             let knows = [
                 ("the window", window.isClosed), ("its list", window.list.isGone),
@@ -581,12 +605,21 @@ extension SelfCheck {
             try require(unaware.isEmpty, "once closed, \(unaware.joined(separator: ", ")) don't know it")
         }
         try await until("the closed window to go", seconds: 10) { closed.window == nil }
-        let menuLeft = g_weak_ref_get(menu)
-        if let menuLeft {
-            g_object_unref(menuLeft)
+        // The panes may stay a moment longer, as a task of theirs ends.
+        let left = {
+            kept.indices.filter { index in
+                guard let object = g_weak_ref_get(refs + index) else { return false }
+                g_object_unref(object)
+                return true
+            }
         }
-        try require(menuLeft == nil, "the closed window's main menu is still there")
-        note("a file's window, closed: it and its panes know at once, and it goes, its main menu too")
+        for _ in 0..<50 where !left().isEmpty {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        let stayed = left()
+        try require(
+            stayed.isEmpty, "the closed window's \(stayed.map { kept[$0] }.joined(separator: ", ")) are still there")
+        note("a file's window, closed: it and its panes know at once, and it goes, its menus and actions too")
 
         app.open([try Self.macSession()])
         try await until("Mac 1.0.reqly's window again") {
@@ -654,6 +687,12 @@ private final class Counter {
 @MainActor
 private final class WeakWindow {
     weak var window: MainWindow?
+}
+
+/// How many times windows were destroyed.
+@MainActor
+private final class DestroyCount {
+    var count = 0
 }
 
 /// A window the frame part makes, as Rules, Devices or a composer is: an AdwApplicationWindow,

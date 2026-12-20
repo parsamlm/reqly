@@ -69,9 +69,8 @@ extension MainWindow {
     /// says so; or why it couldn't, in an alert. Whether it saved.
     @discardableResult
     func saveSession(to file: URL, hidingSecrets: Bool) async -> Bool {
-        guard let session = model.session else { return false }
         do {
-            try await session.saveSession(to: file, hidingSecrets: hidingSecrets)
+            guard try await model.save(to: file, hidingSecrets: hidingSecrets) else { return false }
             toast(SessionWords.saved)
             return true
         } catch {

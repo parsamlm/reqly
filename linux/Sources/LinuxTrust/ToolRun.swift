@@ -85,7 +85,9 @@ struct ToolRun: Sendable {
             close(errorPipe.read)
             throw pid == -ENOENT ? .notFound : .failed(-pid)
         }
-        var deadline = timeLimit.map { Date(timeIntervalSinceNow: $0) }
+        // On the clock that counts only while the computer runs, so neither a change to its time,
+        // as when it syncs, nor a sleep, in which the tool was stopped too, uses the limit up.
+        var deadline = timeLimit.map { SuspendingClock.now + .seconds($0) }
         var cancellation = cancellation
         var reading = [outputPipe.read, errorPipe.read]
         var collected = [Data(), Data()]
@@ -167,16 +169,18 @@ struct ToolRun: Sendable {
             path, argv, envp, descriptors.input, descriptors.output, descriptors.errors, newSession ? 1 : 0)
     }
 
-    private static func reasonToStop(_ deadline: Date?, _ cancellation: Cancellation?) -> Failure? {
+    private static func reasonToStop(_ deadline: SuspendingClock.Instant?, _ cancellation: Cancellation?) -> Failure? {
         if cancellation?.isCancelled == true { return .cancelled }
-        if let deadline, deadline.timeIntervalSinceNow <= 0 { return .timedOut }
+        if let deadline, SuspendingClock.now >= deadline { return .timedOut }
         return nil
     }
 
     /// Waits for the tool to end and reaps it, and returns its status. When it has to stop, or
     /// runs past the time limit, it's asked to end, then made to, and the status is `nil`; unless
     /// it can't be stopped, since it runs as root, and then it waits for its status.
-    private static func wait(for pid: pid_t, deadline: Date?, cancellation: Cancellation?, stopping: Bool) -> Int32? {
+    private static func wait(
+        for pid: pid_t, deadline: SuspendingClock.Instant?, cancellation: Cancellation?, stopping: Bool
+    ) -> Int32? {
         let pidfd = reqly_pidfd_open(pid)
         defer { if pidfd >= 0 { close(pidfd) } }
         // Without a pidfd, which only a kernel before 5.3 lacks, waitpid waits.

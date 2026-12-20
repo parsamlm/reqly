@@ -30,7 +30,7 @@ struct StatusLine: Equatable, Sendable {
 }
 
 extension AppModel {
-    /// The live window's status notes, in order: the upstream proxy's and the reverse proxies',
-    /// the devices', as on the Mac, then the rule kinds that are on.
-    var statusNotes: [StatusNote] { connectionsNotes + devicesNotes + rulesNotes }
+    /// The live window's status notes, in order: the devices', then the upstream proxy's and the
+    /// reverse proxies', as on the Mac and Windows, then the rule kinds that are on.
+    var statusNotes: [StatusNote] { devicesNotes + connectionsNotes + rulesNotes }
 }

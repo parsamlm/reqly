@@ -82,6 +82,7 @@ import Testing
         #expect(EmulatorWords.problem(of: failed) == "Reqly couldn't ask adb about emulators. Gone.")
         #expect(EmulatorWords.problem(of: Emulators(hasAdb: true, emulators: [])) == nil)
         #expect(EmulatorWords.setUpHTTPSFirst == "Set up HTTPS first, with Set Up HTTPS… in the main menu.")
+        #expect(EmulatorWords.changing("Pixel 8 API 35") == "Changing Pixel 8 API 35")
     }
 
     @Test func notesDevicesThatCanConnectWhileCapturing() {

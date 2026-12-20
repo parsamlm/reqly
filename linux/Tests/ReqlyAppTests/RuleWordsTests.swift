@@ -77,6 +77,14 @@ import Testing
             ])
     }
 
+    /// After a move, screen readers hear the rule's place; and a rule that's off says so.
+    @Test func saysPlacesAndOff() {
+        #expect(RuleWords.moved(place: 2, of: 5) == "Moved to 2 of 5")
+        #expect(RuleWords.moved(place: 1, of: 1) == "Moved to 1 of 1")
+        #expect(RuleWords.spokenTag("Close", isOn: true) == "Close")
+        #expect(RuleWords.spokenTag("Close", isOn: false) == "Close. Off")
+    }
+
     /// Undo puts a deleted rule back after the rule that was before it, when it's still there;
     /// else before the one that was after it; else at its old place among its kind's, or last.
     @Test func putsADeletedRuleBack() throws {
