@@ -147,6 +147,16 @@ jobs:
       - name: Test the Windows app's C interface
         run: linux/scripts/core.sh test --package ReqlyCore
 
+      # The tests root's permissions skip, such as saving over a session that's read-only to you,
+      # as the image's ordinary account, ubuntu, with the checkout and its build its own, so
+      # nothing is built again. It gets a temporary folder of its own, since SwiftPM keeps its locks
+      # there, and root's are left behind.
+      - name: Test the core as an ordinary account
+        run: |
+          chown -R ubuntu: .
+          install -d -o ubuntu -g ubuntu /tmp/ubuntu
+          runuser -u ubuntu -- env TMPDIR=/tmp/ubuntu linux/scripts/core.sh test --filter savesOverAFileThatsReadOnly
+
   # Reqly for Linux (linux/): the app, and its own parts, which it hands the core: your desktop's
   # proxy setting, the certificate's key in your keyring and the places apps trust it, and which
   # app sent each request. Built against Ubuntu 24.04's development packages, the oldest Reqly
