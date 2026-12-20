@@ -574,16 +574,28 @@ extension SelfCheck {
         app.open([try Self.macSession()])
         try await until("Mac 1.0.reqly's window") { app.fileWindows.first?.list.total ?? 0 > 0 }
         await settle()
-        let menu = UnsafeMutablePointer<GWeakRef>.allocate(capacity: 1)
-        menu.initialize(to: GWeakRef())
+        // The main menu, then the details' and the rows' menus and actions, which the panes keep.
+        let kept = [
+            "its main menu", "its details' actions", "its details' menu", "its rows' actions", "its rows' menu",
+        ]
+        let refs = UnsafeMutablePointer<GWeakRef>.allocate(capacity: kept.count)
+        refs.initialize(repeating: GWeakRef(), count: kept.count)
         defer {
-            g_weak_ref_clear(menu)
-            menu.deallocate()
+            for index in kept.indices {
+                g_weak_ref_clear(refs + index)
+            }
+            refs.deallocate()
         }
         do {
             let window = try present(app.fileWindows.first, "there's no file window")
             closed.window = window
-            g_weak_ref_init(menu, raw(window.menu))
+            let objects = [
+                raw(window.menu), raw(window.details.actions), raw(window.details.menu), raw(window.list.menu.actions),
+                raw(window.list.menu.menu),
+            ]
+            for (index, object) in objects.enumerated() {
+                g_weak_ref_init(refs + index, object)
+            }
             app.closeWindow(window)
             let knows = [
                 ("the window", window.isClosed), ("its list", window.list.isGone),
@@ -593,12 +605,21 @@ extension SelfCheck {
             try require(unaware.isEmpty, "once closed, \(unaware.joined(separator: ", ")) don't know it")
         }
         try await until("the closed window to go", seconds: 10) { closed.window == nil }
-        let menuLeft = g_weak_ref_get(menu)
-        if let menuLeft {
-            g_object_unref(menuLeft)
+        // The panes may stay a moment longer, as a task of theirs ends.
+        let left = {
+            kept.indices.filter { index in
+                guard let object = g_weak_ref_get(refs + index) else { return false }
+                g_object_unref(object)
+                return true
+            }
         }
-        try require(menuLeft == nil, "the closed window's main menu is still there")
-        note("a file's window, closed: it and its panes know at once, and it goes, its main menu too")
+        for _ in 0..<50 where !left().isEmpty {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        let stayed = left()
+        try require(
+            stayed.isEmpty, "the closed window's \(stayed.map { kept[$0] }.joined(separator: ", ")) are still there")
+        note("a file's window, closed: it and its panes know at once, and it goes, its menus and actions too")
 
         app.open([try Self.macSession()])
         try await until("Mac 1.0.reqly's window again") {

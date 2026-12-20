@@ -331,6 +331,11 @@ final class DetailsPane {
 
     isolated deinit {
         stopHearing()
+        // The menus, buttons, page and widget hold what they show, so the pane's own go.
+        for object in [menu, colors, marksMenu, httpsMenu, colorAction, actions] {
+            g_object_unref(raw(object))
+        }
+        g_object_unref(raw(commentSection))
     }
 
     /// Its window has closed: it hears its session and HTTPS no more, nor reads the request again,
