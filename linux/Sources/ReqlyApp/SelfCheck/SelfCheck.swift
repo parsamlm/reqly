@@ -32,10 +32,10 @@ final class SelfCheck {
         }
     }
 
-    /// Every part, in the order they run. Step 5's parts each have a list of their own, empty until
-    /// the part is built: files, composer and resend (opening, saving and sending); breakpoints,
-    /// rules and slow-network; scripts; connections and protobuf; devices and emulators; messages
-    /// and welcome.
+    /// Every part, in the order they run. Step 5's parts each have a list of their own: files,
+    /// open-files, composer and resend (opening, saving and sending); breakpoints, rules and
+    /// slow-network; scripts; connections and protobuf; devices and emulators; messages, welcome
+    /// and frame.
     static var parts: [Part] {
         windowParts + captureParts + httpsParts + findParts + toolParts + trafficParts + detailsParts + bodyParts
             + inspectParts + filesParts + composerParts + resendParts + breakpointsParts + rulesParts + scriptsParts
