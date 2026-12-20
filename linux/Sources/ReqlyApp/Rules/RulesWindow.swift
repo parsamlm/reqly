@@ -245,10 +245,12 @@ final class RulesWindow: SecondaryWindow {
         gtk_widget_set_visible(addButton, cBool(kind != .slowNetwork))
     }
 
-    /// Gives the keyboard's focus to the page's first row, its kind's switch.
+    /// Gives the keyboard's focus to the page's first row, its kind's switch, unless the window
+    /// went before it could.
     func focusPage() {
         let page: Widget = kind == .slowNetwork ? slowNetwork.switchRow : pages[kind]!.switchRow
-        idle {
+        idle { [weak self] in
+            guard let self, !isClosed else { return false }
             gtk_widget_grab_focus(page)
             return false
         }

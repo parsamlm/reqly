@@ -368,9 +368,8 @@ final class RuleListPage {
                 focus(next.id)
             } else {
                 idle { [weak self] in
-                    if let switchRow = self?.switchRow {
-                        gtk_widget_grab_focus(switchRow)
-                    }
+                    guard let self, let window, !window.isClosed else { return false }
+                    gtk_widget_grab_focus(switchRow)
                     return false
                 }
             }
