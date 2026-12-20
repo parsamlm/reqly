@@ -18,6 +18,8 @@ struct Attention: Equatable, Sendable {
     }
 
     var subject: Subject
+    /// Whether a breakpoint holds a request or a response, which its title says.
+    var part: MessagePart = .request
 
     /// What a breakpoint holds, with the words its edit gives.
     init(paused id: ExchangeID, _ edit: PausedEdit) {
@@ -27,6 +29,7 @@ struct Attention: Equatable, Sendable {
             case .response: [edit.status, edit.reason].filter { !$0.isEmpty }.joined(separator: " ")
             }
         subject = .paused(id, breakpoint: edit.breakpoint, message: message)
+        part = edit.part
     }
 
     /// A held request's words: its method and its host, as “GET to example.com”. Not its URL,
@@ -58,7 +61,7 @@ struct Attention: Equatable, Sendable {
     /// What the toast and the notification's title say.
     var title: String {
         switch subject {
-        case .paused(_, let breakpoint, _): "Request paused by breakpoint “\(breakpoint)”"
+        case .paused(_, let breakpoint, _): PausedWords.title(part, breakpoint: breakpoint)
         case .deviceWaiting: "A device wants to use Reqly"
         }
     }

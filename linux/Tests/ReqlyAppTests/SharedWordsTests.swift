@@ -92,7 +92,9 @@ import Testing
         #expect(!request.body.contains("://"))
         #expect(request.button == "Show")
         #expect(request.id == "paused-7")
-        let response = Attention(.paused(ExchangeID(rawValue: 8), breakpoint: "Forecast", message: ""))
+        var response = Attention(.paused(ExchangeID(rawValue: 8), breakpoint: "Forecast", message: ""))
+        response.part = .response
+        #expect(response.title == "Response paused by breakpoint “Forecast”")
         #expect(response.body == "It waits until you continue it.")
         let device = Attention(deviceWaiting: "a1", address: "192.168.1.23")
         #expect(device.title == "A device wants to use Reqly")
