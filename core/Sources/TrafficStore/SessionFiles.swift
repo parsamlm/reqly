@@ -184,8 +184,16 @@ extension TrafficStore {
     }
 
     #if os(Linux)
-        /// Where to make the copy of the session that's saved as `url`: a hidden file beside it.
-        /// A folder Reqly can't write to is refused first, with Foundation's words for it.
+        /// Makes the copy of the session that's saved as `url`: a hidden file beside it, empty,
+        /// which `VACUUM INTO` fills. A folder Reqly can't write to is refused first, with
+        /// Foundation's words for it.
+        ///
+        /// The copy starts with the old file's permissions, so a private session stays private
+        /// while it's written, rather than readable by others in a shared folder, as SQLite would
+        /// make it, with the umask's. Its journal takes the same. You can always read and write
+        /// it, as SQLite has to, even over a file that's read-only to you, which takes its own
+        /// permissions again as it's put in place. A new file gets SQLite's, 0644 less the umask,
+        /// as before.
         ///
         /// The copy's name doesn't repeat the file's, so it stays short however long that is:
         /// most of Linux's file systems take at most 255 bytes in a name, and SQLite makes the
@@ -195,7 +203,15 @@ extension TrafficStore {
             guard access(folder.path(percentEncoded: false), W_OK) == 0 else {
                 throw fileError(errno, url)
             }
-            return folder.appending(path: ".reqly-save-\(UUID().uuidString)")
+            var old = stat()
+            let mode = (stat(url.path(percentEncoded: false), &old) == 0 ? old.st_mode & 0o777 : 0o644) | 0o600
+            let copy = folder.appending(path: ".reqly-save-\(UUID().uuidString)")
+            let made = open(copy.path(percentEncoded: false), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode)
+            guard made >= 0 else {
+                throw fileError(errno, url)
+            }
+            close(made)
+            return copy
         }
 
         /// Removes the copy, and its journal, if saving stopped before it took the file's place.
