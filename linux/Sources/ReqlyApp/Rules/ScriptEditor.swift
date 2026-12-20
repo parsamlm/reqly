@@ -56,6 +56,9 @@ final class ScriptEditor: SecondaryWindow {
     let searchBar: Widget
     let searchEntry: Widget
     let foundLabel: Widget
+    /// Whether the count is to be said once it's known, as screen readers in Find hear nothing of
+    /// the words beside it: after Ctrl+G, Shift+Ctrl+G, Enter, or a pause in typing.
+    private var saysFound = false
     private let searchSettings: OpaquePointer
     private let searchContext: OpaquePointer
     let narrow: OpaquePointer
@@ -140,6 +143,7 @@ final class ScriptEditor: SecondaryWindow {
         foundLabel = gtk_label_new(nil)
         gtk_widget_add_css_class(foundLabel, "dim-label")
         gtk_widget_add_css_class(foundLabel, "numeric")
+        setAccessibleRelation(searchEntry, GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, [foundLabel])
         let findLine = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6)!
         let linked = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)!
         gtk_widget_add_css_class(linked, "linked")
@@ -1045,9 +1049,11 @@ final class ScriptEditor: SecondaryWindow {
         let text = string(gtk_editable_get_text(cast(searchEntry))) ?? ""
         gtk_source_search_settings_set_search_text(cast(searchSettings), text.isEmpty ? nil : text)
         guard !text.isEmpty else {
+            saysFound = false
             showFound()
             return
         }
+        saysFound = true
         // From where the selection starts, so the match under it stays chosen as you type.
         var start = GtkTextIter()
         var end = GtkTextIter()
@@ -1068,6 +1074,7 @@ final class ScriptEditor: SecondaryWindow {
         var start = GtkTextIter()
         var end = GtkTextIter()
         gtk_text_buffer_get_selection_bounds(buffer, &start, &end)
+        saysFound = true
         select(from: forward ? end : start, forward: forward)
     }
 
@@ -1096,7 +1103,13 @@ final class ScriptEditor: SecondaryWindow {
         gtk_text_buffer_get_selection_bounds(buffer, &start, &end)
         let position =
             count > 0 ? Int(gtk_source_search_context_get_occurrence_position(cast(searchContext), &start, &end)) : 0
-        gtk_label_set_text(cast(foundLabel), ScriptWords.found(position: position, count: count))
+        let words = ScriptWords.found(position: position, count: count)
+        gtk_label_set_text(cast(foundLabel), words)
+        // Once GtkSourceView has counted, as it may not have yet as you find.
+        if saysFound, !words.isEmpty {
+            saysFound = false
+            announce(searchEntry, words)
+        }
     }
 
     /// The text selected in the code, as find leaves it.

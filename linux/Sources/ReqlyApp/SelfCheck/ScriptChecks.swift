@@ -511,15 +511,33 @@ extension SelfCheck {
         RulesCheckKit.type("headers", in: editor.searchEntry)
         let found = { string(gtk_label_get_text(cast(editor.foundLabel))) ?? "" }
         try await until("the first match", seconds: 5) { editor.selectedText == "headers" && found() == "1 of 2" }
-        try FakeInput.press("Control_L", "g", in: editor.window)
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 70, children: 200)
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            try? FakeInput.press("Control_L", "g", in: editor.window)
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
         try await until("Ctrl+G to the second") { found() == "2 of 2" }
+        let said = heard.compactMap(\.detail)
+        try require(said.filter { $0 == "2 of 2" }.count == 1, "Ctrl+G said \(said), not “2 of 2” once")
         try FakeInput.press("Control_L", "g", in: editor.window)
         try await until("Ctrl+G round to the first") { found() == "1 of 2" }
         try FakeInput.press("Shift_L", "Control_L", "g", in: editor.window)
         try await until("Shift+Ctrl+G back to the second") { found() == "2 of 2" }
         try await picturesInBothStyles("script-find", of: editor.window, settling: editor.window)
-        RulesCheckKit.type("nowhere-to-be-found", in: editor.searchEntry)
+        let notFound = try await AccessibilityTree.events(["object:announcement"], seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            RulesCheckKit.type("nowhere-to-be-found", in: editor.searchEntry)
+            try? await Task.sleep(for: .milliseconds(1500))
+        }
         try await until("“Not found”", seconds: 5) { found() == "Not found" }
+        try require(
+            notFound.contains { $0.detail == "Not found" },
+            "typing what's nowhere didn't say “Not found”: \(notFound.compactMap(\.detail))")
+        note("Find: Ctrl+G says “2 of 2”, and typing what's nowhere says “Not found”")
         try FakeInput.press("Escape", in: editor.window)
         try await until("Escape to close the find bar") { gtk_search_bar_get_search_mode(cast(editor.searchBar)) == 0 }
         await settle(editor.window)
