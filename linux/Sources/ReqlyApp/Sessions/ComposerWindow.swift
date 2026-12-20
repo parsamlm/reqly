@@ -434,7 +434,12 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         }
         show(problem: nil)
         Task {
-            guard let session = await app.liveSessionReady(), !isGone else { return }
+            // A live session that couldn't open says why here, as the window that says so is behind.
+            guard let session = await app.liveSessionReady() else {
+                show(problem: app.model.problem)
+                return
+            }
+            guard !isGone else { return }
             do {
                 let id = try await session.send(draft)
                 guard !isGone else { return }
