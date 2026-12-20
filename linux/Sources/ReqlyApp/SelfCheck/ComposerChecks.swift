@@ -158,6 +158,11 @@ extension SelfCheck {
         ] {
             try require(names.contains(name), "the composer has nothing named \(name): \(names.sorted().prefix(40))")
         }
+        // Each header's check and Remove Header are described by its name.
+        for name in ["Send This Header", "Remove Header"] {
+            let described = Set(nodes.filter { $0.name == name }.map(\.description))
+            try require(described.contains("X-Weather"), "no \(name) is described by X-Weather: \(described.sorted())")
+        }
         let pictures = try await picturesInBothStyles(of: composer.window, settling: composer.window, "composer-sent")
 
         // The copies say so here, where you are, rather than in the live window behind.

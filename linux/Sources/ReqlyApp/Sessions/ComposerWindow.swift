@@ -637,6 +637,16 @@ final class HeaderRow {
             self?.onChange?()
         }
         connect(removeButton, "clicked") { [weak self] in self?.onRemove?() }
+        describe()
+        connect(nameEntry, "changed") { [weak self] in self?.describe() }
+    }
+
+    /// The check and Remove Header described by the header's name, as screen readers on either
+    /// hear nothing of the name beside it, Tab reaching the check first.
+    private func describe() {
+        let name = name.trimmingCharacters(in: .whitespaces)
+        setAccessibleDescription(check, name)
+        setAccessibleDescription(removeButton, name)
     }
 
     var isOn: Bool { gtk_check_button_get_active(cast(check)) != 0 }
