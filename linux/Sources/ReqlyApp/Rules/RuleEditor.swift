@@ -728,11 +728,13 @@ final class RuleEditor {
         gtk_widget_set_sensitive(saveButton, 0)
         let draft = draft
         let session = session
+        // The rules are the session's even if the editor went as it saved, so they show.
+        let app = window?.app
         Task { [weak self] in
             do throws(Problem) {
                 let state = try await session.saveRuleDraft(draft)
+                app?.model.rules = state
                 guard let self else { return }
-                window?.app.model.rules = state
                 saved = draft.rule
                 isSaving = false
                 adw_dialog_close(cast(dialog))
