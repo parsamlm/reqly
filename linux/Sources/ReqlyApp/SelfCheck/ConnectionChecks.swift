@@ -94,15 +94,32 @@ extension SelfCheck {
         try require(!canAct(editor.subpage), "Add is on with no server")
         gtk_editable_set_text(cast(editor.serverRow), "http://\(server.origin)")
         gtk_editable_set_text(cast(editor.portRow), String(model.port))
-        try await until("Reqly's own port's problem", seconds: 5) {
-            problem(of: editor.subpage) == "Port \(model.port) is the one Reqly's proxy uses."
+        let ownPort = "Port \(model.port) is the one Reqly's proxy uses."
+        try await until("Reqly's own port's problem", seconds: 5) { problem(of: editor.subpage) == ownPort }
+        // Enter in Local port says it, as screen readers hear nothing of Add being off.
+        gtk_widget_grab_focus(editor.portRow)
+        await settle()
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 60, children: 60)
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            try? FakeInput.press("Return", in: self.window.window)
+            try? await Task.sleep(for: .milliseconds(1000))
         }
+        let said = heard.filter { $0.detail == ownPort }.count
+        try require(said == 1, "Enter in Local port said “\(ownPort)” \(said) times, not once")
+        try require(
+            page.editor === editor && page.reverseRows.isEmpty && problem(of: editor.subpage) == ownPort,
+            "Enter on Reqly's own port added the proxy, or closed the editor")
         gtk_editable_set_text(cast(editor.portRow), String(port))
         let reaches = "Apps that use http://localhost:\(port) reach http://\(server.origin)."
         try await until("the note on where it sends requests", seconds: 5) {
             note(of: editor.subpage) == reaches && problem(of: editor.subpage) == nil && canAct(editor.subpage)
         }
-        note("a new reverse proxy: port 8080 at first, the focus on Local port, its problems, then “\(reaches)”")
+        note(
+            "a new reverse proxy: port 8080 at first, the focus on Local port, its problems, Enter saying "
+                + "Reqly's own, then “\(reaches)”")
         try await settingsPictures("connections-reverse-proxy")
         emit(raw(editor.subpage.actionButton), "clicked")
         try await until("the editor to go, and the reverse proxy's row to show", seconds: 5) {

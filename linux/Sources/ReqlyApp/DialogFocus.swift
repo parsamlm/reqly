@@ -80,3 +80,12 @@ private func shownFocus(of dialog: Widget) -> Widget? {
 private func isInside(_ widget: Widget, _ dialog: Widget) -> Bool {
     widget == dialog || gtk_widget_is_ancestor(widget, dialog) != 0
 }
+
+/// Whether the keyboard's focus is in a one-line field in `widget`, a dialog or a window, such as
+/// an entry row's or a spin row's, where Enter can't make a new line, as it does in a text view
+/// or a script's code.
+@MainActor
+func isInAField(_ widget: Widget) -> Bool {
+    guard let focus = shownFocus(of: widget), isInside(focus, widget) else { return false }
+    return g_type_check_instance_is_a(cast(focus), gtk_text_get_type()) != 0
+}

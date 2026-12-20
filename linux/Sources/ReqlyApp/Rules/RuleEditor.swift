@@ -460,7 +460,8 @@ final class RuleEditor {
         }
         connect(saveButton, "clicked") { [weak self] in self?.save() }
         connect(dialog, "closed") { [weak self] in self?.closed() }
-        // Ctrl+Return saves, before a field takes the Return.
+        // Ctrl+Return saves, before a field takes the Return. Enter in a field, which saves too,
+        // says what to fix while there's something, as Save is off then.
         let keys = gtk_event_controller_key_new()!
         gtk_event_controller_set_propagation_phase(cast(keys), GTK_PHASE_CAPTURE)
         connect(keys, "key-pressed") { [weak self] (arguments: Arguments) in
@@ -468,7 +469,14 @@ final class RuleEditor {
             let modifiers =
                 arguments.flags(3) & (GDK_CONTROL_MASK.rawValue | GDK_SHIFT_MASK.rawValue | GDK_ALT_MASK.rawValue)
             let isReturn = key == UInt32(GDK_KEY_Return) || key == UInt32(GDK_KEY_KP_Enter)
-            guard let self, isReturn, modifiers == GDK_CONTROL_MASK.rawValue else { return }
+            guard let self, isReturn else { return }
+            if modifiers == 0 {
+                if let problem = draft.problem, isInAField(dialog) {
+                    announce(dialog, problem, priority: GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_HIGH)
+                }
+                return
+            }
+            guard modifiers == GDK_CONTROL_MASK.rawValue else { return }
             save()
             arguments.returns(true)
         }
@@ -725,7 +733,12 @@ final class RuleEditor {
     /// closes. A problem keeps it open, saying what to fix.
     func save() {
         takeTypedNumbers()
-        guard !isSaving, draft.problem == nil else { return }
+        guard !isSaving else { return }
+        // Save is off, so Ctrl+Return says what to fix, as nothing else would.
+        if let problem = draft.problem {
+            announce(dialog, problem, priority: GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_HIGH)
+            return
+        }
         isSaving = true
         gtk_widget_set_sensitive(saveButton, 0)
         let draft = draft
@@ -745,6 +758,7 @@ final class RuleEditor {
                 isSaving = false
                 saveProblem = error.message
                 showProblem(error.message)
+                announce(dialog, error.message, priority: GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_HIGH)
             }
         }
     }

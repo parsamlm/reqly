@@ -171,7 +171,10 @@ final class UpstreamProxyEditor: ConnectionEditor {
 
     func save() {
         let draft = draft
-        guard draft != saved, context.session.checkUpstreamProxy(draft, proxyPort: context.proxyPort) == nil else {
+        guard draft != saved else { return }
+        guard context.session.checkUpstreamProxy(draft, proxyPort: context.proxyPort) == nil else {
+            check()
+            subpage.sayProblem()
             return
         }
         gtk_widget_set_sensitive(subpage.actionButton, 0)
@@ -182,6 +185,7 @@ final class UpstreamProxyEditor: ConnectionEditor {
                 context.back(from: subpage)
             } catch {
                 self?.subpage.show(problem: error.message, canAct: true)
+                self?.subpage.sayProblem()
             }
         }
     }
@@ -285,6 +289,7 @@ final class ReverseProxyEditor: ConnectionEditor {
                 context.back(from: subpage)
             } catch {
                 self?.subpage.show(problem: error.message, canAct: true)
+                self?.subpage.sayProblem()
                 self?.subpage.show(note: nil)
             }
         }
@@ -364,11 +369,14 @@ final class ClientCertificateAdder: ConnectionEditor {
     }
 
     func add() {
-        guard !isAdding, !files.isEmpty, !HostList(hosts).patterns.isEmpty else { return }
+        guard !isAdding, !files.isEmpty else { return }
+        // Before the hosts' count, as hosts that are all wrong leave none.
         if let problem = HostList(hosts).problem {
             showState(problem: problem)
+            subpage.sayProblem()
             return
         }
+        guard !HostList(hosts).patterns.isEmpty else { return }
         let (files, hosts, password, context, subpage) = (
             files, hosts, SettingsSubpage.text(passwordRow), context, subpage
         )
@@ -384,12 +392,14 @@ final class ClientCertificateAdder: ConnectionEditor {
                 guard state.clientCertificates.count > before else {
                     self?.isAdding = false
                     self?.showState(problem: state.problem ?? "Reqly couldn't keep the certificate.")
+                    self?.subpage.sayProblem()
                     return
                 }
                 context.back(from: subpage)
             } catch {
                 self?.isAdding = false
                 self?.showState(problem: error.message)
+                self?.subpage.sayProblem()
             }
         }
     }
@@ -443,7 +453,12 @@ final class CertificateHostsEditor: ConnectionEditor {
     func save() {
         let hosts = SettingsSubpage.text(hostsRow)
         let list = HostList(hosts)
-        guard list.problem == nil, !list.patterns.isEmpty, hosts != saved else { return }
+        guard list.problem == nil else {
+            showState()
+            subpage.sayProblem()
+            return
+        }
+        guard !list.patterns.isEmpty, hosts != saved else { return }
         let (id, context, subpage) = (id, context, subpage)
         Task { [weak self] in
             do throws(Problem) {
@@ -451,6 +466,7 @@ final class CertificateHostsEditor: ConnectionEditor {
                 context.back(from: subpage)
             } catch {
                 self?.subpage.show(problem: error.message, canAct: true)
+                self?.subpage.sayProblem()
             }
         }
     }

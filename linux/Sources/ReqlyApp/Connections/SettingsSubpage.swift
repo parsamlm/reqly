@@ -79,6 +79,15 @@ final class SettingsSubpage {
         setAccessibleDescription(actionButton, text ?? "")
     }
 
+    /// Says the problem that shows, if there's one, as screen readers hear nothing of Save or Add
+    /// being off, nor of the words under the groups changing: for Enter in a field, which saves,
+    /// and for a save that couldn't go.
+    func sayProblem() {
+        guard gtk_widget_get_visible(problem) != 0, let text = string(gtk_label_get_text(cast(problem))), !text.isEmpty
+        else { return }
+        announce(page, text, priority: GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_HIGH)
+    }
+
     /// Shows what the editor's choices come to, dim, or nothing.
     func show(note text: String?) {
         HTTPSWidgets.say(note, text)

@@ -572,7 +572,9 @@ final class ScriptEditor: SecondaryWindow {
             closeFind()
             return true
         }
-        // Ctrl+Return saves, before the code or a field takes the Return.
+        // Ctrl+Return saves, before the code or a field takes the Return. Enter in a field, which
+        // saves too, says what to fix while there's something, as Save is off then; in the code
+        // it makes a new line, and in Find it finds.
         let keys = gtk_event_controller_key_new()!
         gtk_event_controller_set_propagation_phase(cast(keys), GTK_PHASE_CAPTURE)
         connect(keys, "key-pressed") { [weak self] (arguments: Arguments) in
@@ -580,7 +582,14 @@ final class ScriptEditor: SecondaryWindow {
             let modifiers =
                 arguments.flags(3) & (GDK_CONTROL_MASK.rawValue | GDK_SHIFT_MASK.rawValue | GDK_ALT_MASK.rawValue)
             let isReturn = key == UInt32(GDK_KEY_Return) || key == UInt32(GDK_KEY_KP_Enter)
-            guard let self, isReturn, modifiers == GDK_CONTROL_MASK.rawValue else { return }
+            guard let self, isReturn else { return }
+            if modifiers == 0 {
+                if blocksSaving, isInAField(window), !hasFocus(inside: searchBar) {
+                    sayProblem()
+                }
+                return
+            }
+            guard modifiers == GDK_CONTROL_MASK.rawValue else { return }
             save()
             arguments.returns(true)
         }
@@ -1100,6 +1109,16 @@ final class ScriptEditor: SecondaryWindow {
 
     // MARK: - Saving
 
+    /// Whether there's something to fix before Save can save, which is off while there is.
+    private var blocksSaving: Bool { draft.problem != nil || syntaxProblem != nil }
+
+    /// Says the problem that shows, as screen readers hear nothing of Save being off, nor of the
+    /// words beside it changing.
+    private func sayProblem() {
+        guard let problem else { return }
+        announce(window, problem, priority: GTK_ACCESSIBLE_ANNOUNCEMENT_PRIORITY_HIGH)
+    }
+
     /// Save: checks the script once more, then the rule goes to the live session, which turns a
     /// new script's kind on, and the window closes, its row chosen in the Rules window. A problem
     /// keeps it open, saying what to fix.
@@ -1108,7 +1127,11 @@ final class ScriptEditor: SecondaryWindow {
     /// window has it now, and one deleted there stays deleted: its editor closes. Closing the
     /// window while it saves doesn't stop the save, and the app's rules follow it.
     func save() {
-        guard !isSaving, draft.problem == nil, syntaxProblem == nil, let session = app.model.session else { return }
+        guard !isSaving, let session = app.model.session else { return }
+        guard !blocksSaving else {
+            sayProblem()
+            return
+        }
         isSaving = true
         showCheck()
         let draft = draft
@@ -1119,6 +1142,7 @@ final class ScriptEditor: SecondaryWindow {
                 isSaving = false
                 syntaxProblem = problem
                 showCheck()
+                sayProblem()
                 return
             }
             var saving = draft
@@ -1143,6 +1167,7 @@ final class ScriptEditor: SecondaryWindow {
                 isSaving = false
                 saveProblem = error.message
                 showCheck()
+                sayProblem()
             }
         }
     }

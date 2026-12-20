@@ -170,6 +170,28 @@ extension SelfCheck {
             model.rules?.set.rules.last { !before.contains($0.id) }, "the new rule isn't in the rules")
     }
 
+    /// With Save off, Enter in a field and Ctrl+Return each say `editor`'s problem, as screen
+    /// readers hear nothing of Save being off; and the editor stays.
+    private func checkSaysProblem(_ editor: RuleEditor, in rules: RulesWindow) async throws {
+        let problem = try present(editor.problem, "the editor has no problem")
+        gtk_widget_grab_focus(editor.hostRow)
+        await settle(rules.window)
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 60, children: 60)
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 5) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            try? FakeInput.press("Return", in: rules.window)
+            try? await Task.sleep(for: .milliseconds(700))
+            try? FakeInput.press("Control_L", "Return", in: rules.window)
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
+        let said = heard.filter { $0.detail == problem }.count
+        try require(said == 2, "with Save off, Enter and Ctrl+Return said “\(problem)” \(said) times, not twice")
+        try require(rules.editor === editor && editor.problem == problem, "the editor went, or its problem changed")
+        note("with Save off, Enter in a field and Ctrl+Return each say “\(problem)”")
+    }
+
     /// Types `number` in a spin row with the keys, as you would: its field takes the focus, its
     /// text is selected, then each digit goes in. GTK reads it only on Enter, or as the focus
     /// leaves it.
@@ -199,6 +221,7 @@ extension SelfCheck {
         try require(
             editor.problem == "Choose a file to answer with." && gtk_widget_get_sensitive(editor.saveButton) == 0,
             "a new Map Local rule's problem is \(editor.problem ?? "none"), and Save is on")
+        try await checkSaysProblem(editor, in: rules)
         typeMatch(editor, port: port, path: "/json")
         try await until("the match count to follow the typing") {
             string(gtk_label_get_text(cast(editor.countLabel))) == "Matches 1 request captured so far"

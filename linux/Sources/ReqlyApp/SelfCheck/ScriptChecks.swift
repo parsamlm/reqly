@@ -288,6 +288,24 @@ extension SelfCheck {
         let saveSays = string(gtk_widget_get_tooltip_text(editor.saveButton)) ?? ""
         try require(saveSays == problem.message, "Save's description is “\(saveSays)”")
         try require(gtk_widget_get_sensitive(editor.tryButton) == 0, "Try It is on with a syntax error")
+        // Enter in a field and Ctrl+Return each say it, as screen readers hear nothing of Save
+        // being off.
+        gtk_widget_grab_focus(editor.hostEntry)
+        await settle(editor.window)
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 70, children: 200)
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 5) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            try? FakeInput.press("Return", in: editor.window)
+            try? await Task.sleep(for: .milliseconds(700))
+            try? FakeInput.press("Control_L", "Return", in: editor.window)
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
+        let said = heard.filter { $0.detail == problem.message }.count
+        try require(said == 2, "with Save off, Enter and Ctrl+Return said the problem \(said) times, not twice")
+        try require(!editor.isGone && editor.syntaxProblem != nil, "the editor went, or its problem did")
+        note("a syntax error: Enter in a field and Ctrl+Return each say it")
         emit(raw(editor.showLineButton), "clicked")
         await settle(editor.window)
         try require(editor.caretLine == 3, "Show the Line put the caret on line \(editor.caretLine)")
