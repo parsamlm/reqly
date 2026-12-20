@@ -204,6 +204,18 @@ enum RuleWords {
 
     /// Save the Response as a File…'s tooltip, as the Mac's save panel says it.
     static let saveResponseNote = "Save the response. Change the file to change what Reqly answers with."
+
+    /// What screen readers hear after Move Up or Move Down, as the row they're on says the same as
+    /// before: its place among its kind's rules now, “Moved to 2 of 5”.
+    static func moved(place: Int, of count: Int) -> String {
+        "Moved to \(place) of \(count)"
+    }
+
+    /// What a rule's tag says to screen readers: what it does, then “Off” while it's off, as the
+    /// row only looks dim then.
+    static func spokenTag(_ tag: String, isOn: Bool) -> String {
+        isOn ? tag : "\(tag). Off"
+    }
 }
 
 /// Where a deleted rule goes back to with Undo: after the rule that was before it among its kind's,

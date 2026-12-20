@@ -180,6 +180,7 @@ final class RuleListPage {
         adw_preferences_row_set_title(cast(slot.row), rule.name)
         adw_action_row_set_subtitle(cast(slot.row), rule.match.description)
         gtk_label_set_text(cast(slot.tag), rule.tag)
+        setAccessibleLabel(slot.tag, RuleWords.spokenTag(rule.tag, isOn: rule.isOn))
         if gtk_switch_get_active(cast(slot.toggle)) != cBool(rule.isOn) {
             gtk_switch_set_active(cast(slot.toggle), cBool(rule.isOn))
         }
@@ -190,7 +191,7 @@ final class RuleListPage {
         }
         // libadwaita describes the row by its subtitle alone, which hides a description of
         // Reqly's own: screen readers hear what it matches, then what it does, as the row shows
-        // them, and its switch says whether it's on.
+        // them, with “Off” while it's off, and its switch says whether it's on.
         if let subtitle = Self.subtitleLabel(of: slot.row) {
             setAccessibleRelation(slot.row, GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, [subtitle, slot.tag])
         }
@@ -261,11 +262,15 @@ final class RuleListPage {
         slots.first { $0.row == row }
     }
 
-    /// Gives the row of the rule `id` the keyboard's focus, once it shows.
-    func focus(_ id: UUID) {
+    /// Gives the row of the rule `id` the keyboard's focus, once it shows, unless its window has
+    /// gone meanwhile, then tells `then` its place among the page's rules and how many there are.
+    func focus(_ id: UUID, then: ((_ place: Int, _ count: Int) -> Void)? = nil) {
         idle { [weak self] in
-            guard let self, let slot = slots.first(where: { $0.rule.id == id }) else { return false }
+            guard let self, let window, !window.isClosed, let slot = slots.first(where: { $0.rule.id == id }),
+                let place = shown.firstIndex(where: { $0.id == id })
+            else { return false }
             gtk_widget_grab_focus(slot.row)
+            then?(place, shown.count)
             return false
         }
     }
@@ -349,7 +354,12 @@ final class RuleListPage {
         Task { [weak self] in
             guard let self else { return }
             await window?.changeRules { await $0.moveRule(id, to: place) }
-            focus(id)
+            // Said once the focus is on the rule's row, which says what it said before, so
+            // screen readers hear where it went after the row.
+            focus(id) { [weak self] place, count in
+                guard let self else { return }
+                announce(list, RuleWords.moved(place: place + 1, of: count))
+            }
         }
     }
 

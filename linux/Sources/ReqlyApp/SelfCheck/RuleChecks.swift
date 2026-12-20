@@ -404,8 +404,19 @@ extension SelfCheck {
         try await until("the last rule's menu items to be on, but Move Down") {
             self.menuItemsOn(page) == ["Edit…", "Duplicate", "Move Up", "Delete"]
         }
-        gtk_widget_activate(try menuItem("Move Up", of: page))
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 60, children: 200)
+        let moveUp = try menuItem("Move Up", of: page)
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            gtk_widget_activate(moveUp)
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
         try await until("Move Up to move the copy") { names() == [blocked, "\(blocked) copy", closed] }
+        let moved = RuleWords.moved(place: 2, of: 3)
+        try require(
+            heard.contains { $0.detail == moved }, "Move Up didn't say “\(moved)”: \(heard.compactMap(\.detail))")
         try await until("the menu to close") { !page.isMenuOpen }
         try await until("the copy's row to keep the focus") {
             gtk_root_get_focus(cast(rules.window)).map { $0 == page.slots[1].row } ?? false
@@ -467,6 +478,8 @@ extension SelfCheck {
                 + rows.map { "“\($0.name)”, described by \($0.relations["described-by"] ?? [])" }.joined(
                     separator: "; "))
         try require(rows.count >= 3, "screen readers have \(rows.count) rule rows with what they match")
+        let heardOff = rows.filter { $0.relations["described-by"]?.last?.hasSuffix(". Off") == true }.map(\.name)
+        try require(heardOff == [closed], "the rows screen readers hear as off are \(heardOff), not the closing rule's")
         let switches = tree.nodes.filter { $0.name == "Use This Rule" }
         try require(switches.count >= 3, "screen readers have \(switches.count) Use This Rule switches")
         // A kind that's on says so in words, as its dot does in color.
