@@ -112,6 +112,8 @@ enum EmulatorWords {
     static let stopUsingReqly = "Stop Using Reqly"
     static let copyCertificate = "Copy Certificate"
     static let setUpHTTPSFirst = "Set up HTTPS first, with Set Up HTTPS… in the main menu."
+    /// The spinner's name while Reqly changes an emulator, as the buttons stay as they were.
+    static func changing(_ name: String) -> String { "Changing \(name)" }
     static let httpsTitle = "HTTPS"
     static let httpsSteps =
         "Copy Certificate puts Reqly's certificate in the emulator's Downloads and opens its security settings. There, choose Encryption & credentials › Install a certificate › CA certificate, then pick Reqly CA. On recent versions of Android, Encryption & credentials is under More security & privacy."

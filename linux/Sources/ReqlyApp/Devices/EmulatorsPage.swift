@@ -161,6 +161,9 @@ final class EmulatorsPage {
             subtitle: [status, state.notes[serial]].compactMap { $0 }.joined(separator: "\n"))
         let isBusy = state.busy.contains(serial)
         gtk_widget_set_visible(parts.spinner, cBool(isBusy))
+        if let spinner = gtk_widget_get_first_child(parts.spinner) {
+            setAccessibleLabel(spinner, EmulatorWords.changing(emulator.emulator.name))
+        }
         gtk_button_set_label(
             cast(parts.useReqly), emulator.usesReqly ? EmulatorWords.stopUsingReqly : EmulatorWords.useReqly)
         gtk_widget_set_sensitive(parts.copy, cBool(state.hasCertificate))
