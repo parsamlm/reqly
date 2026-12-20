@@ -75,6 +75,15 @@ enum ShortcutList {
                 Item(title: "Slow Network", keys: "<Shift><Control>t"),
                 Item(title: "Continue All Paused Requests", keys: "<Control><Alt>Return"),
                 Item(title: "Show Rules", keys: "<Control><Alt>r"), Item(title: "Devices", keys: "<Shift><Control>d"),
+                Item(title: "Delete Rule", keys: "Delete"),
+            ]),
+        Section(
+            title: "Editors",
+            items: [
+                Item(title: "Send, Continue or Save", keys: "<Control>Return"),
+                Item(title: "Go to the URL in New Request", keys: "<Control>l"),
+                Item(title: "Find Next in a Script", keys: "<Control>g"),
+                Item(title: "Find Previous in a Script", keys: "<Shift><Control>g"),
             ]),
     ]
 }

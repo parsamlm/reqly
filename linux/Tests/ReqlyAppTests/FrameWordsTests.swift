@@ -46,7 +46,8 @@ import Testing
         for planned in [
             "<Control>n", "<Control>o", "<Control>s", "<Shift><Control>e", "<Control>w", "<Shift><Control>c",
             "<Control><Alt>c", "<Shift><Control>b", "<Shift><Control>t", "<Control><Alt>Return", "<Control><Alt>r",
-            "<Shift><Control>d", "<Control>question", "<Control>q", "<Control>comma",
+            "<Shift><Control>d", "<Control>question", "<Control>q", "<Control>comma", "<Control>Return",
+            "<Control>l", "<Control>g", "<Shift><Control>g", "Delete",
         ] {
             #expect(keys.contains(planned), "Keyboard Shortcuts has no \(planned)")
         }
@@ -54,6 +55,8 @@ import Testing
         let pages = ShortcutList.pages(lines: 15)
         #expect(pages.flatMap { $0 } == ShortcutList.sections)
         #expect(
-            pages.map { $0.map(\.title) } == [["General", "Sessions", "Traffic"], ["Requests", "Rules and Devices"]])
+            pages.map { $0.map(\.title) } == [
+                ["General", "Sessions", "Traffic"], ["Requests", "Rules and Devices", "Editors"],
+            ])
     }
 }
