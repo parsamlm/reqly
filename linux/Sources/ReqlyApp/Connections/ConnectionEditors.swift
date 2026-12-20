@@ -97,7 +97,7 @@ final class UpstreamProxyEditor: ConnectionEditor {
         proxyGroup = SettingsSubpage.group("Proxy", description: ConnectionWords.upstreamProxyGroup)
         serverRow = SettingsSubpage.entry("Server", purpose: GTK_INPUT_PURPOSE_URL)
         portRow = SettingsSubpage.entry("Port", purpose: GTK_INPUT_PURPOSE_DIGITS)
-        userRow = SettingsSubpage.entry("User Name")
+        userRow = SettingsSubpage.entry("User name")
         passwordRow = SettingsSubpage.password("Password")
         for row in [serverRow, portRow, userRow, passwordRow] {
             adw_preferences_group_add(cast(proxyGroup), row)
@@ -215,7 +215,7 @@ final class ReverseProxyEditor: ConnectionEditor {
         isOn = draft.isOn
         subpage = SettingsSubpage(title: isNew ? "New Reverse Proxy" : "Reverse Proxy", action: isNew ? "Add" : "Save")
         let group = SettingsSubpage.group(description: ConnectionWords.reverseProxyGroup)
-        portRow = SettingsSubpage.entry("Local Port", purpose: GTK_INPUT_PURPOSE_DIGITS)
+        portRow = SettingsSubpage.entry("Local port", purpose: GTK_INPUT_PURPOSE_DIGITS)
         serverRow = SettingsSubpage.entry("Server", purpose: GTK_INPUT_PURPOSE_URL)
         redirectsRow = SettingsSubpage.switchRow(
             ConnectionWords.keepRedirects, subtitle: ConnectionWords.keepRedirectsDetail)

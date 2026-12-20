@@ -102,7 +102,7 @@ extension SelfCheck {
         try await until("the note on where it sends requests", seconds: 5) {
             note(of: editor.subpage) == reaches && problem(of: editor.subpage) == nil && canAct(editor.subpage)
         }
-        note("a new reverse proxy: port 8080 at first, the focus on Local Port, its problems, then “\(reaches)”")
+        note("a new reverse proxy: port 8080 at first, the focus on Local port, its problems, then “\(reaches)”")
         try await settingsPictures("connections-reverse-proxy")
         emit(raw(editor.subpage.actionButton), "clicked")
         try await until("the editor to go, and the reverse proxy's row to show", seconds: 5) {
