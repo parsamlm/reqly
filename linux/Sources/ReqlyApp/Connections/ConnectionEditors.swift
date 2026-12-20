@@ -227,10 +227,12 @@ final class ReverseProxyEditor: ConnectionEditor {
             removeButton = nil
         } else {
             let (id, subpage) = (draft.id, subpage)
-            let remove = SettingsSubpage.removeGroup("Remove") {
-                Task {
+            let remove = SettingsSubpage.removeGroup("Remove") { [weak subpage] in
+                Task { [weak subpage] in
                     context.use(await context.session.removeReverseProxy(id))
-                    context.back(from: subpage)
+                    if let subpage {
+                        context.back(from: subpage)
+                    }
                 }
             }
             subpage.add(remove.group)
@@ -413,10 +415,12 @@ final class CertificateHostsEditor: ConnectionEditor {
         adw_preferences_group_add(cast(group), hostsRow)
         subpage.add(group)
         let (id, subpage) = (certificate.id, subpage)
-        let remove = SettingsSubpage.removeGroup("Remove") {
-            Task {
+        let remove = SettingsSubpage.removeGroup("Remove") { [weak subpage] in
+            Task { [weak subpage] in
                 context.use(await context.session.removeClientCertificate(id))
-                context.back(from: subpage)
+                if let subpage {
+                    context.back(from: subpage)
+                }
             }
         }
         subpage.add(remove.group)
