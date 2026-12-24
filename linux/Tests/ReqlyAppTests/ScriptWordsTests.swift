@@ -108,4 +108,14 @@ import Testing
         #expect(Double(small.width * small.height) <= 1024 * 700 * 0.75 + 1)
         #expect(ScriptWords.openingSize(within: (300, 200)) == (360, 294))
     }
+
+    /// Narrow, the editor keeps the desktop's window buttons but Minimize and Maximize, on
+    /// whichever side they are.
+    @Test func keepsOnlyCloseInANarrowWindow() {
+        #expect(ScriptWords.narrowLayout("icon:minimize,maximize,close") == "icon:close")
+        #expect(ScriptWords.narrowLayout("close,maximize,minimize:menu") == "close:menu")
+        #expect(ScriptWords.narrowLayout("appmenu:close") == "appmenu:close")
+        #expect(ScriptWords.narrowLayout(":minimize,close") == ":close")
+        #expect(ScriptWords.narrowLayout("menu:") == "menu:")
+    }
 }

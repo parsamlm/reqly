@@ -23,6 +23,16 @@ extension ScriptExamples.Example {
 
 /// The script editor's sentences.
 enum ScriptWords {
+    /// The desktop's window buttons, its GtkSettings' `gtk-decoration-layout` such as
+    /// "icon:minimize,maximize,close", with no Minimize or Maximize, "icon:close": up to 450 sp,
+    /// Cancel, Save and the two menus leave no room for them beside Close, as the window had none
+    /// while it was transient.
+    static func narrowLayout(_ layout: String) -> String {
+        layout.split(separator: ":", omittingEmptySubsequences: false).map { side in
+            side.split(separator: ",").filter { $0 != "minimize" && $0 != "maximize" }.joined(separator: ",")
+        }.joined(separator: ":")
+    }
+
     /// The window's title: "New Script" or "Edit Script".
     static func title(isNew: Bool) -> String {
         isNew ? "New Script" : "Edit Script"

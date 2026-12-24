@@ -618,15 +618,18 @@ final class ScriptEditor: SecondaryWindow {
     }
 
     /// The header bar in a narrow window: no title, which the window's list of windows still
-    /// has, and Examples as an icon.
+    /// has, Examples as an icon, and no Minimize or Maximize: see ``ScriptWords/narrowLayout(_:)``.
     /// libadwaita applies one breakpoint at a time, so this one stacks the fields too.
     private func narrowHeader(_ isNarrow: Bool) {
         narrow(isNarrow)
         adw_header_bar_set_show_title(cast(header), cBool(!isNarrow))
         if isNarrow {
             gtk_menu_button_set_icon_name(cast(examplesButton), Self.examplesIcon)
+            let layout = stringProperty(raw(gtk_settings_get_default()), "gtk-decoration-layout") ?? ":close"
+            adw_header_bar_set_decoration_layout(cast(header), ScriptWords.narrowLayout(layout))
         } else {
             gtk_menu_button_set_label(cast(examplesButton), "Examples")
+            adw_header_bar_set_decoration_layout(cast(header), nil)
         }
     }
 
