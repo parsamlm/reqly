@@ -24,10 +24,12 @@ enum FakeInput {
     }
 
     /// Holds `key` down in `window`, which gets X's focus first, until ``letGo(_:)``, as a finger
-    /// that hasn't lifted yet: X's name for it, such as `"Return"`.
+    /// that hasn't lifted yet: X's name for it, such as `"Return"`. X doesn't press it again while
+    /// it's held, as it would a key held for 660 ms, wherever its focus had gone.
     static func hold(_ key: String, in window: Widget) throws {
         let x = try X.shared()
         let code = try code(of: key, x)
+        x.repeats(code, 0)
         _ = x.setFocus(x.display, try x.window(of: window), 2, 0)
         _ = x.fakeKey(x.display, code, 1, 0)
         _ = x.flush(x.display)
@@ -37,7 +39,9 @@ enum FakeInput {
     /// where the keyboard has gone since.
     static func letGo(_ key: String) throws {
         let x = try X.shared()
-        _ = x.fakeKey(x.display, try code(of: key, x), 0, 0)
+        let code = try code(of: key, x)
+        _ = x.fakeKey(x.display, code, 0, 0)
+        x.repeats(code, 2)
         _ = x.flush(x.display)
     }
 
@@ -183,6 +187,7 @@ private final class X {
     typealias FakeButton = @convention(c) (OpaquePointer?, UInt32, Int32, UInt) -> Int32
     typealias FakeMotion = @convention(c) (OpaquePointer?, Int32, Int32, Int32, UInt) -> Int32
     typealias SurfaceXID = @convention(c) (OpaquePointer?) -> UInt
+    typealias ChangeKeyboardControl = @convention(c) (OpaquePointer?, UInt, UnsafeMutablePointer<Int32>?) -> Int32
 
     let display: OpaquePointer
     let keysym: StringToKeysym
@@ -195,6 +200,7 @@ private final class X {
     let fakeButton: FakeButton
     let fakeMotion: FakeMotion
     let surfaceXID: SurfaceXID
+    let changeKeyboard: ChangeKeyboardControl
 
     private static var made: X?
 
@@ -229,6 +235,7 @@ private final class X {
         root = try find(xlib, "XDefaultRootWindow", as: DefaultRoot.self)
         setFocus = try find(xlib, "XSetInputFocus", as: SetInputFocus.self)
         translate = try find(xlib, "XTranslateCoordinates", as: Translate.self)
+        changeKeyboard = try find(xlib, "XChangeKeyboardControl", as: ChangeKeyboardControl.self)
         fakeKey = try find(xtest, "XTestFakeKeyEvent", as: FakeKey.self)
         fakeButton = try find(xtest, "XTestFakeButtonEvent", as: FakeButton.self)
         fakeMotion = try find(xtest, "XTestFakeMotionEvent", as: FakeMotion.self)
@@ -237,6 +244,15 @@ private final class X {
             throw SelfCheck.Failure("GDK has no gdk_x11_surface_get_xid")
         }
         surfaceXID = xid
+    }
+
+    /// Sets whether X presses the key `code` again while it's held: `mode` 0 for never, 2 for as
+    /// it does by default.
+    func repeats(_ code: UInt32, _ mode: Int32) {
+        // An XKeyboardControl: the key and its mode, last, are all that's set, as KBKey and
+        // KBAutoRepeatMode say.
+        var control: [Int32] = [0, 0, 0, 0, 0, 0, Int32(code), mode]
+        _ = changeKeyboard(display, 1 << 6 | 1 << 7, &control)
     }
 
     /// The X window of `window`'s surface.

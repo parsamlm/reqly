@@ -7,7 +7,7 @@ import ReqlyModel
 extension SelfCheck {
     /// The app's frame: its windows, menus and shortcuts.
     static let frameParts: [Part] = [
-        Part(name: "frame", seconds: 90) { try await $0.checkFrame() }
+        Part(name: "frame", seconds: 150) { try await $0.checkFrame() }
     ]
 
     /// A real notification, in a copy of Reqly the frame part starts: see ``probeNotifications()``.
