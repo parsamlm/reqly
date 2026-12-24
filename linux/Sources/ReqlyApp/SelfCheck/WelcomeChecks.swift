@@ -203,7 +203,21 @@ extension SelfCheck {
         try await until("Down to go to Set Up HTTPS…", seconds: 3) { self.focusWidget == https }
         try FakeInput.press("Up", in: window.window)
         try await until("Up to go back to Start Capturing", seconds: 3) { self.focusWidget == start }
-        note("Tab and Down: Start Capturing, then Set Up HTTPS…, then the hosts' row, a stop for each step")
+        // Past the first or last step the focus stays, as GtkListBox has it, and End and Home go
+        // to the last and first steps, the hosts' row while its step has no button.
+        try FakeInput.press("Up", in: window.window)
+        await settle(window.window)
+        try require(focusWidget == start, "Up on the first step took the focus to \(focusType)")
+        try FakeInput.press("End", in: window.window)
+        try await until("End to go to the hosts' row", seconds: 3) { self.focusWidget == welcome.rows[2] }
+        try FakeInput.press("Down", in: window.window)
+        await settle(window.window)
+        try require(focusWidget == welcome.rows[2], "Down on the last step took the focus to \(focusType)")
+        try FakeInput.press("Home", in: window.window)
+        try await until("Home to go back to Start Capturing", seconds: 3) { self.focusWidget == start }
+        note(
+            "Tab and Down: Start Capturing, then Set Up HTTPS…, then the hosts' row, a stop for each step; "
+                + "End and Home to the last and first, Up and Down staying there")
         note("pictures: \(try await picturesInBothStyles(of: window.window, settling: window.window, "welcome-first"))")
         try await checkNarrowSteps(welcome)
 

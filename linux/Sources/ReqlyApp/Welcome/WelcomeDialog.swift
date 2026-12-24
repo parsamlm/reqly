@@ -117,21 +117,6 @@ final class WelcomeDialog {
             details.append(detail)
             lines.append(line)
         }
-        // Up and Down go to the step before or after, as Shift+Tab and Tab do: GtkListBox would go
-        // to the row, which takes no focus while its step has a button.
-        let keys = gtk_event_controller_key_new()!
-        gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE)
-        connect(keys, "key-pressed") { (arguments: Arguments) in
-            let modifiers = GDK_CONTROL_MASK.rawValue | GDK_SHIFT_MASK.rawValue | GDK_ALT_MASK.rawValue
-            let key = Int32(arguments.uint(1))
-            let isUp = key == GDK_KEY_Up || key == GDK_KEY_KP_Up
-            guard arguments.flags(3) & modifiers == 0, isUp || key == GDK_KEY_Down || key == GDK_KEY_KP_Down,
-                let root = gtk_widget_get_root(list)
-            else { return }
-            let direction = isUp ? GTK_DIR_TAB_BACKWARD : GTK_DIR_TAB_FORWARD
-            arguments.returns(gtk_widget_child_focus(cast(root), direction) != 0)
-        }
-        gtk_widget_add_controller(list, keys)
         self.rows = rows
         self.titles = titles
         self.details = details
@@ -150,6 +135,20 @@ final class WelcomeDialog {
         for child in [list, footer, finishButton] {
             gtk_box_append(cast(content), child)
         }
+        // Up and Down go to the step before or after, and Home, End, Page Up and Page Down to the
+        // first or last, as GtkListBox's would go among rows: it would go to the row, which takes
+        // no focus while its step has a button, so they did nothing. Past the first or last step,
+        // the focus stays, as GtkListBox has it, with the bell.
+        let keys = gtk_event_controller_key_new()!
+        gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE)
+        connect(keys, "key-pressed") { [weak self] (arguments: Arguments) in
+            let modifiers = GDK_CONTROL_MASK.rawValue | GDK_SHIFT_MASK.rawValue | GDK_ALT_MASK.rawValue
+            guard let self, arguments.flags(3) & modifiers == 0, let move = Self.move(arguments.uint(1)) else {
+                return
+            }
+            arguments.returns(go(move, in: list))
+        }
+        gtk_widget_add_controller(list, keys)
 
         let page = adw_status_page_new()!
         // Its icon and title a size smaller, so the steps show whole in a window of usual height.
@@ -224,6 +223,37 @@ final class WelcomeDialog {
     /// Gives the next step's button the keyboard's focus.
     private func focusNext() {
         gtk_widget_grab_focus(nextButton)
+    }
+
+    /// Where a key that goes up and down a list goes, if it's one.
+    private static func move(_ key: UInt32) -> WelcomeKeys.Move? {
+        let moves: [(keys: [Int32], move: WelcomeKeys.Move)] = [
+            ([GDK_KEY_Up, GDK_KEY_KP_Up], .previous), ([GDK_KEY_Down, GDK_KEY_KP_Down], .next),
+            ([GDK_KEY_Home, GDK_KEY_KP_Home, GDK_KEY_Page_Up, GDK_KEY_KP_Page_Up], .first),
+            ([GDK_KEY_End, GDK_KEY_KP_End, GDK_KEY_Page_Down, GDK_KEY_KP_Page_Down], .last),
+        ]
+        return moves.first { $0.keys.contains { UInt32($0) == key } }?.move
+    }
+
+    /// Gives the keyboard's focus to the step `move` goes to from the one that has it in `list`:
+    /// to its button, or its row while it has none. Says whether the key was Welcome's.
+    private func go(_ move: WelcomeKeys.Move, in list: Widget) -> Bool {
+        guard let root = gtk_widget_get_root(list), let focus = gtk_root_get_focus(root),
+            let index = rows.firstIndex(where: { focus == $0 || gtk_widget_is_ancestor(focus, $0) != 0 })
+        else { return false }
+        let step = WelcomeKeys.step(move, from: index, of: rows.count)
+        guard step == index else {
+            let kind = steps.indices.contains(step) ? steps[step].kind : nil
+            gtk_widget_grab_focus(kind.flatMap { buttons[$0] } ?? rows[step])
+            return true
+        }
+        // As GtkListBox does at its ends: the bell, unless the list's keynav-failed handler
+        // moves the focus on, past the list.
+        let isUp = move == .previous || move == .first
+        if gtk_widget_keynav_failed(list, isUp ? GTK_DIR_UP : GTK_DIR_DOWN) == 0 {
+            gtk_widget_child_focus(cast(root), isUp ? GTK_DIR_TAB_BACKWARD : GTK_DIR_TAB_FORWARD)
+        }
+        return true
     }
 
     private func closed() {
