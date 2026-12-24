@@ -27,6 +27,12 @@ final class NotificationsStandIn {
     private(set) var notified: [Notified] = []
     /// The IDs it was asked to close, in order.
     private(set) var closed: [UInt32] = []
+    /// Whether it keeps its answers to Notify until ``answerHeld()``, as a busy server may.
+    var holdsAnswers = false
+    /// The Notify calls it hasn't answered yet, with the ID each gets.
+    private var held: [(invocation: OpaquePointer, id: UInt32)] = []
+    /// How many Notify calls it hasn't answered yet.
+    var heldCount: Int { held.count }
 
     private let connection: OpaquePointer
     private var object: UInt32 = 0
@@ -34,8 +40,9 @@ final class NotificationsStandIn {
 
     private static let path = "/org/freedesktop/Notifications"
 
-    /// Connects to the bus at `address` and takes the server's name there.
-    init(address: String) throws {
+    /// Connects to the bus at `address` and takes the server's name there, letting another take it
+    /// from it, or `replacing` the server that has it.
+    init(address: String, replacing: Bool = false) throws {
         connection = try Self.connect(to: address)
         var error: UnsafeMutablePointer<GError>?
         guard let node = g_dbus_node_info_new_for_xml(Self.interface, &error) else {
@@ -51,7 +58,9 @@ final class NotificationsStandIn {
         }
         let reply = g_dbus_connection_call_sync(
             connection, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
-            Self.variant("('\(DesktopNotifications.name)', uint32 4)"), nil, G_DBUS_CALL_FLAGS_NONE, 5000, nil, &error)
+            // Of DBUS_NAME_FLAG_ALLOW_REPLACEMENT, 1, REPLACE_EXISTING, 2, and DO_NOT_QUEUE, 4.
+            Self.variant("('\(DesktopNotifications.name)', uint32 \(replacing ? 6 : 5))"), nil, G_DBUS_CALL_FLAGS_NONE,
+            5000, nil, &error)
         guard let reply else {
             throw SelfCheck.Failure("the stand-in couldn't take \(DesktopNotifications.name): \(message(error))")
         }
@@ -94,8 +103,20 @@ final class NotificationsStandIn {
         emit("ActionInvoked", "(uint32 \(id), 'default')")
     }
 
+    /// Answers the Notify calls it kept.
+    func answerHeld() {
+        for (invocation, id) in held {
+            reply(invocation, "(uint32 \(id),)")
+        }
+        held = []
+    }
+
     /// Leaves the bus.
     func stop() {
+        for (invocation, _) in held {
+            g_object_unref(raw(invocation))
+        }
+        held = []
         if object != 0 {
             g_dbus_connection_unregister_object(connection, object)
             object = 0
@@ -116,7 +137,11 @@ final class NotificationsStandIn {
             lastID += 1
             let id = replaces != 0 ? replaces : lastID
             notified.append(Self.notified(parameters, id: id))
-            reply(invocation, "(uint32 \(id),)")
+            if holdsAnswers {
+                held.append((invocation, id))
+            } else {
+                reply(invocation, "(uint32 \(id),)")
+            }
         case "CloseNotification":
             if let parameters {
                 closed.append(Self.uint32(parameters, 0))

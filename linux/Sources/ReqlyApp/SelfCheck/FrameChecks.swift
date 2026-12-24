@@ -519,6 +519,7 @@ extension SelfCheck {
             notifications.server == nil && notifications.serverID(of: again.id) == nil
         }
         let next = try NotificationsStandIn(address: bus.firstLine)
+        defer { next.stop() }
         server = next
         try await until("Reqly to hear of the next server", seconds: 5) { notifications.server == next.uniqueName }
         let againSent = try await sent(again)
@@ -527,11 +528,33 @@ extension SelfCheck {
             "sent again to the next server, the notification took the place of \(againSent.replaces)")
         notifications.withdraw(again.id)
         try await until("the notification sent again to close", seconds: 5) { next.closed == [againSent.id] }
+
+        // A server that gives up the name to another while it still runs answers a call it took
+        // before: Reqly closes that one there, and forgets it, as the server that took the name
+        // may give its ID to another app's.
+        next.holdsAnswers = true
+        let late = Attention(.paused(ExchangeID(rawValue: UInt64.max - 4), breakpoint: "API", message: ""))
+        notifications.send(late)
+        try await until("the server to keep its answer", seconds: 5) { next.heldCount == 1 }
+        let lateID = try present(next.notified.last?.id, "the server has no notification to answer")
+        let taker = try NotificationsStandIn(address: bus.firstLine, replacing: true)
+        server = taker
+        try await until("Reqly to hear of the server that took the name", seconds: 5) {
+            notifications.server == taker.uniqueName
+        }
+        next.answerHeld()
+        try await until("the late answer's notification to close where it shows", seconds: 5) {
+            next.closed.contains(lateID)
+        }
+        try require(notifications.serverID(of: late.id) == nil, "Reqly kept the ID of the server that gave up the name")
+        notifications.withdraw(late.id)
+        try? await Task.sleep(for: .milliseconds(300))
+        try require(taker.closed.isEmpty, "the server that took the name was asked to close \(taker.closed)")
         note(
             "the desktop's notification server: from Reqly with its desktop entry, a paused request's until it's "
                 + "answered; clicked with a token, the live window came forward with it, none asked; each closed as "
                 + "withdrawn, an expired one too, a dismissed one not again; once the server started again, sent "
-                + "again in place of none")
+                + "again in place of none; answered late by a server that gave up the name, closed there")
     }
 
     /// Show Live Traffic chosen by Enter in the file window's main menu: nothing's asked for, and

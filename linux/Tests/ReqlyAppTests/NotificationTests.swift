@@ -176,6 +176,16 @@ import Testing
         #expect(sent.notifications[paused.id] == nil)
         let click = sent.clicked(9)
         #expect(click == nil)
+        // One that let the name go, with no other to take it, the same.
+        var released = SentNotifications()
+        released.serverIs(":1.3")
+        let held = released.send(device).call
+        released.serverIs(nil)
+        let closesThere = released.answered(device.id, call: held, serverID: 4, from: ":1.3")
+        #expect(closesThere == 4)
+        released.serverIs(":1.4")
+        let none = released.withdraw(device.id)
+        #expect(none == nil)
         // Before the bus has said who has the name, the answer is the server's there.
         var early = SentNotifications()
         let first = early.send(device).call

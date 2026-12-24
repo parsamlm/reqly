@@ -75,6 +75,8 @@ struct SentNotifications: Equatable, Sendable {
     private var calls = 0
     /// The server there now, by its unique name on the bus, once the bus has said.
     private(set) var server: String?
+    /// Whether the bus has said who has the server's name, or that nobody has.
+    private var heardOfServer = false
     /// The token the server sent for each notification as you clicked it, by the server's ID,
     /// until the click itself comes, as Plasma sends both.
     private var tokens: [UInt32: String] = [:]
@@ -91,12 +93,12 @@ struct SentNotifications: Equatable, Sendable {
     /// The server's answer to `call`, for the notification `id`, from `sender`, by its unique
     /// name: its ID for it. Gives the ID of a notification the sender shows that Reqly no longer
     /// wants, to close there: this one, if it was withdrawn or sent again meanwhile, or the one it
-    /// should have taken the place of. A server that has given up the name, which another took
-    /// while it still ran, answers calls it took before, which the one there now hasn't shown:
-    /// such a notification is forgotten, and its ID given, to close there, as the server there
-    /// now may give it to another app's.
+    /// should have taken the place of. A server that has given up the name, and still runs,
+    /// answers calls it took before, which the one there now, if there is one, hasn't shown: such
+    /// a notification is forgotten, and its ID given, to close there, as the next server may give
+    /// it to another app's.
     mutating func answered(_ id: String, call: Int, serverID: UInt32, from sender: String? = nil) -> UInt32? {
-        if let sender, let server, sender != server {
+        if heardOfServer, let sender, sender != server {
             failed(id, call: call)
             return serverID
         }
@@ -151,6 +153,7 @@ struct SentNotifications: Equatable, Sendable {
             tokens = [:]
         }
         server = owner
+        heardOfServer = true
     }
 
     /// The token the server sent as you clicked `serverID`, if it's Reqly's.
