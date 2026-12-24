@@ -336,6 +336,59 @@ import Testing
         #expect(!isGoing && ending.round != started && step == .stop)
     }
 
+    /// Asked for while GTK hadn't laid the list out, as a file's list is while its window says
+    /// the file is opening, it asks GTK in the first frame that finds the list with a size, rather
+    /// than before, when GTK would place the row by a height of 0; then it goes on to its end as
+    /// after any other ask.
+    @Test func waitsForTheListsSizeToAskForTheRow() {
+        var ending = GoingToTheEnd()
+        let started = ending.ask(now: 0, hasSize: false)
+        let waited = ending.waitsForSize
+        // The window shows the list a while later, and lays it out in the frame after.
+        var steps = [ending.frame(0, 0, at: 500_000, hasSize: false), ending.frame(0, 0, at: 516_000, hasSize: false)]
+        steps.append(ending.frame(0, 8_300, at: 533_000))
+        let waitsAfter = ending.waitsForSize
+        // GTK goes to the row in that frame's layout.
+        steps.append(ending.frame(8_279, 8_300, at: 550_000))
+        steps.append(ending.frame(8_279, 8_300, at: 566_000))
+        steps.append(ending.frame(8_300, 8_300, at: 583_000))
+        steps.append(ending.frame(8_300, 8_300, at: 600_000))
+        #expect(started && waited && !waitsAfter && !ending.isGoing)
+        #expect(steps == [.wait, .wait, .scroll, .wait, .move(to: 8_300), .wait, .stop])
+    }
+
+    /// Asked for again while it waits for the list's size, it still waits, from the first frame
+    /// it waited in; asked once the list has one, it asked GTK itself, and waits no more.
+    @Test func waitsForASizeOnceAndStopsWaitingWhenAskedWithOne() {
+        var ending = GoingToTheEnd()
+        _ = ending.ask(now: 0, hasSize: false)
+        var steps = [ending.frame(0, 0, at: 16_000, hasSize: false)]
+        let startedAgain = ending.ask(now: 100_000, hasSize: false)
+        steps.append(ending.frame(0, 0, at: 116_000, hasSize: false))
+        let stillWaits = ending.waitsForSize
+        let startedWithASize = ending.ask(now: 120_000)
+        steps.append(ending.frame(0, 1_000, at: 133_000))
+        steps.append(ending.frame(0, 1_000, at: 150_000))
+        #expect(!startedAgain && stillWaits && !startedWithASize && !ending.waitsForSize)
+        #expect(steps == [.wait, .wait, .wait, .move(to: 1_000)])
+    }
+
+    /// It waits for a size 2 s from the first frame, however long after the ask that came, then
+    /// gives up; and stopped, as you scroll, it waits no more.
+    @Test func givesUpWaitingForASize() {
+        var ending = GoingToTheEnd()
+        _ = ending.ask(now: 0, hasSize: false)
+        var steps = [ending.frame(0, 0, at: 5_000_000, hasSize: false)]
+        steps.append(ending.frame(0, 0, at: 6_999_000, hasSize: false))
+        steps.append(ending.frame(0, 0, at: 7_000_000, hasSize: false))
+        #expect(steps == [.wait, .wait, .stop])
+        #expect(!ending.isGoing && !ending.waitsForSize)
+        _ = ending.ask(now: 8_000_000, hasSize: false)
+        ending.stop()
+        let step = ending.frame(0, 1_000, at: 8_016_000)
+        #expect(!ending.waitsForSize && step == .stop)
+    }
+
     // MARK: - The rows' contents
 
     static func summary(_ id: UInt64) -> ExchangeSummary {
@@ -405,13 +458,14 @@ import Testing
 }
 
 extension GoingToTheEnd {
-    /// A frame of a list that follows, with no rows since it asked, and every change and the rows'
-    /// contents in, unless said.
+    /// A frame of a list GTK has laid out, that follows, with no rows since it asked, and every
+    /// change and the rows' contents in, unless said.
     fileprivate mutating func frame(
-        _ value: Double, _ end: Double, at now: Int, isSettled: Bool = true, isFollowing: Bool = true,
-        hasNewRows: Bool = false
+        _ value: Double, _ end: Double, at now: Int, hasSize: Bool = true, isSettled: Bool = true,
+        isFollowing: Bool = true, hasNewRows: Bool = false
     ) -> Step {
         frame(
-            value: value, end: end, isFollowing: isFollowing, hasNewRows: hasNewRows, isSettled: isSettled, now: now)
+            value: value, end: end, hasSize: hasSize, isFollowing: isFollowing, hasNewRows: hasNewRows,
+            isSettled: isSettled, now: now)
     }
 }
