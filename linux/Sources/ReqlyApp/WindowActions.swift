@@ -12,7 +12,8 @@ extension MainWindow {
     /// copy the request shown's URL and a cURL command; Ctrl+W closes a file's window, but not the
     /// live one, which only its close button hides. F10 opens the main menu that shows, as its
     /// button is GTK's primary menu, and Escape goes back, in its own order: see ``escape()``.
-    /// While a dialog shows over the window, they wait.
+    /// While a dialog shows over the window, they wait, but for Ctrl+W, which closes Keyboard
+    /// Shortcuts.
     func addActions() {
         add("toggle-sidebar", accelerator: "F9") { [weak self] in self?.toggleSidebar() }
         add("search", accelerator: "<Control>f") { [weak self] in self?.openSearch() }

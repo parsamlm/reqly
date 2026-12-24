@@ -217,7 +217,9 @@ extension SelfCheck {
     }
 
     /// Shift+Ctrl+D, GTK's own key for its Inspector too, runs Devices: GTK asks nothing about
-    /// the Inspector, which would show a window of its own.
+    /// the Inspector, which would show a window of its own. The Devices window belongs to the live
+    /// window, and isn't transient for it, which would keep it over the live window as Set Up
+    /// HTTPS…, on its Phones and Tablets page, brings the live window forward with its dialog.
     private func checkDevicesKey(_ window: MainWindow) async throws {
         let devices = try present(
             g_action_map_lookup_action(cast(app.application), "devices"), "there's no app.devices")
@@ -234,11 +236,13 @@ extension SelfCheck {
         let new = toplevels().filter { !before.contains($0) && $0 != devicesWindow }
         try require(new.isEmpty, "Shift+Ctrl+D opened \(new.map { typeName(raw($0)) }.joined(separator: ", "))")
         if let devicesWindow {
+            try require(
+                belongs(devicesWindow, to: window.window), "the Devices window doesn't belong to the live window")
             gtk_window_destroy(cast(devicesWindow))
         }
         try await until("the Devices window to close") { app.devicesWindow == nil }
         try require(window.isShowing, "the live window doesn't show")
-        note("Shift+Ctrl+D opened Devices, and no Inspector window opened")
+        note("Shift+Ctrl+D opened Devices, which belongs to the live window, and no Inspector window opened")
     }
 
     /// A file's window, Mac 1.0.reqly's: its name as its title, no capture switch or Rules button,

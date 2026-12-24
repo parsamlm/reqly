@@ -553,7 +553,7 @@ final class ScriptEditor: SecondaryWindow {
         connect(raw(manager), "notify::dark", whileAlive: raw(buffer)) { [weak self] in self?.restyle() }
         connect(raw(manager), "notify::high-contrast", whileAlive: raw(buffer)) { [weak self] in self?.restyle() }
         connect(window, "destroy") { [weak self] in self?.gone() }
-        // Its widgets may go before the window says so, as with its parent, the Rules window.
+        // Its widgets may go before the window says so, as when the Rules window takes it along.
         connect(searchEntry, "destroy") { [weak self] in self?.gone() }
     }
 

@@ -449,13 +449,7 @@ final class App {
         guard let active = gtk_application_get_active_window(cast(application)).map({ cast($0) as Widget }) else {
             return false
         }
-        if g_type_check_instance_is_a(cast(active), adw_application_window_get_type()) != 0 {
-            return visibleDialog(over: active) != nil
-        }
-        if g_type_check_instance_is_a(cast(active), adw_window_get_type()) != 0 {
-            return adw_window_get_visible_dialog(cast(active)) != nil
-        }
-        return false
+        return visibleDialog(over: active) != nil
     }
 
     /// Starts the self-check, once, as the first window shows, when the run asks for it.

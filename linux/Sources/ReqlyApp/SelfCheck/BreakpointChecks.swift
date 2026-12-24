@@ -103,8 +103,8 @@ extension SelfCheck {
         Task { try await client.send(url) }
     }
 
-    /// A composer on `draft`, over the live window, as New Request and Edit and Resend… open one,
-    /// once it shows.
+    /// A composer on `draft`, which belongs to the live window, as New Request and Edit and
+    /// Resend… open one, once it shows.
     private func openComposer(_ draft: RequestDraft) async throws -> ComposerWindow {
         let composer = ComposerWindow(app: app, draft: draft)
         app.addSecondary(composer)
