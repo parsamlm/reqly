@@ -91,6 +91,9 @@ final class DetailsPane {
     /// shown, and the editor in it.
     let pausedSlot: Widget
     private(set) var pausedEditor: (any PausedEditing)?
+    /// The request whose paused editor had the keyboard's focus as it went on, until the next
+    /// editor comes: its response's, when a breakpoint holds that too, takes the focus back.
+    private var editorLeftWithFocus: ExchangeID?
     /// The request the pages show, or `nil` for none.
     private(set) var shown: ExchangeID?
     /// Its row, as the session's list last gave it, with the latest pin, color and comment.
@@ -415,6 +418,7 @@ final class DetailsPane {
         writing = nil
         focusesComment = false
         commentOf = nil
+        editorLeftWithFocus = nil
         // The bodies' views go while their widgets are still there, which go with the pages'.
         let leaving = bodies.values.map(\.widget)
         for widget in leaving {
@@ -446,13 +450,22 @@ final class DetailsPane {
 
     /// While a breakpoint holds the request shown, in the live session, its paused editor takes the
     /// place of the heading, the tabs and the pages, as on the Mac, and goes once the request goes
-    /// on, or once the pane shows another, held or not. A focus that was in the pages, or in the
-    /// editor before, goes to the editor. Otherwise the pages show, or "No Request Selected".
+    /// on, or once the pane shows another, held or not. Otherwise the pages show, or "No Request
+    /// Selected".
+    ///
+    /// The keyboard's focus stays where you are unless it was in what goes. A focus in the pages,
+    /// the heading, the tabs or the editor before goes to the new editor, and the focus an editor
+    /// had as its request went on goes to the page's tab, then to its response's editor if a
+    /// breakpoint holds that too, unless you've moved it out of the pane meanwhile. It moves before
+    /// what had it hides, as GTK gives a focus that hides with its widget to the window's first
+    /// widget a frame later, such as the sidebar's Main Menu.
     private func showPaused() {
         let isHeld = shown.map { id in model.isLive && model.app.paused.contains { $0.id == id } } ?? false
+        let focus = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
+        let goes = [content, heading, switcher, switcherBar]
+        let wasInWhatGoes = focus.map { focus in goes.contains { Self.isInside(focus, $0) } } ?? false
         var hadEditorsFocus = false
         if let editor = pausedEditor, !isHeld || editor.id != shown {
-            let focus = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
             hadEditorsFocus = focus.map { gtk_widget_is_ancestor($0, editor.widget) != 0 } ?? false
             pausedEditor = nil
             gtk_box_remove(cast(pausedSlot), editor.widget)
@@ -463,21 +476,58 @@ final class DetailsPane {
             gtk_box_append(cast(pausedSlot), editor.widget)
             made = true
         }
-        let focus = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
-        let hadFocus = focus.map { gtk_widget_is_ancestor($0, content) != 0 } ?? false
         let pagesView: Widget = cast(stack)
         let showing: Widget = pausedEditor != nil ? pausedSlot : shown == nil ? none : pagesView
-        gtk_stack_set_visible_child(cast(content), showing)
         let showsPages = shown != nil && pausedEditor == nil
-        adw_header_bar_set_show_title(cast(headerBar), cBool(showsPages))
-        gtk_widget_set_visible(switcherBar, cBool(showsPages))
-        gtk_widget_set_visible(heading, cBool(showsPages && details != nil && summary != nil))
-        if made, hadFocus || hadEditorsFocus, let editor = pausedEditor {
-            gtk_widget_child_focus(editor.widget, GTK_DIR_TAB_FORWARD)
-        } else if hadEditorsFocus {
-            // Once the request goes on, the focus its editor had goes to the page's tab.
-            _ = focusTab()
+        if showsPages {
+            showPagesBars(true)
         }
+        gtk_stack_set_visible_child(cast(content), showing)
+        if made, let editor = pausedEditor {
+            // A focus still in the pane follows it, and so does none, or one on a widget that has
+            // left the window.
+            let isStillHere = focus.map { Self.isInside($0, widget) || gtk_widget_get_root($0) == nil } ?? true
+            if wasInWhatGoes || (editorLeftWithFocus == editor.id && isStillHere) {
+                focusPausedEditor(editor.id)
+            }
+            editorLeftWithFocus = nil
+        } else if hadEditorsFocus {
+            _ = focusTab()
+            editorLeftWithFocus = shown
+        }
+        if !showsPages {
+            showPagesBars(false)
+        }
+    }
+
+    /// Whether `widget` is `ancestor` or inside it.
+    private static func isInside(_ widget: Widget, _ ancestor: Widget) -> Bool {
+        widget == ancestor || gtk_widget_is_ancestor(widget, ancestor) != 0
+    }
+
+    /// Shows the tabs, in the header bar or under the pages, and the heading, while the pages
+    /// show, or hides them, while the paused editor or "No Request Selected" takes their place.
+    private func showPagesBars(_ shows: Bool) {
+        adw_header_bar_set_show_title(cast(headerBar), cBool(shows))
+        gtk_widget_set_visible(switcherBar, cBool(shows))
+        gtk_widget_set_visible(heading, cBool(shows && details != nil && summary != nil))
+    }
+
+    /// Gives the keyboard's focus to the paused editor of `id`, once it shows, as when you asked to
+    /// see the request held, unless the focus is in it already, and says whether it's there.
+    @discardableResult
+    func focusPausedEditor(_ id: ExchangeID) -> Bool {
+        guard let editor = pausedEditor, editor.id == id, shown == id, gtk_widget_get_mapped(editor.widget) != 0 else {
+            return false
+        }
+        if let focus = gtk_widget_get_root(widget).flatMap({ gtk_root_get_focus($0) }),
+            focus == editor.widget || gtk_widget_is_ancestor(focus, editor.widget) != 0
+        {
+            return true
+        }
+        // GtkStack moves a focus that was in the pages into the editor by itself, and a second
+        // move would go on to the editor's next widget.
+        return gtk_widget_child_focus(editor.widget, GTK_DIR_TAB_FORWARD) != 0
     }
 
     // MARK: - Reading the request
