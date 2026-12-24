@@ -509,7 +509,7 @@ extension SelfCheck {
             "the find bar's field isn't realized before it first shows")
         // GTK tells screen readers of an element only once they've read it, as Orca has.
         _ = try await AccessibilityTree.read(depth: 70, children: 200)
-        let focused = try await AccessibilityTree.events(["object:state-changed:focused"], seconds: 4) {
+        let focused = try await AccessibilityTree.events(Self.findFieldEvents, seconds: 4) {
             // The reader takes a moment to start listening.
             try? await Task.sleep(for: .milliseconds(1500))
             try? FakeInput.press("Control_L", "f", in: editor.window)
@@ -521,9 +521,8 @@ extension SelfCheck {
                     ?? false
         }
         try require(
-            focused.contains { $0.name == "Find in Script" },
-            "the first Ctrl+F told screen readers of no focus in “Find in Script”: "
-                + "\(focused.map { "\($0.role) “\($0.name)”" })")
+            Self.heardFindField("Find in Script", in: focused),
+            "the first Ctrl+F told screen readers \(Self.described(focused))")
         RulesCheckKit.type("headers", in: editor.searchEntry)
         let found = { string(gtk_label_get_text(cast(editor.foundLabel))) ?? "" }
         try await until("the first match", seconds: 5) { editor.selectedText == "headers" && found() == "1 of 2" }

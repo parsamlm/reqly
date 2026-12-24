@@ -78,10 +78,11 @@ final class SearchBar {
     }
 
     /// Names `entry` again, as `name`, and tells screen readers anew that it has the focus, if it
-    /// has: those that took its name while it didn't show have it afresh, and hear it take the
-    /// focus, as Orca says nothing again of the widget it has as the focus. Before GTK 4.18 that
-    /// takes moving the focus away and back, which would lose an input method's `unfinished`
-    /// text, as when a dead key opened the bar: then screen readers have the name alone.
+    /// has: those that took its name while it didn't show have it afresh. Orca says the new name
+    /// of the widget it has as the focus, and nothing more of its focus told again; others may
+    /// wait for the focus. Before GTK 4.18 that takes moving the focus away and back, which would
+    /// lose an input method's `unfinished` text, as when a dead key opened the bar: then screen
+    /// readers have the name alone.
     private static func tellFocusAnew(_ entry: Widget, named name: String, unfinished: Bool) {
         guard gtk_widget_get_mapped(entry) != 0, let root = gtk_widget_get_root(entry),
             let focus = gtk_root_get_focus(root), focus == entry || gtk_widget_is_ancestor(focus, entry) != 0
