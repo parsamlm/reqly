@@ -73,8 +73,13 @@ enum ActivationToken {
         typealias Keep = @convention(c) (OpaquePointer?, UnsafePointer<CChar>?) -> Void
         if let keep = Newer.lookup(function, as: Keep.self) {
             keep(display, token)
+            kept = token
         }
     }
+
+    /// The token ``keep(_:)`` kept last, for the self-check: GDK lets an X11 display's startup ID
+    /// go as the window it's for shows.
+    private(set) static var kept: String?
 
     // MARK: - A main menu's entry chosen by a key
 

@@ -438,7 +438,6 @@ extension SelfCheck {
         try require(pausedSent.timeout == 0, "a paused request's notification goes after \(pausedSent.timeout) ms")
         // Plasma's token, here as an X11 startup ID with X's time now, as GDK takes it.
         typealias Time = @convention(c) (OpaquePointer?) -> UInt32
-        typealias StartupID = @convention(c) (OpaquePointer?) -> UnsafePointer<CChar>?
         let display = gtk_widget_get_display(file.window)
         let surface: OpaquePointer? = gtk_native_get_surface(cast(file.window)).map { cast($0) }
         let time = Newer.lookup("gdk_x11_get_server_time", as: Time.self).map { $0(surface) } ?? 0
@@ -450,11 +449,10 @@ extension SelfCheck {
         }
         let asks = ActivationToken.asked - asked
         try require(asks == 0, "the notification's click asked for \(asks) tokens, not the desktop's")
-        if typeName(raw(display)) == "GdkX11Display",
-            let startupID = Newer.lookup("gdk_x11_display_get_startup_notification_id", as: StartupID.self)
-        {
-            let kept = string(startupID(display))
-            try require(kept == token, "the display keeps \(kept ?? "no token"), not the click's \(token)")
+        if typeName(raw(display)) == "GdkX11Display" {
+            // GDK lets the startup ID go as the window shows, so what Reqly kept on the display.
+            let kept = ActivationToken.kept
+            try require(kept == token, "the display was given \(kept ?? "no token"), not the click's \(token)")
         }
         notifications.withdraw(paused.id)
         try await until("the paused request's notification to close", seconds: 5) {
