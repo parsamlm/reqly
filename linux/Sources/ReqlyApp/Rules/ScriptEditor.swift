@@ -66,6 +66,9 @@ final class ScriptEditor: SecondaryWindow {
     /// Up to 450 sp, the fields stacked too, the header bar's title goes, and Examples shows its
     /// icon alone.
     let narrowest: OpaquePointer
+    /// Whether the window is 600 sp wide or less, where the fields stack and the header bar has
+    /// no Minimize, Maximize or window icon.
+    private var isNarrow = false
     private let header: Widget
     /// One tag for each color, and one for punctuation, under them.
     private var tags: [CodeText.Color?: UnsafeMutablePointer<GtkTextTag>] = [:]
@@ -544,6 +547,9 @@ final class ScriptEditor: SecondaryWindow {
         connect(narrow, "unapply") { [weak self] in self?.narrow(false) }
         connect(narrowest, "apply") { [weak self] in self?.narrowHeader(true) }
         connect(narrowest, "unapply") { [weak self] in self?.narrowHeader(false) }
+        connect(raw(gtk_settings_get_default()), "notify::gtk-decoration-layout", whileAlive: raw(window)) {
+            [weak self] in self?.showWindowButtons()
+        }
         connect(searchEntry, "search-changed") { [weak self] in self?.searchChanged() }
         connect(searchEntry, "activate") { [weak self] in self?.find(forward: true) }
         connect(searchEntry, "next-match") { [weak self] in self?.find(forward: true) }
@@ -615,21 +621,31 @@ final class ScriptEditor: SecondaryWindow {
             gtk_orientable_set_orientation(cast(row), orientation)
         }
         gtk_box_set_spacing(cast(tryRow), isNarrow ? 6 : 8)
+        self.isNarrow = isNarrow
+        showWindowButtons()
     }
 
-    /// The header bar in a narrow window: no title, which the window's list of windows still
-    /// has, Examples as an icon, and no Minimize or Maximize: see ``ScriptWords/narrowLayout(_:)``.
-    /// libadwaita applies one breakpoint at a time, so this one stacks the fields too.
+    /// The desktop's window buttons, as it changes them, without Minimize, Maximize or the window's
+    /// icon in a narrow window: see ``ScriptWords/narrowLayout(_:)``.
+    private func showWindowButtons() {
+        guard isNarrow else {
+            adw_header_bar_set_decoration_layout(cast(header), nil)
+            return
+        }
+        let layout = stringProperty(raw(gtk_settings_get_default()), "gtk-decoration-layout") ?? ":close"
+        adw_header_bar_set_decoration_layout(cast(header), ScriptWords.narrowLayout(layout))
+    }
+
+    /// The header bar in the narrowest window: no title, which the window's list of windows still
+    /// has, and Examples as an icon. libadwaita applies one breakpoint at a time, so this one
+    /// stacks the fields too.
     private func narrowHeader(_ isNarrow: Bool) {
         narrow(isNarrow)
         adw_header_bar_set_show_title(cast(header), cBool(!isNarrow))
         if isNarrow {
             gtk_menu_button_set_icon_name(cast(examplesButton), Self.examplesIcon)
-            let layout = stringProperty(raw(gtk_settings_get_default()), "gtk-decoration-layout") ?? ":close"
-            adw_header_bar_set_decoration_layout(cast(header), ScriptWords.narrowLayout(layout))
         } else {
             gtk_menu_button_set_label(cast(examplesButton), "Examples")
-            adw_header_bar_set_decoration_layout(cast(header), nil)
         }
     }
 

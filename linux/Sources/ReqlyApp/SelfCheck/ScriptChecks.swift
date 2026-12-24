@@ -899,7 +899,9 @@ extension SelfCheck {
         put(Self.throughReqly, in: editor)
         var pictures: [String] = []
         var widths: [String] = []
-        for width: Int32 in [360, 700, 1280] {
+        // Each side of the breakpoints, more than the 20 pixels GTK may take off away from them,
+        // the window's buttons as Docker's GTK has them, with Minimize and Maximize.
+        for width: Int32 in [360, 480, 590, 700, 1280] {
             for text in [1.0, 1.25] {
                 try await resizeWindow(editor.window, to: width, text: text)
                 let content = try present(adw_window_get_content(cast(editor.window)), "the editor has no content")
@@ -941,7 +943,23 @@ extension SelfCheck {
                 }
             }
         }
-        note("sizes: \(widths.joined(separator: ", ")); \(pictures.joined(separator: ", "))")
+        // As the desktop changes its window buttons, the narrow editor's follow, still without
+        // Minimize, Maximize or its icon.
+        try await resizeWindow(editor.window, to: 480)
+        let header = try present(
+            RulesCheckKit.descendants(of: editor.window).first { typeName(raw($0)) == "AdwHeaderBar" }, "no header bar")
+        let settings = gtk_settings_get_default()
+        let layout = { string(adw_header_bar_get_decoration_layout(cast(header))) ?? "" }
+        let desktops = stringProperty(raw(settings), "gtk-decoration-layout") ?? ""
+        try require(
+            layout() == ScriptWords.narrowLayout(desktops), "at 480 pixels, the window's buttons are “\(layout())”")
+        set(raw(settings), "gtk-decoration-layout", .string("close,minimize,maximize:icon"))
+        defer { gtk_settings_reset_property(settings, "gtk-decoration-layout") }
+        await settle(editor.window)
+        try require(layout() == "close:", "with the buttons on the left, the narrow editor's are “\(layout())”")
+        note(
+            "sizes: \(widths.joined(separator: ", ")); the narrow editor's buttons “\(ScriptWords.narrowLayout(desktops))”, "
+                + "then “close:”; \(pictures.joined(separator: ", "))")
     }
 }
 
