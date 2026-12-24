@@ -266,8 +266,11 @@ extension App {
     private func chooseNotificationServer() -> DesktopNotifications? {
         if notificationServer == nil {
             let environment = ProcessInfo.processInfo.environment
-            // With no session bus, GLib's, which can't send either.
-            let gtkServerRuns = sessionBus.map { DesktopNotifications.nameHasOwner("org.gtk.Notifications", on: $0) }
+            // With no session bus, GLib's, which can't send either, and GLib's too when the bus
+            // doesn't say whether GTK's server runs, as GLib then chooses its way as it always has.
+            let gtkServerRuns = sessionBus.flatMap {
+                DesktopNotifications.nameHasOwner("org.gtk.Notifications", on: $0)
+            }
             let server = NotificationServer.choose(
                 gtkServerRuns: gtkServerRuns ?? true, environment: environment,
                 isSandboxed: NotificationServer.isSandboxed(environment: environment))

@@ -49,6 +49,11 @@ import Testing
         let withoutToken = sent.clicked(41)
         #expect(withoutToken?.attention == paused)
         #expect(withoutToken?.token == nil)
+        // An empty token is none.
+        sent.tokenCame(41, "")
+        let emptyToken = sent.clicked(41)
+        #expect(emptyToken?.attention == paused)
+        #expect(emptyToken?.token == nil)
         sent.tokenCame(41, "plasma-token")
         let click = sent.clicked(41)
         #expect(click?.attention == paused)

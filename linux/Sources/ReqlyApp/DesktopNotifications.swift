@@ -129,7 +129,8 @@ struct SentNotifications: Equatable, Sendable {
 
     /// The token the server sent as you clicked `serverID`, if it's Reqly's.
     mutating func tokenCame(_ serverID: UInt32, _ token: String) {
-        guard notificationID(of: serverID) != nil else { return }
+        // An empty token is none, which the window couldn't use.
+        guard !token.isEmpty, notificationID(of: serverID) != nil else { return }
         tokens[serverID] = token
     }
 
@@ -192,12 +193,13 @@ final class DesktopNotifications {
         g_object_unref(raw(connection))
     }
 
-    /// Whether anyone has `name` on `connection`'s bus.
-    static func nameHasOwner(_ name: String, on connection: OpaquePointer) -> Bool {
+    /// Whether anyone has `name` on `connection`'s bus, or nil when the bus didn't say in a
+    /// second, as a busy one may not.
+    static func nameHasOwner(_ name: String, on connection: OpaquePointer) -> Bool? {
         let reply = g_dbus_connection_call_sync(
             connection, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
             tuple([g_variant_new_string(name)]), nil, G_DBUS_CALL_FLAGS_NONE, 1000, nil, nil)
-        guard let reply else { return false }
+        guard let reply else { return nil }
         defer { g_variant_unref(reply) }
         let answer = g_variant_get_child_value(reply, 0)
         defer { g_variant_unref(answer) }
