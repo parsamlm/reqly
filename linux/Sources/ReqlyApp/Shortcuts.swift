@@ -178,6 +178,9 @@ enum ShortcutsDialog {
                 let keys = gtk_shortcut_label_new(item.keys)!
                 gtk_widget_set_valign(keys, GTK_ALIGN_CENTER)
                 adw_action_row_add_suffix(cast(row), keys)
+                // libadwaita describes the row by its subtitle, which hides a description of its
+                // own, and this row has none.
+                gtk_accessible_reset_relation(cast(row), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY)
                 setAccessibleDescription(row, words(for: item.keys))
                 adw_preferences_group_add(cast(group), row)
             }

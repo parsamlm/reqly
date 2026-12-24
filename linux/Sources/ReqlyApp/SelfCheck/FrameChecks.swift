@@ -152,9 +152,10 @@ extension SelfCheck {
     /// window of the live window's, 640 × 400, as small as the smallest screens Reqly is for, it
     /// opens over that one, not over the live window behind, and fits it. That window, closed
     /// under it, as the live window's own windows close as it hides, takes it along, and Ctrl+?
-    /// opens it again over the live window.
+    /// opens it again over the live window. Before libadwaita 1.8, in Reqly's own dialog, screen
+    /// readers hear each shortcut's keys after its name.
     private func checkShortcutsDialog(_ window: MainWindow) async throws {
-        try await checkShortcuts(over: window.window, "the live window", closingWithControlW: false)
+        try await checkShortcuts(over: window.window, "the live window", closingWithControlW: false, readingKeys: true)
         try await checkShortcuts(over: window.window, "the live window", closingWithControlW: true)
         try require(window.isShowing, "Ctrl+W, closing Keyboard Shortcuts, hid the live window")
         let other = FrameTestWindow(app: app, width: 640, height: 400)
@@ -185,8 +186,11 @@ extension SelfCheck {
     /// Ctrl+?, pressed in `window`, which shows, opens Keyboard Shortcuts over it, as a dialog in
     /// it, with the keyboard's focus, no wider or taller than it; Escape, or Ctrl+W
     /// `closingWithControlW`, closes it, and frees it, so the next opens anew, and `window` is
-    /// still open, and the window you're in.
-    func checkShortcuts(over window: Widget, _ name: String, closingWithControlW: Bool) async throws {
+    /// still open, and the window you're in. `readingKeys`, screen readers hear Reqly's own
+    /// dialog's keys.
+    func checkShortcuts(
+        over window: Widget, _ name: String, closingWithControlW: Bool, readingKeys: Bool = false
+    ) async throws {
         try FakeInput.press("Control_L", "Shift_L", "slash", in: window)
         try await until("Ctrl+? to open Keyboard Shortcuts over \(name)") { ShortcutsDialog.isShowing }
         let shortcuts = try present(ShortcutsDialog.showing, "there's no Keyboard Shortcuts")
@@ -207,6 +211,14 @@ extension SelfCheck {
         try require(
             width <= windowWidth && height <= windowHeight,
             "Keyboard Shortcuts is \(width) × \(height), over \(name), \(windowWidth) × \(windowHeight)")
+        if readingKeys, type == "AdwPreferencesDialog" {
+            let tree = try await AccessibilityTree.read(depth: 60, children: 60)
+            let rows = tree.nodes.filter { $0.name == "New Request" }
+            try require(
+                rows.contains { $0.description == "Ctrl+N" },
+                "screen readers hear New Request in Keyboard Shortcuts as \(rows.map(\.line)), not with Ctrl+N")
+            note("Keyboard Shortcuts' rows say their keys: New Request, Ctrl+N")
+        }
         if closingWithControlW {
             try FakeInput.press("Control_L", "w", in: window)
         } else {
