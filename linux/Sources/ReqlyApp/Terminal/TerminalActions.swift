@@ -17,9 +17,10 @@ extension MainWindow {
         let environment = TerminalSetup.withoutProxyVariables(environment)
         let desktop = SessionDesktop(currentDesktop: environment["XDG_CURRENT_DESKTOP"])
         guard Terminal.choose(path: environment["PATH"], desktop: desktop) != nil else {
-            let dialog = adw_alert_dialog_new("No Terminal Found", TerminalWords.noTerminal)!
+            let dialog: Widget = cast(adw_alert_dialog_new("No Terminal Found", TerminalWords.noTerminal))
             adw_alert_dialog_add_response(cast(dialog), "ok", "OK")
-            adw_dialog_present(dialog, window)
+            nameAlert(dialog)
+            presentHeard(dialog, over: window)
             return
         }
         let setup = terminalSetup

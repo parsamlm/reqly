@@ -568,6 +568,7 @@ final class Sidebar {
         adw_alert_dialog_set_response_appearance(cast(alert), "rename", ADW_RESPONSE_SUGGESTED)
         adw_alert_dialog_set_default_response(cast(alert), "rename")
         adw_alert_dialog_set_close_response(cast(alert), "cancel")
+        nameAlert(alert)
         connect(name, "changed") {
             let text = string(gtk_editable_get_text(cast(name))) ?? ""
             adw_alert_dialog_set_response_enabled(cast(alert), "rename", cBool(SidebarWords.isName(text)))
@@ -595,7 +596,7 @@ final class Sidebar {
             }
         }
         renameAlert = alert
-        adw_dialog_present(cast(alert), widget)
+        presentHeard(alert, over: widget)
     }
 
     // MARK: - Rows

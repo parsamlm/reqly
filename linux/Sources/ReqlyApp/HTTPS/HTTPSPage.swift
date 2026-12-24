@@ -446,12 +446,13 @@ final class HTTPSPage {
         adw_alert_dialog_set_response_appearance(cast(alert), "copy", ADW_RESPONSE_SUGGESTED)
         adw_alert_dialog_set_default_response(cast(alert), "copy")
         adw_alert_dialog_set_close_response(cast(alert), "close")
+        nameAlert(alert)
         connect(alert, "response") { [weak self] (arguments: Arguments) in
             guard arguments.string(1) == "copy", let self else { return }
             gdk_clipboard_set_text(gtk_widget_get_clipboard(page), commands)
             settings?.toast("Copied")
         }
-        adw_dialog_present(cast(alert), page)
+        presentHeard(alert, over: page)
     }
 
     private func confirmRemoval() {
@@ -466,6 +467,7 @@ final class HTTPSPage {
         adw_alert_dialog_set_response_appearance(cast(alert), "remove", ADW_RESPONSE_DESTRUCTIVE)
         adw_alert_dialog_set_default_response(cast(alert), "cancel")
         adw_alert_dialog_set_close_response(cast(alert), "cancel")
+        nameAlert(alert)
         connect(alert, "response") { [weak self] (arguments: Arguments) in
             if arguments.string(1) == "remove" {
                 self?.remove()
@@ -473,7 +475,7 @@ final class HTTPSPage {
         }
         connect(alert, "closed") { [weak self] in self?.removeConfirmation = nil }
         removeConfirmation = alert
-        adw_dialog_present(cast(alert), page)
+        presentHeard(alert, over: page)
     }
 
     /// What Remove Certificate…'s question says: of a test run's stand-in; of a certificate whose

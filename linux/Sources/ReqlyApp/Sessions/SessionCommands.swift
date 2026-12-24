@@ -81,8 +81,9 @@ extension MainWindow {
             adw_alert_dialog_add_response(cast(alert), "close", "Close")
             adw_alert_dialog_set_default_response(cast(alert), "close")
             adw_alert_dialog_set_close_response(cast(alert), "close")
+            nameAlert(alert)
             connect(alert, "closed") { [weak self] in self?.keepFocusAfterDialog() }
-            adw_dialog_present(cast(alert), window)
+            presentHeard(alert, over: window)
             return false
         }
     }
