@@ -207,7 +207,8 @@ extension TrafficStore {
         /// make it, with the umask's. Its journal takes the same. You can always read and write
         /// it, as SQLite has to, even over a file that's read-only to you, which takes its own
         /// permissions again as it's put in place. A new file gets SQLite's, 0644 less the umask,
-        /// as before.
+        /// as before. The copy takes the old file's group too, rather than yours, when it's one
+        /// you're in, the only ones Linux lets you give; otherwise it keeps yours.
         ///
         /// The copy's name doesn't repeat the file's, so it stays short however long that is:
         /// most of Linux's file systems take at most 255 bytes in a name, and SQLite makes the
@@ -218,11 +219,16 @@ extension TrafficStore {
                 throw fileError(errno, url)
             }
             var old = stat()
-            let mode = (stat(url.path(percentEncoded: false), &old) == 0 ? old.st_mode & 0o777 : 0o644) | 0o600
+            let exists = stat(url.path(percentEncoded: false), &old) == 0
+            let mode = (exists ? old.st_mode & 0o777 : 0o644) | 0o600
             let copy = folder.appending(path: ".reqly-save-\(UUID().uuidString)")
             let made = open(copy.path(percentEncoded: false), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode)
             guard made >= 0 else {
                 throw fileError(errno, url)
+            }
+            if exists {
+                // -1 leaves the owner as it is.
+                _ = fchown(made, uid_t(bitPattern: -1), old.st_gid)
             }
             close(made)
             return copy

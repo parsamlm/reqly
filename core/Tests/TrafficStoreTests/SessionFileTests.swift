@@ -240,6 +240,42 @@ import Testing
             defer { opened.discard() }
             #expect(try await opened.summaries() == store.summaries())
         }
+
+        /// A group other than yours that you may give a file: any, as root, such as Debian's and
+        /// Ubuntu's nogroup, or another you're in.
+        static let anotherGroup: gid_t? = {
+            if geteuid() == 0 {
+                return 65534
+            }
+            let count = getgroups(0, nil)
+            guard count > 0 else { return nil }
+            var groups = [gid_t](repeating: 0, count: Int(count))
+            let listed = getgroups(count, &groups)
+            return groups.prefix(Int(max(listed, 0))).first { $0 != getegid() }
+        }()
+
+        /// A session saved over a file keeps the file's group, rather than taking yours, when it's
+        /// one you may give, from the copy's start.
+        @Test(.enabled(if: anotherGroup != nil, "no group but yours can be given here"))
+        func savesOverAFileKeepingItsGroup() async throws {
+            let group = try #require(Self.anotherGroup)
+            let store = try await sampleStore()
+            defer { store.discard() }
+            let folder = F.temporaryFolder()
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let url = folder.appending(path: "Shared.reqly")
+            let path = url.path(percentEncoded: false)
+            #expect(
+                FileManager.default.createFile(
+                    atPath: path, contents: Data("An older session".utf8), attributes: [.posixPermissions: 0o640]))
+            #expect(chown(path, uid_t(bitPattern: -1), group) == 0)
+            try await store.saveSession(to: url, hidingSecrets: false)
+            var saved = stat()
+            #expect(stat(path, &saved) == 0)
+            #expect(saved.st_gid == group)
+            #expect(saved.st_mode & 0o7777 == 0o640)
+        }
     #endif
 
     @Test func refusesFilesThatAreNotSessions() async throws {

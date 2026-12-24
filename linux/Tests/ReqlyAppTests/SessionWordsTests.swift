@@ -118,9 +118,9 @@ import Testing
     }
 
     /// The copy an export writes into starts empty, with the old file's mode, so it's never
-    /// readable by more people than the old file while it's written, yet always yours to write;
-    /// a new file's copy gets the umask's, as HARWriter's own file did. A copy that's there
-    /// already isn't made again.
+    /// readable by more people than the old file while it's written, yet always yours to write,
+    /// and with the old file's group when it's one you may give; a new file's copy gets the
+    /// umask's, as HARWriter's own file did. A copy that's there already isn't made again.
     @Test func makesTheCopyAsPrivateAsTheOldFile() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "reqly-beside-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -146,7 +146,29 @@ import Testing
         let copy = BesideTheFile.copy(for: fresh)
         try BesideTheFile.make(copy, for: fresh)
         #expect(status(of: copy).st_mode & 0o777 == 0o666 & ~mask)
+
+        if let group = Self.anotherGroup {
+            let shared = folder.appending(path: "Shared.har")
+            try Data("an older HAR file".utf8).write(to: shared)
+            #expect(chown(shared.path, uid_t(bitPattern: -1), group) == 0)
+            let copy = BesideTheFile.copy(for: shared)
+            try BesideTheFile.make(copy, for: shared)
+            #expect(status(of: copy).st_gid == group)
+        }
     }
+
+    /// A group other than yours that you may give a file: any, as root, such as Debian's and
+    /// Ubuntu's nogroup, or another you're in.
+    private static let anotherGroup: gid_t? = {
+        if geteuid() == 0 {
+            return 65534
+        }
+        let count = getgroups(0, nil)
+        guard count > 0 else { return nil }
+        var groups = [gid_t](repeating: 0, count: Int(count))
+        let listed = getgroups(count, &groups)
+        return groups.prefix(Int(max(listed, 0))).first { $0 != getegid() }
+    }()
 
     /// An edited body takes the original's line ends throughout, a lone \r counting as one.
     @Test func keepsTheOriginalsLineEnds() {

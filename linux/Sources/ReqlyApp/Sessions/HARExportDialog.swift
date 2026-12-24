@@ -12,8 +12,8 @@ import ReqlyModel
 /// session says how far it's got, and closes once the file is whole. Cancel stops it.
 ///
 /// The file is written beside the one you chose, under a short hidden name, with the old file's
-/// permissions from the start, then renamed over it: the old file stays whole until the new one
-/// is, and a failure or Cancel leaves it as it was. See ``BesideTheFile``.
+/// permissions and group from the start, then renamed over it: the old file stays whole until the
+/// new one is, and a failure or Cancel leaves it as it was. See ``BesideTheFile``.
 ///
 /// Each window keeps its own, made the first time and shown again each time: see ``KeptDialogs``.
 @MainActor
