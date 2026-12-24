@@ -14,7 +14,8 @@ extension SelfCheck {
     /// Export as HAR… of the selected request through the file dialog, of the list over a file,
     /// with its progress and its end, and cancelled, as it starts and while it writes, leaving the
     /// old file whole; an empty HAR file's window, where saving and exporting are off; Mac
-    /// 1.0.reqly, Windows.reqly and Linux.reqly, each in a window of its own, once; a damaged file,
+    /// 1.0.reqly, Windows.reqly and Linux.reqly, each in a window of its own, once; a HAR file of
+    /// 421 requests and the session saved from it, each showing its newest rows; a damaged file,
     /// a newer one and a bad HAR, each saying why; Open… with its filters; and, in a copy of Reqly
     /// whose `TMPDIR` is on another file system, a save and an export over files in the scratch
     /// folder, which leave nothing beside them. GTK warns of nothing meanwhile.
@@ -49,6 +50,7 @@ extension SelfCheck {
             ("the dialogs at 360 pixels", { try await self.checkNarrowDialogs(window) }),
             ("an empty file's window", { try await self.checkAnEmptyFile() }),
             ("the three systems' sessions", { try await self.checkTheSamples() }),
+            ("a file of 421 requests", { try await self.checkABigFile() }),
             ("files that don't open", { try await self.checkFilesThatDontOpenSay() }),
             ("Open…", { try await self.checkOpenDialog() }),
         ]
@@ -771,6 +773,75 @@ extension SelfCheck {
         note(
             "\(shown.joined(separator: ", ")): a window each, 16 requests, the name in the title, the list's "
                 + "title and the status line, by a document, with no dot; again, the same window; \(pictures)")
+    }
+
+    /// A HAR file of 421 requests, then the session saved from its window, each opened in a window
+    /// of its own, shows its newest rows, as on the Mac, without scrolling, and screen readers find
+    /// them. The rows come into the list while the window says the file is opening, before GTK has
+    /// laid the list out: asked for the newest row then, GTK made rows only where none showed.
+    private func checkABigFile() async throws {
+        let folder = try scratchFolder("big")
+        let har = folder.appending(path: "Big.har")
+        try Self.harFile(requests: 421).write(to: har)
+        let reqly = folder.appending(path: "Big.reqly")
+        var found: [String] = []
+        for file in [har, reqly] {
+            let opened = try await openInItsWindow(file, rows: 421)
+            found.append(try await newestRows(in: opened))
+            if file == har {
+                let saved = await opened.saveSession(to: reqly, hidingSecrets: false)
+                try require(saved, "Big.har's session wasn't saved")
+            }
+            app.closeWindow(opened)
+            try await until("\(file.lastPathComponent)'s window to close") { self.app.fileWindows.isEmpty }
+        }
+        note(
+            "a file of 421 requests opens at its newest rows: Big.har, \(found[0]); Big.reqly, saved from it, "
+                + found[1])
+    }
+
+    /// The rows a file's window of many requests shows whole, without scrolling, which are its
+    /// newest, as screen readers find them too.
+    private func newestRows(in window: MainWindow) async throws -> String {
+        let list = window.list
+        let name = window.model.fileName ?? ""
+        let newest = try present(list.exchange(at: list.count - 1), "\(name) has no rows")
+        let whole = (0..<list.count).compactMap { list.exchange(at: $0) }.filter { list.rowIsInView($0) }
+        try require(
+            whole.count >= 10 && whole.contains(newest),
+            "\(name)'s window shows \(whole.count) rows whole, \(whole.contains(newest) ? "" : "not ")its newest")
+        let last = RowText.position(list.count - 1, of: list.count)
+        let heard = try await AccessibilityTree.read(depth: 40, children: 200).subtree {
+            $0.role == "frame" && $0.name == name
+        }
+        .filter { $0.role == "table row" && $0.has("showing") && $0.description.hasPrefix("Request ") }
+        let first = heard.first?.description ?? "none"
+        try require(
+            heard.count >= 10 && heard.contains { $0.description == last },
+            "screen readers find \(heard.count) rows in \(name)'s window, \(first) first")
+        return "\(whole.count) rows whole, to “\(last)”, and screen readers find \(heard.count) rows"
+    }
+
+    /// A HAR file of `requests` requests to the same server, each answered with a little JSON.
+    private static func harFile(requests: Int) throws -> Data {
+        let start = Date(timeIntervalSince1970: 1_766_000_000)
+        let entries = (1...requests).map { n -> [String: Any] in
+            [
+                "startedDateTime": start.addingTimeInterval(Double(n)).formatted(.iso8601),
+                "time": 5,
+                "request": [
+                    "method": "GET", "url": "http://127.0.0.1:8765/data.json?i=\(n)", "httpVersion": "HTTP/1.1",
+                ],
+                "response": [
+                    "status": 200, "statusText": "OK", "httpVersion": "HTTP/1.1",
+                    "headers": [["name": "Content-Type", "value": "application/json"]],
+                    "content": ["size": 9, "mimeType": "application/json", "text": "{\"n\":\(n)}"],
+                ],
+            ]
+        }
+        let creator = ["name": "Reqly", "version": "1"]
+        let log: [String: Any] = ["log": ["version": "1.2", "creator": creator, "entries": entries]]
+        return try JSONSerialization.data(withJSONObject: log)
     }
 
     /// A damaged file, a session a newer Reqly saved, and a HAR file that isn't one, each in its

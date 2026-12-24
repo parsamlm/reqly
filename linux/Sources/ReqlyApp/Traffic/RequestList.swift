@@ -499,9 +499,12 @@ final class RequestList {
     /// followed new traffic meanwhile, and then screen readers say nothing of it; or it may not be
     /// the selected row, as when Reqly selected a request itself. Once GTK is done, the selected
     /// row has the focus, or the row GTK gave it to when none is, in view: one out of view comes
-    /// into view first, then takes the focus there. A click that brought it, or a touch, is left
-    /// alone: GTK gives the row under it the focus as the button goes down, then selects it as it
-    /// comes up, so the row clicked has both.
+    /// into view first, then takes the focus there. With none selected, a list at its end, which
+    /// follows new traffic, gives the focus to its newest row instead, and goes on following: GTK
+    /// gives a list no row had the focus in yet its first row, so a file's window, whose list has
+    /// the focus as it opens, would otherwise leave its newest requests for its oldest. A click
+    /// that brought it, or a touch, is left alone: GTK gives the row under it the focus as the
+    /// button goes down, then selects it as it comes up, so the row clicked has both.
     private func focusCameIn() {
         guard !isGivingFocus, !isPressed else { return }
         idle { [weak self] in
@@ -515,6 +518,10 @@ final class RequestList {
     private func bringTheFocusIntoView() {
         guard let focused = focusedRow, let focusedID = focusedExchange else { return }
         let selectedRow = gtk_single_selection_get_selected(selection)
+        if selectedRow == UInt32.max, count > 0, !rowIsInView(focusedID), ending.isGoing || showsEnd() {
+            focusNewest()
+            return
+        }
         let target = selectedRow != UInt32.max ? Int(selectedRow) : Int(gtk_column_view_row_get_position(cast(focused)))
         guard let targetID = exchange(at: target) else { return }
         if targetID == focusedID, rowIsInView(targetID) {
@@ -544,6 +551,16 @@ final class RequestList {
             isGivingFocus = false
             return false
         }
+    }
+
+    /// Gives the newest row the keyboard's focus, at the list's end, where it is.
+    private func focusNewest() {
+        if let id = exchange(at: count - 1), let bound = rows[id] {
+            describe(bound)
+        }
+        isGivingFocus = true
+        defer { isGivingFocus = false }
+        gtk_column_view_scroll_to(cast(view), UInt32(count - 1), nil, GTK_LIST_SCROLL_FOCUS, nil)
     }
 
     private func selectionChanged() {
