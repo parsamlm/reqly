@@ -69,55 +69,65 @@ enum ShortcutList {
 /// window, a file's, or one that belongs to the live window, such as Rules, a composer or the
 /// script editor. It has the keyboard while it shows, and gives it back to that window as it
 /// closes. It's libadwaita's shortcuts dialog from 1.8, and before that Reqly's own, made like it:
-/// a row for each shortcut, with its keys, in a page that scrolls, so it fits the smallest window,
-/// and a search that finds a shortcut by its name. GTK's shortcuts window, which GTK 4.18
-/// deprecates, was a window of its own, as big as what it shows, which a small screen cut off, and
-/// which Ctrl+W didn't close. Made once and kept, and shown again with the focus in it, as
-/// libadwaita 1.7 and later leave a dialog that opens again with none. Escape and Ctrl+W close it.
+/// a row for each shortcut, with its keys, in a page that scrolls, so it fits the smallest window.
+/// GTK's shortcuts window, which GTK 4.18 deprecates, was a window of its own, as big as what it
+/// shows, which a small screen cut off, and which Ctrl+W didn't close. Made anew each time it
+/// opens, and freed as it closes, or as the window it's over goes: kept and shown again, it would
+/// open with no focus from libadwaita 1.7 on, and make GTK warn once a screen reader had read it
+/// while it was closed, as Settings does. Escape and Ctrl+W close it.
 @MainActor
 enum ShortcutsDialog {
-    /// The dialog, once it has been made.
-    private(set) static var kept: Widget?
+    /// The dialog while it shows, from its opening until it has closed or gone with its window.
+    private(set) static var showing: Widget?
 
     /// Shows it over `window`. While it shows over another Reqly window, that one comes to the
     /// front instead, as libadwaita shows a dialog over one window at a time.
     static func present(over window: Widget) {
-        if let kept, isShowing {
-            if let root = gtk_widget_get_root(kept).map({ cast($0) as Widget }), root != window {
+        if let showing, let root = gtk_widget_get_root(showing).map({ cast($0) as Widget }) {
+            if root != window {
                 ActivationToken.handOver(to: root)
                 gtk_window_present(cast(root))
             }
             return
         }
-        let made = kept ?? make()
-        kept = made
-        presentKept(made, over: window)
+        let dialog = make()
+        showing = dialog
+        adw_dialog_present(cast(dialog), window)
     }
 
     /// Whether it shows.
     static var isShowing: Bool {
-        kept.map { gtk_widget_get_mapped($0) != 0 } ?? false
+        showing != nil
     }
 
     /// Closes `dialog` if it's Keyboard Shortcuts, as Ctrl+W does in a file's window, where the
     /// window's own Ctrl+W comes first.
     static func close(ifItIs dialog: Widget) {
-        if dialog == kept {
+        if dialog == showing {
             adw_dialog_close(cast(dialog))
         }
     }
 
-    /// The dialog, libadwaita's or Reqly's own, held for as long as Reqly runs. Ctrl+W closes it
-    /// in the windows where it reaches the dialog: the live window, whose Ctrl+W is off, and the
-    /// windows that belong to it, whose own Ctrl+W comes after it.
+    /// The dialog, libadwaita's or Reqly's own, which the window it's presented over holds until
+    /// it closes. Ctrl+W closes it in the windows where it reaches the dialog: the live window,
+    /// whose Ctrl+W is off, and the windows that belong to it, whose own Ctrl+W comes after it.
     private static func make() -> Widget {
         let dialog = libadwaitasDialog() ?? ownDialog()
-        g_object_ref_sink(raw(dialog))
         addKeys("<Control>w", to: dialog) {
             adw_dialog_close(cast(dialog))
             return true
         }
+        // A window that goes, as a window of the live window's does as the live window hides,
+        // takes the dialog along without closing it.
+        connect(dialog, "closed") { forget(dialog) }
+        connect(dialog, "destroy") { forget(dialog) }
         return dialog
+    }
+
+    private static func forget(_ dialog: Widget) {
+        if showing == dialog {
+            showing = nil
+        }
     }
 
     /// libadwaita's shortcuts dialog, from 1.8, through its functions, which libadwaita 1.5's
@@ -139,7 +149,7 @@ enum ShortcutsDialog {
             let made = newSection(section.title)
             for item in section.items {
                 // The section keeps the item, and the dialog the section, which live as long as
-                // the dialog does, which is kept.
+                // the dialog does.
                 addItem(made, newItem(item.title, item.keys))
             }
             addSection(raw(dialog), made)
@@ -150,12 +160,12 @@ enum ShortcutsDialog {
     /// Reqly's own, before libadwaita 1.8: a preferences dialog of one page, as wide as
     /// libadwaita's, with a group for each section and a row for each shortcut, its keys at the
     /// row's end, which screen readers hear after its name, as GTK writes them, such as
-    /// "Shift+Ctrl+E". Its search finds a shortcut by its name.
+    /// "Shift+Ctrl+E". Unlike libadwaita's, it has no search: a preferences dialog's results show
+    /// a row's name and group, but not its keys, which are what you'd look for.
     private static func ownDialog() -> Widget {
         let dialog: Widget = cast(adw_preferences_dialog_new())
         adw_dialog_set_title(cast(dialog), "Keyboard Shortcuts")
         adw_dialog_set_content_width(cast(dialog), 600)
-        adw_preferences_dialog_set_search_enabled(cast(dialog), 1)
         let page = adw_preferences_page_new()!
         adw_preferences_page_set_title(cast(page), "Keyboard Shortcuts")
         for section in ShortcutList.sections {

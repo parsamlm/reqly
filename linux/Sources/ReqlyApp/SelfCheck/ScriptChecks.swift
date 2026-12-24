@@ -820,9 +820,14 @@ extension SelfCheck {
 
     // MARK: - Keys and sizes
 
-    /// Ctrl+W closes the editor, Cancel too; the Rules window stays.
+    /// Keyboard Shortcuts, Ctrl+?, opens over the editor, an AdwWindow, not over the windows
+    /// behind it, and Escape and Ctrl+W close it, but not the editor. Ctrl+W closes the editor,
+    /// Cancel too; the Rules window stays.
     private func checkScriptKeys() async throws {
         var (rules, editor) = try await newScriptEditor()
+        try await checkShortcuts(over: editor.window, "the script editor", closingWithControlW: false)
+        try await checkShortcuts(over: editor.window, "the script editor", closingWithControlW: true)
+        try require(!editor.isGone, "Ctrl+W, closing Keyboard Shortcuts, closed the script editor")
         let scripts = { self.model.rules?.set.rules.filter { $0.kind == .script }.count ?? 0 }
         let saved = scripts()
         put("// Changed, then closed.\nfunction onRequest(request) {}\n", in: editor)
@@ -837,7 +842,9 @@ extension SelfCheck {
         (rules, editor) = try await newScriptEditor()
         gtk_window_close(cast(rules.window))
         try await until("closing the Rules window to close the editor too") { editor.isGone }
-        note("keys: Ctrl+W and Cancel closed the editor, saving nothing; it went with the Rules window")
+        note(
+            "keys: Keyboard Shortcuts over the editor, which Escape and Ctrl+W closed; Ctrl+W and Cancel closed the "
+                + "editor, saving nothing; it went with the Rules window")
     }
 
     /// At 360, 700 and 1280 pixels wide, with the text at 1 and 1.25, everything fits: up to

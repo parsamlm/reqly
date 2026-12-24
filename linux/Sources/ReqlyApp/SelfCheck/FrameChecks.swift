@@ -113,11 +113,13 @@ extension SelfCheck {
         note("Shift+Ctrl+B: off again, the button named \(name())")
     }
 
-    /// Keyboard Shortcuts, Ctrl+?, opens over the live window, and again, with the keyboard's
-    /// focus each time, as libadwaita 1.7 and later leave a dialog that opens again with none;
-    /// Escape closes it, and Ctrl+W, which leaves the live window showing. Pressed in a window of
-    /// the live window's, 640 × 400, as small as the smallest screens Reqly is for, it opens over
-    /// that one, not over the live window behind, and fits it.
+    /// Keyboard Shortcuts, Ctrl+?, opens over the live window, and again, made anew each time,
+    /// with the keyboard's focus, as libadwaita 1.7 and later leave a dialog that opens again with
+    /// none; Escape closes it, and Ctrl+W, which leaves the live window showing. Pressed in a
+    /// window of the live window's, 640 × 400, as small as the smallest screens Reqly is for, it
+    /// opens over that one, not over the live window behind, and fits it. That window, closed
+    /// under it, as the live window's own windows close as it hides, takes it along, and Ctrl+?
+    /// opens it again over the live window.
     private func checkShortcutsDialog(_ window: MainWindow) async throws {
         try await checkShortcuts(over: window.window, "the live window", closingWithControlW: false)
         try await checkShortcuts(over: window.window, "the live window", closingWithControlW: true)
@@ -133,22 +135,36 @@ extension SelfCheck {
         try require(
             secondaries(FrameTestWindow.self).count == 1, "Ctrl+W, closing Keyboard Shortcuts, closed \(name)")
         try require(gtk_window_is_active(cast(window.window)) == 0, "the live window took the keyboard from \(name)")
+        try FakeInput.press("Control_L", "Shift_L", "slash", in: other.window)
+        try await until("Ctrl+? to open Keyboard Shortcuts over \(name) again") {
+            ShortcutsDialog.showing.map { hasFocus(inside: $0) } ?? false
+        }
         gtk_window_destroy(cast(other.window))
         try await until("the window to close") { self.secondaries(FrameTestWindow.self).isEmpty }
-        let shortcuts = try present(ShortcutsDialog.kept, "there's no Keyboard Shortcuts")
+        try await until("Keyboard Shortcuts to go with \(name)") { !ShortcutsDialog.isShowing }
+        try await checkShortcuts(over: window.window, "the live window", closingWithControlW: false)
         note(
-            "Keyboard Shortcuts, \(typeName(raw(shortcuts))): over the window Ctrl+? is pressed in, the live window "
-                + "or one of its own, focused each time; Escape and Ctrl+W close it")
+            "Keyboard Shortcuts: over the window Ctrl+? is pressed in, the live window or one of its own, made "
+                + "anew and focused each time; Escape and Ctrl+W close it; it goes with the window it's over")
         await settle()
     }
 
     /// Ctrl+?, pressed in `window`, which shows, opens Keyboard Shortcuts over it, as a dialog in
     /// it, with the keyboard's focus, no wider or taller than it; Escape, or Ctrl+W
-    /// `closingWithControlW`, closes it, and `window` is still open, and the window you're in.
-    private func checkShortcuts(over window: Widget, _ name: String, closingWithControlW: Bool) async throws {
+    /// `closingWithControlW`, closes it, and frees it, so the next opens anew, and `window` is
+    /// still open, and the window you're in.
+    func checkShortcuts(over window: Widget, _ name: String, closingWithControlW: Bool) async throws {
         try FakeInput.press("Control_L", "Shift_L", "slash", in: window)
         try await until("Ctrl+? to open Keyboard Shortcuts over \(name)") { ShortcutsDialog.isShowing }
-        let shortcuts = try present(ShortcutsDialog.kept, "there's no Keyboard Shortcuts")
+        let shortcuts = try present(ShortcutsDialog.showing, "there's no Keyboard Shortcuts")
+        let type = typeName(raw(shortcuts))
+        let made = UnsafeMutablePointer<GWeakRef>.allocate(capacity: 1)
+        made.initialize(to: GWeakRef())
+        g_weak_ref_init(made, raw(shortcuts))
+        defer {
+            g_weak_ref_clear(made)
+            made.deallocate()
+        }
         let root = gtk_widget_get_root(shortcuts).map { cast($0) as Widget }
         try require(root == window, "Keyboard Shortcuts didn't open over \(name)")
         try await until("the keyboard's focus in Keyboard Shortcuts over \(name)") { hasFocus(inside: shortcuts) }
@@ -165,10 +181,17 @@ extension SelfCheck {
         }
         let keys = closingWithControlW ? "Ctrl+W" : "Escape"
         try await until("\(keys) to close Keyboard Shortcuts over \(name)") { !ShortcutsDialog.isShowing }
+        // Kept and shown again, it would open with no focus, and make GTK warn once a screen
+        // reader had read it while it was closed.
+        try await until("Keyboard Shortcuts to go once closed over \(name)", seconds: 10) {
+            guard let object = g_weak_ref_get(made) else { return true }
+            g_object_unref(object)
+            return false
+        }
         await settle(window)
         try require(gtk_widget_get_mapped(window) != 0, "\(keys), closing Keyboard Shortcuts, closed \(name)")
         try require(app.lastActiveWindow == window, "once Keyboard Shortcuts closed, you're not in \(name)")
-        note("Keyboard Shortcuts over \(name): \(width) × \(height), focused; \(keys) closed it")
+        note("Keyboard Shortcuts over \(name), \(type): \(width) × \(height), focused; \(keys) closed it, and it went")
     }
 
     /// While About shows over the window, the new shortcuts' actions do nothing: Keyboard

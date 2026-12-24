@@ -7,7 +7,7 @@ import GtkBinding
 //
 // - libadwaita 1.7 and later never focus a dialog that opens again once it has been closed with
 //   adw_dialog_close, as Set Up's Cancel and Done close it, and as the window's close closes the
-//   dialog that's open. Settings, Set Up HTTPS… and Keyboard Shortcuts are kept, and open again.
+//   dialog that's open. Settings and Set Up HTTPS… are kept, and open again.
 // - GTK gives the focus to nothing when the widget that has it turns insensitive, as Continue and
 //   Remove Certificate… do while Reqly works.
 
