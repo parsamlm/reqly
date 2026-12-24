@@ -17,8 +17,8 @@ extension SelfCheck {
     /// as Reqly's, and its details show in the response's page, with its status said; a body that
     /// isn't text goes as it was, and Remove Body takes it away; a body's \r\n line ends stay,
     /// edited or not; every control has its name; narrow, the response's page comes over the
-    /// request's as it's sent, and at 360 pixels, with the text at 1.25 too, everything fits;
-    /// Ctrl+W closes it. GTK warns of nothing meanwhile.
+    /// request's as it's sent, and Show Response brings it back, and at 360 pixels, with the text at
+    /// 1.25 too, everything fits; Ctrl+W closes it. GTK warns of nothing meanwhile.
     func checkComposer() async throws {
         let window = window
         _ = try await emptyTheList()
@@ -190,6 +190,15 @@ extension SelfCheck {
         note("Remove Header: X-Left-Out's row goes, the focus on X-Weather's name")
     }
 
+    /// Whether the keyboard's focus is on the composer's details' tab, in their header bar or under
+    /// their pages.
+    private func tabHasFocus(_ composer: ComposerWindow) -> Bool {
+        guard let focus = gtk_root_get_focus(cast(composer.window)) else { return false }
+        return [composer.details.switcher, composer.details.switcherBar].contains {
+            focus == $0 || gtk_widget_is_ancestor(focus, $0) != 0
+        }
+    }
+
     /// The live session's request `id`, once it's answered or failed.
     private func finishedRequest(_ id: ExchangeID) async throws -> Exchange {
         let session = try await session()
@@ -302,13 +311,17 @@ extension SelfCheck {
         note("\\r\\n line ends: untouched, the body went as it came; edited, with \\r\\n throughout; PROPFIND first")
     }
 
-    /// Narrow, the response's page comes over the request's as it's sent; at 360 pixels, with the
-    /// text at 1 and 1.25, everything fits, each header's value under its name.
+    /// Narrow, the response's page comes over the request's as it's sent, and once you've gone back,
+    /// Show Response, which shows only then, brings it again, its page's tab focused; at 360
+    /// pixels, with the text at 1 and 1.25, everything fits, each header's value under its name.
     private func checkNarrowComposer(_ composer: ComposerWindow, to server: TestServer) async throws {
         defer {
             gtk_settings_reset_property(gtk_settings_get_default(), "gtk-xft-dpi")
             gtk_window_set_default_size(cast(composer.window), 1180, 760)
         }
+        try require(
+            gtk_widget_get_visible(composer.responseButton) == 0,
+            "with the response beside the request, Show Response shows")
         try await resizeWindow(composer.window, to: 700)
         try require(adw_navigation_split_view_get_collapsed(composer.split) != 0, "at 700 pixels, the pages are beside")
         adw_navigation_split_view_set_show_content(composer.split, 0)
@@ -320,7 +333,18 @@ extension SelfCheck {
         }
         await settle(composer.window)
         var pictures = [try await picturesInBothStyles(of: composer.window, settling: composer.window, "composer-700")]
+        // Back on the request's page, the last response is a button away.
         adw_navigation_split_view_set_show_content(composer.split, 0)
+        await settle(composer.window)
+        try require(
+            gtk_widget_get_mapped(composer.responseButton) != 0,
+            "back on the request's page, Show Response doesn't show")
+        emit(raw(composer.responseButton), "clicked")
+        try await until("Show Response to bring the response's page back, its tab focused") {
+            adw_navigation_split_view_get_show_content(composer.split) != 0 && self.tabHasFocus(composer)
+        }
+        adw_navigation_split_view_set_show_content(composer.split, 0)
+        await settle(composer.window)
         for text in [1.0, 1.25] {
             try await resizeWindow(composer.window, to: 360, text: text)
             let fit = contentFits(composer.window)
@@ -334,7 +358,8 @@ extension SelfCheck {
             pictures.append(try await picturesInBothStyles(of: composer.window, settling: composer.window, name))
         }
         note(
-            "narrow: at 700 pixels, Send brings the response over the request; at 360 it fits; "
+            "narrow: at 700 pixels, Send brings the response over the request, and Show Response brings it back; "
+                + "at 360 it fits; "
                 + pictures.joined(separator: ", "))
     }
 }

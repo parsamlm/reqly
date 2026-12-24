@@ -17,7 +17,8 @@ import ReqlyModel
 ///   breakpoint holds it.
 ///
 /// Enter in the URL sends, and so does Ctrl+Return anywhere but in the paused editor, which takes
-/// it to continue. Narrow, the response's page comes over the request's once it's sent. Screen
+/// it to continue. Narrow, the response's page comes over the request's once it's sent, and Show
+/// Response, in the request's header bar, brings it back once you've gone back. Screen
 /// readers hear what's wrong, and the response's status once it's in. Every request goes through
 /// the live session, which records it in the list too, sent by Reqly. The body's line ends stay
 /// as they came, unless you edit it: then the original's line ends go throughout.
@@ -28,6 +29,9 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
     /// The request's page and the response's, side by side, or the response's over the request's.
     let split: OpaquePointer
     let windowTitle: Widget
+    /// Show Response, in the request's header bar while the response's page goes over it, once a
+    /// request has been sent.
+    let responseButton: Widget
     let methodChoice: Widget
     private(set) var methods: [String]
     let urlEntry: Widget
@@ -77,6 +81,10 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         windowTitle = adw_window_title_new("New Request", nil)
         let header = adw_header_bar_new()!
         adw_header_bar_set_title_widget(cast(header), windowTitle)
+        // The way forward to the response's page, as the Back button on it is the way back.
+        responseButton = DetailsBlocks.iconButton("go-next-symbolic", "Show Response")
+        gtk_widget_set_visible(responseButton, 0)
+        adw_header_bar_pack_end(cast(header), responseButton)
 
         methods = ComposerWords.methods(including: draft.method)
         methodChoice = withCStrings(methods) { gtk_drop_down_new_from_strings($0) }
@@ -259,6 +267,8 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         connect(urlEntry, "changed") { [weak self] in self?.showTitle() }
         connect(methodChoice, "notify::selected") { [weak self] in self?.showTitle() }
         connect(sendButton, "clicked") { [weak self] in self?.send() }
+        connect(responseButton, "clicked") { [weak self] in self?.showResponse() }
+        connect(split, "notify::collapsed") { [weak self] in self?.showResponseButton() }
         connect(addHeaderButton, "clicked") { [weak self] in self?.addHeader() }
         connect(removeBodyButton, "clicked") { [weak self] in self?.removeBody() }
         connect(rowsNarrow, "apply") { [weak self] in self?.narrowRows(true) }
@@ -465,17 +475,31 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         sent = id
         details.show(id)
         gtk_stack_set_visible_child_name(cast(responseStack), "details")
-        if adw_navigation_split_view_get_collapsed(split) != 0 {
-            adw_navigation_split_view_set_show_content(split, 1)
-            announce(window, "Response")
-            idle { [weak self] in
-                if let self, !isGone {
-                    details.focusTab()
-                }
-                return false
-            }
-        }
+        showResponseButton()
+        showResponse()
         sayStatusOnceItsIn()
+    }
+
+    /// The response's page over the request's, while they don't fit beside each other, as Send and
+    /// Show Response bring it: screen readers hear "Response", and the keyboard's focus goes to its
+    /// page's tab, or to the paused editor while a breakpoint holds the request.
+    private func showResponse() {
+        guard adw_navigation_split_view_get_collapsed(split) != 0 else { return }
+        adw_navigation_split_view_set_show_content(split, 1)
+        announce(window, "Response")
+        idle { [weak self] in
+            if let self, !isGone, !details.focusTab(), let sent {
+                details.focusPausedEditor(sent)
+            }
+            return false
+        }
+    }
+
+    /// Show Response shows while the response's page goes over the request's, once a request has
+    /// been sent, so the last response can be reached again without sending again.
+    private func showResponseButton() {
+        let shows = adw_navigation_split_view_get_collapsed(split) != 0 && sent != nil
+        gtk_widget_set_visible(responseButton, cBool(shows))
     }
 
     /// Once the request sent has its response, or failed, screen readers hear its status, once.
