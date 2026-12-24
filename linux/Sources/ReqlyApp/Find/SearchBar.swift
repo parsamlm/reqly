@@ -37,7 +37,7 @@ final class SearchBar {
         widget = gtk_search_bar_new()
         gtk_search_bar_set_child(cast(widget), clamp)
         gtk_search_bar_connect_entry(cast(widget), cast(entry))
-        Self.heardFromTheFirst(entry, in: widget)
+        Self.heardFromTheFirst(entry, in: widget, named: "Search requests")
         connect(entry, "search-changed") { [weak self] in self?.searchChanged() }
     }
 
@@ -46,14 +46,44 @@ final class SearchBar {
     /// focus as soon as it starts to reveal it, before the entry has ever been drawn, and GTK tells
     /// screen readers nothing of a widget that hasn't been realized, so the first Ctrl+F was
     /// silent. Realized as the bar first shows, closed, as GTK leaves it once it has opened and
-    /// closed, the entry and its text are heard from the first.
-    static func heardFromTheFirst(_ entry: Widget, in bar: Widget) {
+    /// closed, the entry and its text are heard from the first. Before GTK 4.18, which names a
+    /// widget that doesn't show "", they'd hear a field with no name, as it isn't shown yet: so
+    /// once it shows, it's `named` again, and its focus told anew.
+    static func heardFromTheFirst(_ entry: Widget, in bar: Widget, named name: String) {
         connect(bar, "map") {
             let text = gtk_editable_get_delegate(cast(entry)).map { cast($0) as Widget } ?? entry
             if gtk_widget_get_realized(text) == 0 {
                 gtk_widget_realize(text)
             }
         }
+        guard gtk_get_minor_version() < 18 else { return }
+        connect(entry, "map") {
+            // Once GTK has marked it as showing, which it does after telling of the map.
+            g_object_ref(raw(entry))
+            _ = idle {
+                Self.tellFocusAnew(entry, named: name)
+                g_object_unref(raw(entry))
+                return false
+            }
+        }
+    }
+
+    /// Names `entry` again, as `name`, and gives it the focus again if it has it, keeping what's
+    /// selected in it: screen readers that took its name while it didn't show have it afresh, and
+    /// hear it take the focus, as Orca says nothing again of the widget it has as the focus.
+    private static func tellFocusAnew(_ entry: Widget, named name: String) {
+        guard gtk_widget_get_mapped(entry) != 0, let root = gtk_widget_get_root(entry),
+            let focus = gtk_root_get_focus(root), focus == entry || gtk_widget_is_ancestor(focus, entry) != 0
+        else { return }
+        // Set to what it is, the name wouldn't change, so it's let go of first.
+        gtk_accessible_reset_property(cast(entry), GTK_ACCESSIBLE_PROPERTY_LABEL)
+        setAccessibleLabel(entry, name)
+        var start: Int32 = 0
+        var end: Int32 = 0
+        gtk_editable_get_selection_bounds(cast(entry), &start, &end)
+        gtk_root_set_focus(root, nil)
+        gtk_widget_grab_focus(entry)
+        gtk_editable_select_region(cast(entry), start, end)
     }
 
     /// Whether the bar shows.

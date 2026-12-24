@@ -158,7 +158,7 @@ final class ScriptEditor: SecondaryWindow {
         searchBar = gtk_search_bar_new()
         gtk_search_bar_set_child(cast(searchBar), clamp)
         gtk_search_bar_connect_entry(cast(searchBar), cast(searchEntry))
-        SearchBar.heardFromTheFirst(searchEntry, in: searchBar)
+        SearchBar.heardFromTheFirst(searchEntry, in: searchBar, named: "Find in Script")
         gtk_search_bar_set_show_close_button(cast(searchBar), 1)
         // GTK 4.14 gives the bar's close button no name screen readers can say.
         if let close = Self.closeButton(under: searchBar) {
