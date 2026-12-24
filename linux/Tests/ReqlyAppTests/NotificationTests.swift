@@ -138,4 +138,25 @@ import Testing
         let closes = sent.withdraw(device.id)
         #expect(closes == 20)
     }
+
+    /// Once the server goes, its IDs mean nothing, as the next gives them out again, to other
+    /// apps' too: nothing is closed or clicked by them, nor by its late answers, and a
+    /// notification sent again takes the place of none.
+    @Test func forgetsTheIDsOfAServerThatWent() {
+        var sent = SentNotifications()
+        let shown = sent.send(paused).call
+        _ = sent.answered(paused.id, call: shown, serverID: 7)
+        sent.tokenCame(7, "plasma-token")
+        let unanswered = sent.send(device).call
+        sent.serverWent()
+        let click = sent.clicked(7)
+        #expect(click == nil)
+        let lateAnswer = sent.answered(device.id, call: unanswered, serverID: 8)
+        #expect(lateAnswer == nil)
+        #expect(sent.notifications[device.id]?.serverID == nil)
+        let again = sent.send(paused)
+        #expect(again.replaces == 0)
+        let closes = sent.withdraw(device.id)
+        #expect(closes == nil)
+    }
 }

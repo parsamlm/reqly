@@ -73,6 +73,8 @@ struct SentNotifications: Equatable, Sendable {
 
     private(set) var notifications: [String: Sent] = [:]
     private var calls = 0
+    /// The first call the server there now answers: those before went to one that has gone.
+    private var firstCallOfServer = 1
     /// The token the server sent for each notification as you clicked it, by the server's ID,
     /// until the click itself comes, as Plasma sends both.
     private var tokens: [UInt32: String] = [:]
@@ -90,6 +92,8 @@ struct SentNotifications: Equatable, Sendable {
     /// notification the server shows that Reqly no longer wants, to close: this one, if it was
     /// withdrawn or sent again meanwhile, or the one it should have taken the place of.
     mutating func answered(_ id: String, call: Int, serverID: UInt32) -> UInt32? {
+        // An ID of the server that went, which the one there now may give another app's.
+        guard call >= firstCallOfServer else { return nil }
         guard var notification = notifications[id], notification.call == call else {
             return notifications[id]?.serverID == serverID ? nil : serverID
         }
@@ -125,6 +129,17 @@ struct SentNotifications: Equatable, Sendable {
         tokens[serverID] = nil
         guard reason != 1, let id = notificationID(of: serverID) else { return }
         notifications[id] = nil
+    }
+
+    /// The server went, and what it showed with it: its IDs, which the next gives out afresh,
+    /// mean nothing now, nor do its answers to calls it hadn't answered. Each notification is
+    /// kept, to send again in place of none, and withdraw closing nothing.
+    mutating func serverWent() {
+        for id in notifications.keys {
+            notifications[id]?.serverID = nil
+        }
+        tokens = [:]
+        firstCallOfServer = calls + 1
     }
 
     /// The token the server sent as you clicked `serverID`, if it's Reqly's.
@@ -175,6 +190,9 @@ final class DesktopNotifications {
     private var sent = SentNotifications()
     private var subscription: UInt32 = 0
     private var hasWarned = false
+    /// The watch on who has the server's name, and who had it last.
+    private var watch: UInt32 = 0
+    private var owner: String?
 
     /// Sends on `connection`, the session bus's, which it keeps, as `desktopEntry`, and runs
     /// `activate` as you click a notification.
@@ -186,11 +204,25 @@ final class DesktopNotifications {
         subscription = g_dbus_connection_signal_subscribe(
             connection, Self.name, Self.name, nil, Self.path, nil, G_DBUS_SIGNAL_FLAGS_NONE, notificationSignalCall,
             Box<NotificationSignalBody>({ [weak self] signal in self?.hear(signal) }).retained(), releaseContext)
+        watch = g_bus_watch_name_on_connection_with_closures(
+            connection, Self.name, G_BUS_NAME_WATCHER_FLAGS_NONE,
+            closure { [weak self] arguments in self?.serverIs(arguments.string(2)) },
+            closure { [weak self] _ in self?.serverIs(nil) })
     }
 
     isolated deinit {
+        g_bus_unwatch_name(watch)
         g_dbus_connection_signal_unsubscribe(connection, subscription)
         g_object_unref(raw(connection))
+    }
+
+    /// The server is `owner` now, by its unique name, or there's none: one that went, as Plasma's
+    /// does as it starts again, forgot Reqly's notifications.
+    private func serverIs(_ newOwner: String?) {
+        if let owner, owner != newOwner {
+            sent.serverWent()
+        }
+        owner = newOwner
     }
 
     /// Whether anyone has `name` on `connection`'s bus, or nil when the bus didn't say in a
