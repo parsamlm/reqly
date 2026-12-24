@@ -198,7 +198,12 @@ extension SelfCheck {
         try await until("Tab to go to the hosts' row", seconds: 3) { self.focusWidget == welcome.rows[2] }
         gtk_widget_grab_focus(start)
         try await until("Start Capturing to have the focus again", seconds: 3) { self.focusWidget == start }
-        note("Tab: Start Capturing, then Set Up HTTPS…, then the hosts' row, a stop for each step")
+        // Down and Up go from stop to stop too.
+        try FakeInput.press("Down", in: window.window)
+        try await until("Down to go to Set Up HTTPS…", seconds: 3) { self.focusWidget == https }
+        try FakeInput.press("Up", in: window.window)
+        try await until("Up to go back to Start Capturing", seconds: 3) { self.focusWidget == start }
+        note("Tab and Down: Start Capturing, then Set Up HTTPS…, then the hosts' row, a stop for each step")
         note("pictures: \(try await picturesInBothStyles(of: window.window, settling: window.window, "welcome-first"))")
         try await checkNarrowSteps(welcome)
 

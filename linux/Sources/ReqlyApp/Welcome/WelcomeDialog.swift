@@ -117,6 +117,21 @@ final class WelcomeDialog {
             details.append(detail)
             lines.append(line)
         }
+        // Up and Down go to the step before or after, as Shift+Tab and Tab do: GtkListBox would go
+        // to the row, which takes no focus while its step has a button.
+        let keys = gtk_event_controller_key_new()!
+        gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE)
+        connect(keys, "key-pressed") { (arguments: Arguments) in
+            let modifiers = GDK_CONTROL_MASK.rawValue | GDK_SHIFT_MASK.rawValue | GDK_ALT_MASK.rawValue
+            let key = Int32(arguments.uint(1))
+            let isUp = key == GDK_KEY_Up || key == GDK_KEY_KP_Up
+            guard arguments.flags(3) & modifiers == 0, isUp || key == GDK_KEY_Down || key == GDK_KEY_KP_Down,
+                let root = gtk_widget_get_root(list)
+            else { return }
+            let direction = isUp ? GTK_DIR_TAB_BACKWARD : GTK_DIR_TAB_FORWARD
+            arguments.returns(gtk_widget_child_focus(cast(root), direction) != 0)
+        }
+        gtk_widget_add_controller(list, keys)
         self.rows = rows
         self.titles = titles
         self.details = details
