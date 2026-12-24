@@ -45,7 +45,8 @@ public actor CaptureSession {
     /// they start again.
     static let finishedGracePeriod: TimeInterval = 5
 
-    private let server: ProxyServer
+    /// Internal for tests, which wait on it.
+    let server: ProxyServer
     /// Points the Mac's proxy at Reqly while capturing. Without one, apps must be pointed at
     /// Reqly by hand.
     private let systemProxy: (any SystemProxySwitch)?
@@ -133,10 +134,12 @@ public actor CaptureSession {
     }
 
     /// Lets devices on the network connect, or only this Mac. While capturing, the change takes
-    /// effect at once, and turning it off closes the devices' connections.
+    /// effect at once, and turning it off closes the devices' connections. While the proxy starts,
+    /// as it may wait for its port, it takes effect once it has.
     public func setListensOnNetwork(_ listens: Bool) async throws {
         listensOnNetwork = listens
-        guard await server.isRunning else { return }
+        // Not only while it runs: the move takes its turn after a start, and moves nothing when
+        // the proxy doesn't listen.
         do {
             try await server.listen(on: listens ? "0.0.0.0" : "127.0.0.1")
         } catch ProxyServer.ServerError.portInUse(let port) {

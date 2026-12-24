@@ -71,6 +71,22 @@ public actor ProxyServer {
     private var reverseProxies: [ReverseProxy] = []
     /// The reverse proxies' listeners, on this Mac's IPv4 and IPv6 loopback addresses.
     private var reverseListeners: [any Channel] = []
+    /// The addresses the reverse proxies have listened on, until one is found in use for longer
+    /// than a moment. One Reqly let go of may be in use for a moment, so a listener waits for it,
+    /// but not for one another app has: each change opens every reverse proxy again, and would
+    /// wait for it each time.
+    private var reverseAddressesHeld: Set<String> = []
+    /// The latest change to what the server listens on: see ``inTurn(_:)``.
+    private var lastChange: Task<Void, Never>?
+    /// For tests: how many changes to what the server listens on have been asked for, so a test
+    /// knows when one waits its turn.
+    private(set) var changesAsked = 0
+    /// How long a listener waits for a port in use, as it may be only for a moment.
+    private var momentInUse = Sockets.momentInUse
+    /// For tests: told each time a listener finds its port in use and waits.
+    private var portRefused: (@Sendable (Int) -> Void)?
+    /// For tests: awaited as a move that couldn't listen where it was to go goes back.
+    private var goingBack: (@Sendable () async -> Void)?
     /// Why reverse proxies that are on aren't listening.
     public private(set) var reverseProxyProblems: [ReverseProxy.ID: ReverseProxyProblem] = [:]
 
@@ -130,11 +146,34 @@ public actor ProxyServer {
     /// that are on can't.
     @discardableResult
     public func setReverseProxies(_ proxies: [ReverseProxy]) async -> [ReverseProxy.ID: ReverseProxyProblem] {
+        let problems = try? await inTurn { await self.applyReverseProxies(proxies) }
+        return problems ?? reverseProxyProblems
+    }
+
+    private func applyReverseProxies(_ proxies: [ReverseProxy]) async -> [ReverseProxy.ID: ReverseProxyProblem] {
         reverseProxies = proxies
         if listener != nil {
             await openReverseProxies()
         }
         return reverseProxyProblems
+    }
+
+    /// Runs `change`, to what the server listens on, once the changes before it are done: one at a
+    /// time, as a port in use keeps a change waiting for a moment, and another in that moment
+    /// would find the server half changed, and mix its listeners and problems with this one's,
+    /// stop it before it listens, or be lost. A change runs to its end whatever becomes of its
+    /// caller, cancelled or not, so it never leaves the server half changed.
+    private func inTurn<Value: Sendable>(_ change: @escaping @Sendable () async throws -> Value) async throws
+        -> Value
+    {
+        changesAsked += 1
+        let previous = lastChange
+        let turn = Task {
+            await previous?.value
+            return try await change()
+        }
+        lastChange = Task { _ = await turn.result }
+        return try await turn.value
     }
 
     private func openReverseProxies() async {
@@ -166,22 +205,39 @@ public actor ProxyServer {
                 }
             do {
                 // Only this Mac can reach it, so the firewall never asks about it.
-                reverseListeners.append(try await bootstrap.bind(host: "127.0.0.1", port: proxy.localPort).get())
+                reverseListeners.append(
+                    try await bootstrap.bindAllowingAMoment(
+                        host: "127.0.0.1", port: proxy.localPort,
+                        waiting: momentInUse(at: "127.0.0.1", proxy.localPort), refused: refused(proxy.localPort)))
+                reverseAddressesHeld.insert("127.0.0.1 \(proxy.localPort)")
             } catch let error as IOError where Sockets.isPortRefused(error) {
+                reverseAddressesHeld.remove("127.0.0.1 \(proxy.localPort)")
                 problems[proxy.id] = .notAllowed(proxy.localPort)
                 continue
             } catch {
+                reverseAddressesHeld.remove("127.0.0.1 \(proxy.localPort)")
                 problems[proxy.id] = .portInUse(proxy.localPort)
                 continue
             }
             ports.insert(proxy.localPort)
             // Apps that look up "localhost" may try its IPv6 address first.
-            if let ipv6 = try? await bootstrap.bind(host: "::1", port: proxy.localPort).get() {
+            if let ipv6 = try? await bootstrap.bindAllowingAMoment(
+                host: "::1", port: proxy.localPort, waiting: momentInUse(at: "::1", proxy.localPort),
+                refused: refused(proxy.localPort))
+            {
                 reverseListeners.append(ipv6)
+                reverseAddressesHeld.insert("::1 \(proxy.localPort)")
+            } else {
+                reverseAddressesHeld.remove("::1 \(proxy.localPort)")
             }
         }
         engine.setReversePorts(ports)
         reverseProxyProblems = problems
+    }
+
+    /// How long a reverse proxy's listener waits for its address in use: see ``reverseAddressesHeld``.
+    private func momentInUse(at host: String, _ port: Int) -> Duration {
+        reverseAddressesHeld.contains("\(host) \(port)") ? momentInUse : .zero
     }
 
     private func closeReverseProxies() async {
@@ -197,6 +253,24 @@ public actor ProxyServer {
     /// servers all run on it.
     nonisolated func sendLoopbackUpstream(_ sends: Bool) {
         engine.sendsLoopbackUpstream = sends
+    }
+
+    /// For tests: how long a listener waits for a port in use, so a test's port, let go of a
+    /// moment later, is waited for however busy the computer is, and what's told of each port
+    /// found in use, so the test knows when the listener waits.
+    func waitForPortsInUse(_ moment: Duration, telling refused: (@Sendable (Int) -> Void)? = nil) {
+        momentInUse = moment
+        portRefused = refused
+    }
+
+    /// For tests: what a move that couldn't listen where it was to go awaits before it goes back.
+    func whenGoingBack(_ body: (@Sendable () async -> Void)?) {
+        goingBack = body
+    }
+
+    private func refused(_ port: Int) -> (@Sendable () -> Void)? {
+        guard let told = portRefused else { return nil }
+        return { told(port) }
     }
 
     /// For tests: connections from this Mac count as a device's on the network.
@@ -221,6 +295,10 @@ public actor ProxyServer {
     /// Starts listening and returns the port, which matters when the configuration asks for port 0.
     @discardableResult
     public func start(_ configuration: Configuration = Configuration()) async throws -> Int {
+        try await inTurn { try await self.startListening(configuration) }
+    }
+
+    private func startListening(_ configuration: Configuration) async throws -> Int {
         guard listener == nil else { throw ServerError.alreadyRunning }
         engine.isStopping = false
         let channel = try await bind(host: configuration.host, port: configuration.port)
@@ -236,16 +314,26 @@ public actor ProxyServer {
     /// network too, or 127.0.0.1 for this Mac only. Open connections stay, except the devices'
     /// when they may no longer connect.
     public func listen(on host: String) async throws {
+        try await inTurn { try await self.move(to: host) }
+    }
+
+    private func move(to host: String) async throws {
         guard let current = listener, host != listeningHost else { return }
         let port = engine.listenPort
-        listener = nil
+        // Closed, the old listener stays the listener while the new one binds, so the server
+        // still counts as running, as it does once it's moved.
         try? await current.close()
         do {
             listener = try await bind(host: host, port: port)
             listeningHost = host
         } catch {
             // Back where it was, so capturing goes on.
+            await goingBack?()
             listener = try? await bind(host: listeningHost, port: port)
+            if listener == nil {
+                // Listening nowhere, it has stopped, so what stop() would close closes now.
+                await closeEverything()
+            }
             throw error
         }
         if host == "127.0.0.1" {
@@ -255,6 +343,8 @@ public actor ProxyServer {
 
     private func bind(host: String, port: Int) async throws -> any Channel {
         let engine = self.engine
+        let moment = momentInUse
+        let refused = refused(port)
         _ = ClientConnectionHandler.handlersAreMade
         do {
             return try await ServerBootstrap(group: group)
@@ -266,8 +356,7 @@ public actor ProxyServer {
                         try ClientConnectionHandler.configure(channel, engine: engine)
                     }
                 }
-                .bind(host: host, port: port)
-                .get()
+                .bindAllowingAMoment(host: host, port: port, waiting: moment, refused: refused)
         } catch let error as IOError where Sockets.isAddressInUse(error) {
             throw ServerError.portInUse(port)
         }
@@ -276,10 +365,20 @@ public actor ProxyServer {
     /// Stops listening and closes every open connection. Exchanges still in progress fail
     /// with `.captureStopped`.
     public func stop() async {
+        _ = try? await inTurn { await self.stopListening() }
+    }
+
+    private func stopListening() async {
         guard let listener else { return }
         self.listener = nil
         engine.isStopping = true
         try? await listener.close()
+        await closeEverything()
+    }
+
+    /// Closes the reverse proxies and every open connection, once the server listens no more.
+    private func closeEverything() async {
+        engine.isStopping = true
         await closeReverseProxies()
         reverseProxyProblems = [:]
         await engine.closeAllConnections()

@@ -8,6 +8,10 @@ import NIOPosix
 
 /// Where sockets behave differently on Windows.
 enum Sockets {
+    /// How long a listener waits for a port that's in use, as it may be only for a moment,
+    /// before saying it's in use: about a third of a second, in all.
+    static let momentInUse = Duration.milliseconds(250)
+
     /// Whether a listener failed because another program already listens on its port.
     static func isAddressInUse(_ error: IOError) -> Bool {
         #if os(Windows)
@@ -90,5 +94,32 @@ extension ServerBootstrap {
         #else
             serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
         #endif
+    }
+
+    /// Listens at `host` and `port`, and while the port is in use, tries again for a moment
+    /// before giving up. A program that starts holds a copy of every socket the program starting
+    /// it has open, until it has started and closes them, so a port Reqly has just let go of, as
+    /// it stops or moves its listener, can be in use for that moment: as when Reqly for Linux
+    /// starts adb, or the tests start copies of themselves.
+    ///
+    /// `refused` is told each time the port is in use and it waits. Cancelled, it waits no more;
+    /// the server's own changes aren't, as each runs to its end: see `ProxyServer.inTurn(_:)`.
+    func bindAllowingAMoment(
+        host: String, port: Int, waiting moment: Duration = Sockets.momentInUse,
+        refused: (@Sendable () -> Void)? = nil
+    ) async throws -> any Channel {
+        var wait = Duration.milliseconds(5)
+        var waited = Duration.zero
+        while true {
+            do {
+                return try await bind(host: host, port: port).get()
+            } catch let error as IOError where Sockets.isAddressInUse(error) && waited < moment {
+                guard !Task.isCancelled else { throw error }
+                refused?()
+                try? await Task.sleep(for: wait)
+                waited += wait
+                wait = min(wait * 2, .milliseconds(80))
+            }
+        }
     }
 }
