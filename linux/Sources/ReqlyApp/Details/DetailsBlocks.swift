@@ -225,8 +225,8 @@ enum DetailsBlocks {
     /// words, then its button, if it has one, such as "Rule deleted. Undo button".
     nonisolated static func spokenToast(_ words: String, button: String?) -> String {
         guard let button else { return words }
-        let isEnded = words.last.map { ".!?…".contains($0) } ?? true
-        return words + (isEnded ? " " : ". ") + "\(button) button"
+        guard let last = words.last else { return "\(button) button" }
+        return words + (".!?…".contains(last) ? " " : ". ") + "\(button) button"
     }
 
     /// A page's scroller, which screen readers call by its name. It scrolls up and down, and

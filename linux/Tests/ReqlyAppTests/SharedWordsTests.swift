@@ -119,6 +119,7 @@ import Testing
             DetailsBlocks.spokenToast(device.title, button: device.button)
                 == "A device wants to use Reqly. Review… button")
         #expect(DetailsBlocks.spokenToast("Couldn't open it.", button: "Show") == "Couldn't open it. Show button")
+        #expect(DetailsBlocks.spokenToast("", button: "Undo") == "Undo button")
     }
 
     /// A notification while no Reqly window is active, a toast in one that is, unless it shows what
