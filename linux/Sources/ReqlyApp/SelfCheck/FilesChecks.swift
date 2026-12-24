@@ -143,6 +143,14 @@ extension SelfCheck {
         return try present(found, "no \(type) shows")
     }
 
+    /// Makes `window` the one you're in, as GTK tells screen readers of a focus only in that one,
+    /// and GTK's file dialog, closing, may leave none so here, with no window manager to choose.
+    private func bringToTheFront(_ window: MainWindow) async throws {
+        gtk_window_present(cast(window.window))
+        try FakeInput.focus(window.window)
+        try await until("the live window to be the one you're in") { gtk_window_is_active(cast(window.window)) != 0 }
+    }
+
     /// The words of the button with the keyboard's focus in `dialog`, which screen readers heard
     /// take it, in `heard`, as the dialog opened: GTK tells them of the focus only on a widget it
     /// has realized, and a dialog's button takes the focus before.
@@ -168,6 +176,7 @@ extension SelfCheck {
     /// Session <stamp>.reqly"; a name chosen without the suffix gets it; the session is saved
     /// there, hiding the secret, which the switch, remembered, asked for.
     private func checkSaveSession(_ window: MainWindow, in folder: URL) async throws {
+        try await bringToTheFront(window)
         // GTK tells screen readers of an element only once they've read it, as Orca has.
         _ = try await AccessibilityTree.read(depth: 60, children: 60)
         let heard = try await AccessibilityTree.events(["object:state-changed:focused"], seconds: 4) {
@@ -392,6 +401,7 @@ extension SelfCheck {
         let forecast = try present(summaries.first { $0.target == "/json?n=1" }, "there's no first forecast")
         window.list.select(id: forecast.id)
         try await until("the forecast's details") { window.details.shown == forecast.id }
+        try await bringToTheFront(window)
         // GTK tells screen readers of an element only once they've read it, as Orca has.
         _ = try await AccessibilityTree.read(depth: 60, children: 60)
         var opened: HARExportDialog?
