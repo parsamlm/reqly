@@ -101,8 +101,8 @@ import Testing
         let copy = BesideTheFile.copy(for: target)
         #expect(copy.deletingLastPathComponent() == target.deletingLastPathComponent())
         #expect(copy.lastPathComponent.hasPrefix(".reqly-save-") && copy.lastPathComponent.utf8.count == 48)
+        try BesideTheFile.make(copy, for: target)
         try Data("new".utf8).write(to: copy)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
         try BesideTheFile.replace(target, with: copy)
         #expect(try Data(contentsOf: target) == Data("new".utf8))
         #expect((try FileManager.default.attributesOfItem(atPath: target.path)[.posixPermissions] as? Int) == 0o640)
@@ -110,10 +110,42 @@ import Testing
 
         let fresh = folder.appending(path: "Fresh.har")
         let another = BesideTheFile.copy(for: fresh)
+        try BesideTheFile.make(another, for: fresh)
         try Data("fresh".utf8).write(to: another)
         try BesideTheFile.replace(fresh, with: another)
         #expect(try Data(contentsOf: fresh) == Data("fresh".utf8))
         #expect(throws: (any Error).self) { try BesideTheFile.replace(fresh, with: another) }
+    }
+
+    /// The copy an export writes into starts empty, with the old file's mode, so it's never
+    /// readable by more people than the old file while it's written, yet always yours to write;
+    /// a new file's copy gets the umask's, as HARWriter's own file did. A copy that's there
+    /// already isn't made again.
+    @Test func makesTheCopyAsPrivateAsTheOldFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "reqly-beside-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let mask = umask(0o022)
+        umask(mask)
+        func status(of file: URL) -> stat {
+            var info = stat()
+            #expect(stat(file.path, &info) == 0)
+            return info
+        }
+        for (old, made) in [(0o640, 0o640), (0o600, 0o600), (0o444, 0o644), (0o604, 0o604)] as [(mode_t, mode_t)] {
+            let target = folder.appending(path: "Old \(String(old, radix: 8)).har")
+            try Data("an older HAR file".utf8).write(to: target)
+            #expect(chmod(target.path, old) == 0)
+            let copy = BesideTheFile.copy(for: target)
+            try BesideTheFile.make(copy, for: target)
+            #expect(status(of: copy).st_mode & 0o777 == made & ~mask)
+            #expect(try Data(contentsOf: copy).isEmpty)
+            #expect(throws: (any Error).self) { try BesideTheFile.make(copy, for: target) }
+        }
+        let fresh = folder.appending(path: "Fresh.har")
+        let copy = BesideTheFile.copy(for: fresh)
+        try BesideTheFile.make(copy, for: fresh)
+        #expect(status(of: copy).st_mode & 0o777 == 0o666 & ~mask)
     }
 
     /// An edited body takes the original's line ends throughout, a lone \r counting as one.

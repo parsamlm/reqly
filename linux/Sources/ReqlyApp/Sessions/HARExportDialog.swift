@@ -11,9 +11,9 @@ import ReqlyModel
 /// with GTK's file dialog, then the dialog stays open with a bar and "120 of 400 requests" as the
 /// session says how far it's got, and closes once the file is whole. Cancel stops it.
 ///
-/// The file is written beside the one you chose, under a short hidden name, then renamed over it,
-/// with the old file's permissions: the old file stays whole until the new one is, and a failure
-/// or Cancel leaves it as it was. See ``BesideTheFile``.
+/// The file is written beside the one you chose, under a short hidden name, with the old file's
+/// permissions from the start, then renamed over it: the old file stays whole until the new one
+/// is, and a failure or Cancel leaves it as it was. See ``BesideTheFile``.
 ///
 /// Each window keeps its own, made the first time and shown again each time: see ``KeptDialogs``.
 @MainActor
@@ -326,9 +326,10 @@ final class HARExportDialog {
         export = Task { [weak self] in
             var failure: String?
             do {
+                try BesideTheFile.make(copy, for: target)
                 _ = try await session.exportHAR(
                     to: copy, ids: ids, includesResponseBodies: includesBodies, hidesSecrets: hidesSecrets,
-                    creatorVersion: App.version)
+                    creatorVersion: App.version, intoExistingFile: true)
                 // Cancelled as it finished, or the dialog, its window or Reqly closed meanwhile, the
                 // old file stays.
                 if Task.isCancelled || self?.mayReplace != true {

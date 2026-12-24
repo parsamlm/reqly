@@ -604,8 +604,9 @@ public actor SessionHost {
 
     /// The rows the list shows that a HAR file can hold, in order, and how many it shows that it
     /// can't: encrypted connections, whose requests can't be read. Export as HAR counts them, and
-    /// passes `readable` to ``exportHAR(to:ids:includesResponseBodies:hidesSecrets:creatorVersion:)``,
-    /// so its progress counts what it writes.
+    /// passes `readable` to
+    /// ``exportHAR(to:ids:includesResponseBodies:hidesSecrets:creatorVersion:intoExistingFile:)``, so
+    /// its progress counts what it writes.
     public func exportRows() -> (readable: [ExchangeID], encrypted: Int) {
         let readable = list.rows.filter { list.summary($0)?.kind == .http }
         return (readable, list.rows.count - readable.count)
@@ -614,10 +615,11 @@ public actor SessionHost {
     /// Writes exchanges to a HAR file, these or with none the list as it shows, in order, and
     /// says how many it wrote. It sends `exportProgress` events as it goes. Encrypted connections
     /// are left out, since their requests can't be read. Cancelling its task stops it, and the
-    /// half-written file is deleted, as it is when writing fails.
+    /// half-written file is deleted, as it is when writing fails. With `intoExistingFile`, it
+    /// writes into the file that's at `url`, as the Linux app makes it, rather than a new one.
     public func exportHAR(
         to url: URL, ids: [ExchangeID]? = nil, includesResponseBodies: Bool = true, hidesSecrets: Bool = true,
-        creatorVersion: String
+        creatorVersion: String, intoExistingFile: Bool = false
     ) async throws(Problem) -> Int {
         let ids = ids ?? list.rows
         let options = HARWriter.Options(includesResponseBodies: includesResponseBodies, hidesSecrets: hidesSecrets)
@@ -625,7 +627,8 @@ public actor SessionHost {
         await capture.flush()
         var exported = 0
         do {
-            let writer = try HARWriter(url: url, options: options, creatorVersion: creatorVersion)
+            let writer = try HARWriter(
+                url: url, options: options, creatorVersion: creatorVersion, intoExistingFile: intoExistingFile)
             for (done, id) in ids.enumerated() {
                 try Task.checkCancellation()
                 if let exchange = await capture.exchange(id), exchange.kind == .http {

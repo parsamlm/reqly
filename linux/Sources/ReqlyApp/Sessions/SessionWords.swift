@@ -122,6 +122,21 @@ enum BesideTheFile {
         target.deletingLastPathComponent().appending(path: ".reqly-save-\(UUID().uuidString)")
     }
 
+    /// Makes `copy`, empty, for the export to write into, as the core makes its copy when a
+    /// session is saved over a file: with the old file's permissions from the start, so a private
+    /// file stays private while it's written, rather than readable by others with the umask's, as
+    /// HARWriter would make a file of its own. You can always read and write it. A new file gets
+    /// the umask's, as before. Throws with the system's words.
+    static func make(_ copy: URL, for target: URL) throws {
+        var old = stat()
+        let mode = stat(target.path, &old) == 0 ? (old.st_mode & 0o777) | 0o600 : 0o666
+        let made = open(copy.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode)
+        guard made >= 0 else {
+            throw failure("couldn't export")
+        }
+        close(made)
+    }
+
     /// Puts `copy` in `target`'s place, with the old file's mode when there was one, in one
     /// rename, so `target` is the old file or the new one, never half of either. Throws with the
     /// system's words.

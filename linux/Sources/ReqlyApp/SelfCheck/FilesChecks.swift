@@ -467,13 +467,14 @@ extension SelfCheck {
     }
 
     /// Cancel, as the export starts, and while it writes 20 MB of bodies: the old file stays whole,
-    /// and the hidden copy goes.
+    /// and the hidden copy goes. The old file is private (0640), and so is the copy while it's
+    /// written, rather than readable by others with the umask's, as it was.
     private func checkCancellingAnExport(_ window: MainWindow) async throws {
         let folder = try scratchFolder("cancel")
         let file = folder.appending(path: "All.har")
         let old = Data("an older HAR file, which stays".utf8)
         try old.write(to: file)
-        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: file.path)
         SaveTarget.standIn = { _, _ in file }
         defer { SaveTarget.standIn = nil }
         let first = try await openExportDialog(window)
@@ -482,7 +483,7 @@ extension SelfCheck {
         first.close()
         try await until("the cancelled export to stop") { first.isClosed && !first.isExporting }
         try require(try Data(contentsOf: file) == old, "cancelled as it started, the export changed the old file")
-        try requireAlone(file, mode: 0o644, startingWith: old.prefix(8))
+        try requireAlone(file, mode: 0o640, startingWith: old.prefix(8))
         note("cancelled as it started: the old file whole, nothing beside it")
 
         // Bodies big enough that writing them takes a while.
@@ -496,11 +497,13 @@ extension SelfCheck {
         let second = try await openExportDialog(window)
         gtk_check_button_set_active(cast(second.listCheck), 1)
         let progress = SaidInOrder()
+        let copies = SaidInOrder()
         let cancel = second.cancelButton
         let listener = window.model.listen { event in
             guard case .exportProgress(let done, _) = event else { return }
             progress.all.append(String(done))
             if progress.all.count == 1 {
+                copies.all = Self.hiddenCopies(in: folder)
                 emit(raw(cancel), "clicked")
             }
         }
@@ -509,9 +512,25 @@ extension SelfCheck {
         try await until("the export to start, then stop as it's cancelled", seconds: 20) {
             !progress.all.isEmpty && second.isClosed && !second.isExporting
         }
+        // The umask may take more bits off, but never your own.
+        let modes = copies.all.compactMap { Int($0, radix: 8) }
+        try require(
+            modes.count == 1 && modes.allSatisfy { $0 & ~0o640 == 0 && $0 & 0o600 == 0o600 },
+            "as it wrote, the hidden copies' modes were \(copies.all), not the old file's 640")
         try require(try Data(contentsOf: file) == old, "cancelled while it wrote, the export changed the old file")
-        try requireAlone(file, mode: 0o644, startingWith: old.prefix(8))
-        note("cancelled at its first progress, writing 20 MB of bodies: the old file whole, nothing beside it")
+        try requireAlone(file, mode: 0o640, startingWith: old.prefix(8))
+        note(
+            "cancelled at its first progress, writing 20 MB of bodies, its hidden copy \(copies.all[0]) beside the "
+                + "old file's 640: the old file whole, nothing beside it")
+    }
+
+    /// The modes of the hidden copies an export or a save writes in `folder`, such as "640".
+    private static func hiddenCopies(in folder: URL) -> [String] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.filter { $0.hasPrefix(".reqly-save-") }.sorted().map { name in
+            let attributes = try? FileManager.default.attributesOfItem(atPath: folder.appending(path: name).path)
+            return (attributes?[.posixPermissions] as? Int).map { String($0, radix: 8) } ?? "gone"
+        }
     }
 
     /// A file's window closed as it exports 20 MB of bodies, as its window manager closes it, which

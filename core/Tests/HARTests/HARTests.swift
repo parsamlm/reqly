@@ -202,6 +202,30 @@ import Testing
         #expect(((json["log"] as? [String: Any])?["entries"] as? [Any])?.isEmpty == true)
     }
 
+    /// Writing into the file that's there keeps that file, emptied first, with its permissions,
+    /// rather than putting a new one in its place.
+    @Test func writesIntoTheFileThatsThere() throws {
+        let url = URL.temporaryDirectory.appending(path: "ReqlyTests-\(UUID().uuidString).har")
+        let path = url.path(percentEncoded: false)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(String(repeating: "An older, longer file. ", count: 400).utf8).write(to: url)
+        #if !os(Windows)
+            try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: path)
+        #endif
+        let before = try FileManager.default.attributesOfItem(atPath: path)
+        let writer = try HARWriter(
+            url: url, options: HARWriter.Options(), creatorVersion: "1.0", intoExistingFile: true)
+        try writer.append(forecast())
+        try writer.finish()
+        #expect(try HARReader.exchanges(from: Data(contentsOf: url)).map(\.request.host) == ["api.weatherly.dev"])
+        #if !os(Windows)
+            let after = try FileManager.default.attributesOfItem(atPath: path)
+            let file = try #require(before[.systemFileNumber] as? NSNumber)
+            #expect(after[.systemFileNumber] as? NSNumber == file)
+            #expect((after[.posixPermissions] as? NSNumber)?.intValue == 0o640)
+        #endif
+    }
+
     @Test func readsBackWhatItWrote() throws {
         let (_, data) = try export(
             [forecast(), failed()], options: HARWriter.Options(includesResponseBodies: true, hidesSecrets: false))
