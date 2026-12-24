@@ -117,6 +117,8 @@ final class RuleListPage {
         popover = gtk_popover_menu_new_from_model(cast(menu))
         gtk_popover_set_has_arrow(cast(popover), 0)
         gtk_widget_set_halign(popover, GTK_ALIGN_START)
+        // Edit… brings a script's editor forward.
+        ActivationToken.followKeys(in: popover)
         // GtkBox lets go of every child as it goes, the menu with them.
         gtk_widget_set_parent(popover, holder)
         actions = cast(g_simple_action_group_new())

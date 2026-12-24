@@ -426,12 +426,23 @@ final class App {
     /// Brings `window`, one of Reqly's that shows, to the front, or shows it. Behind another
     /// Reqly window, it gets a token first, as the live window does: see ``ActivationToken``. A
     /// window that belongs to the live window isn't transient for it, so it doesn't come along as
-    /// the live window comes forward, and comes forward by itself.
+    /// the live window comes forward, and comes forward by itself. Chosen in a menu by a key, it
+    /// comes forward once the key is up: see ``ActivationToken/whenMenuKeyIsUp(_:)``.
     func bringForward(_ window: Widget) {
-        if gtk_widget_get_mapped(window) != 0, let active = activeReqlyWindow, active != window {
-            ActivationToken.handOver(to: window)
+        guard gtk_widget_get_mapped(window) != 0, activeReqlyWindow.map({ $0 != window }) == true else {
+            gtk_window_present(cast(window))
+            return
         }
-        gtk_window_present(cast(window))
+        // Held while it waits, as it may close meanwhile.
+        g_object_ref(raw(window))
+        ActivationToken.whenMenuKeyIsUp { [weak self] in
+            defer { g_object_unref(raw(window)) }
+            guard let self, gtk_widget_get_mapped(window) != 0 else { return }
+            if let active = self.activeReqlyWindow, active != window {
+                ActivationToken.handOver(to: window)
+            }
+            gtk_window_present(cast(window))
+        }
     }
 
     /// The Reqly window in front, the live window or a file's, or the live window when none of

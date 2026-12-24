@@ -79,6 +79,8 @@ final class RowMenu {
         popover = gtk_popover_menu_new_from_model(cast(menu))
         gtk_popover_set_has_arrow(cast(popover), 0)
         gtk_widget_set_halign(popover, GTK_ALIGN_START)
+        // Add Rule brings the Rules window forward.
+        ActivationToken.followKeys(in: popover)
         gtk_widget_set_parent(popover, view)
         // The view doesn't know of it, so it goes with the view.
         let popover = popover

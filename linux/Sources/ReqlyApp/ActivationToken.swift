@@ -81,20 +81,26 @@ enum ActivationToken {
     /// go as the window it's for shows.
     private(set) static var kept: String?
 
-    // MARK: - A main menu's entry chosen by a key
+    // MARK: - A menu's entry chosen by a key
 
-    /// The key that went down last in a main menu, by its keycode, while it's down, and when it
-    /// went down, in monotonic microseconds.
+    /// The key that went down last in a menu, by its keycode, while it's down, and when it went
+    /// down, in monotonic microseconds.
     private static var menuKey: (code: UInt32, since: Int)?
     /// What waits for it to go up.
     private static var waitingForMenuKey: [@MainActor () -> Void] = []
     /// The timeout that runs what waits, if the key doesn't go up first.
     private static var menuKeyTimeout: UInt32 = 0
 
-    /// Follows the keys that go down and up in `button`'s menu, a main menu, before its entries
-    /// take them: see ``whenMenuKeyIsUp(_:)``.
+    /// Follows the keys that go down and up in `button`'s menu, before its entries take them: see
+    /// ``whenMenuKeyIsUp(_:)``.
     static func followKeys(inMenuOf button: Widget) {
         guard let popover = gtk_menu_button_get_popover(cast(button)) else { return }
+        followKeys(in: cast(popover))
+    }
+
+    /// Follows the keys that go down and up in `popover`, a menu whose entries can bring a window
+    /// to the front, before its entries take them: see ``whenMenuKeyIsUp(_:)``.
+    static func followKeys(in popover: Widget) {
         let keys = gtk_event_controller_key_new()!
         gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE)
         connect(keys, "key-pressed") { (arguments: Arguments) in
@@ -106,9 +112,9 @@ enum ActivationToken {
         gtk_widget_add_controller(cast(popover), keys)
     }
 
-    /// A key went up, `code`, in a main menu or in the window it's in, where the key that chose an
-    /// entry goes up once the menu has gone and the window has the keyboard back: what waits for
-    /// it runs next.
+    /// A key went up, `code`, in a menu or in a Reqly window, where the key that chose an entry
+    /// goes up once the menu has gone and the window has the keyboard back: what waits for it runs
+    /// next.
     static func keyWentUp(_ code: UInt32) {
         guard menuKey?.code == code else { return }
         menuKey = nil
@@ -119,8 +125,8 @@ enum ActivationToken {
         }
     }
 
-    /// Runs `body` once the key that chose a main menu's entry has gone up, if a key chose it, or
-    /// at most half a second after it went down, and otherwise at once: GNOME 46 brings a window to
+    /// Runs `body` once the key that chose a menu's entry has gone up, if a key chose it, or at
+    /// most half a second after it went down, and otherwise at once: GNOME 46 brings a window to
     /// the front with a token that names the key's release, but not its press, which went to the
     /// menu.
     static func whenMenuKeyIsUp(_ body: @escaping @MainActor () -> Void) {

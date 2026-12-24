@@ -22,6 +22,8 @@ enum RulesMenu {
         let menu = menu()
         gtk_menu_button_set_menu_model(cast(button), cast(menu))
         g_object_unref(raw(menu))
+        // Show Rules, and a kind turned on with no rules, bring the Rules window forward.
+        ActivationToken.followKeys(inMenuOf: button)
         return button
     }
 

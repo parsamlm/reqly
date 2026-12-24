@@ -234,6 +234,8 @@ final class DetailsPane {
         gtk_widget_set_tooltip_text(menuButton, "More")
         setAccessibleLabel(menuButton, "More")
         gtk_menu_button_set_menu_model(cast(menuButton), cast(menu))
+        // Add Rule brings the Rules window forward.
+        ActivationToken.followKeys(inMenuOf: menuButton)
         // The tabs, or the pane's title while they're under the pages: both stay in the header
         // bar, and the breakpoint shows one. GTK 4.14 warns as a widget that screen readers have
         // read is put in place again, which the tabs would be each time the pane widens.
