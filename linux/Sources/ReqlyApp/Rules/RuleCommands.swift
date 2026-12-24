@@ -66,14 +66,17 @@ extension App {
     /// with no rules opens the Rules window on it, but for Slow Network, as on the Mac, with the
     /// focus on the kind's switch, which says it's on. Otherwise screen readers hear what's true
     /// now from the Reqly window you're in, as nothing where the focus is says so, but while the
-    /// Rules menu stays open, as Space on its entry leaves it, which says it's checked.
+    /// Rules menu stays open, as Space on its entry leaves it, which says it's checked, or while
+    /// the focus is on the kind's switch in the Rules window, which says it's on or off.
     func ruleKindSwitched(_ kind: RuleKind, isOn: Bool) {
         guard let rules = model.rules else { return }
         if isOn, kind != .slowNetwork, !rules.set.rules.contains(where: { $0.kind == kind }) {
             showRules(on: kind)?.focusPage()
             return
         }
-        if liveWindow?.showsRulesMenu != true, let window = activeReqlyWindow {
+        if liveWindow?.showsRulesMenu != true, rulesWindow?.hasFocus(onSwitchOf: kind) != true,
+            let window = activeReqlyWindow
+        {
             let words = RuleWords.switched(kind, isOn: rules.set.kindsOn.contains(kind), network: rules.set.network)
             announce(window, words)
         }

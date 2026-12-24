@@ -93,7 +93,8 @@ extension SelfCheck {
     }
 
     /// Turning on a kind with no rules opens the Rules window on it, from the Rules menu's switch;
-    /// Slow Network doesn't, as it has no rules.
+    /// turned off there with the focus on its switch, screen readers hear only the switch say so;
+    /// Slow Network doesn't open it, as it has no rules.
     private func checkKindWithNoRules() async throws {
         if let rules = app.rulesWindow {
             gtk_window_close(cast(rules.window))
@@ -107,9 +108,27 @@ extension SelfCheck {
         await settle(rules.window)
         let page = try present(rules.pages[.mapLocal], "there's no Map Local page")
         try require(adw_switch_row_get_active(cast(page.switchRow)) != 0, "Map Local's switch is off on its page")
-        activate("map-local")
+        // With the keyboard's focus on the kind's switch, which says its own state as it turns, its
+        // entry in the Rules menu, or its shortcut, says nothing more.
+        try FakeInput.focus(rules.window)
+        gtk_widget_grab_focus(page.switchRow)
+        try await until("the focus on Map Local's switch, in the Rules window in front") {
+            rules.hasFocus(onSwitchOf: .mapLocal)
+        }
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 60, children: 60)
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            activate("map-local")
+            try? await until("Map Local to turn off") { self.model.rules?.set.kindsOn.contains(.mapLocal) == false }
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
         try await until("Map Local to turn off") { self.model.rules?.set.kindsOn.contains(.mapLocal) == false }
         try await until("its switch to say so") { adw_switch_row_get_active(cast(page.switchRow)) == 0 }
+        let off = RuleWords.switched(.mapLocal, isOn: false, network: model.rules?.set.network ?? NetworkConditions())
+        let said = heard.compactMap(\.detail)
+        try require(!said.contains(off), "with the focus on Map Local's switch, screen readers heard \(said)")
         gtk_window_close(cast(rules.window))
         try await until("the Rules window to close") { self.app.rulesWindow == nil }
         activate("slow-network")
@@ -120,7 +139,9 @@ extension SelfCheck {
         try await until("Slow Network to turn off") {
             self.model.rules?.set.kindsOn.contains(.slowNetwork) == false
         }
-        note("Map Local, turned on with no rules, opened the Rules window on it; Slow Network didn't")
+        note(
+            "Map Local, turned on with no rules, opened the Rules window on it, and off with the focus on its "
+                + "switch said nothing more; Slow Network didn't open it")
     }
 
     // MARK: - Each kind

@@ -256,6 +256,15 @@ final class RulesWindow: SecondaryWindow {
         }
     }
 
+    /// Whether the keyboard's focus is on `kind`'s switch, in the window you're in: screen
+    /// readers hear the switch say its own state as it turns.
+    func hasFocus(onSwitchOf kind: RuleKind) -> Bool {
+        let row = kind == .slowNetwork ? slowNetwork?.switchRow : pages[kind]?.switchRow
+        guard !isClosed, let row, gtk_window_is_active(cast(window)) != 0, let focus = gtk_root_get_focus(cast(window))
+        else { return false }
+        return focus == row || gtk_widget_is_ancestor(focus, row) != 0
+    }
+
     /// The kinds' dots, the banner and the pages, as the rules are now.
     private func update() {
         guard !isClosed, let rules else { return }
