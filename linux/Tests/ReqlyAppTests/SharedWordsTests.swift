@@ -105,6 +105,22 @@ import Testing
         #expect(device.id == "device-a1")
     }
 
+    /// Before libadwaita 1.7, which says a toast and its button itself, screen readers hear a
+    /// toast's words, then its button, as one.
+    @Test func saysAToastsButton() {
+        #expect(DetailsBlocks.spokenToast("Copied", button: nil) == "Copied")
+        #expect(DetailsBlocks.spokenToast(RuleWords.deleted, button: "Undo") == "Rule deleted. Undo button")
+        let request = Attention(.paused(ExchangeID(rawValue: 7), breakpoint: "API", message: "GET"))
+        #expect(
+            DetailsBlocks.spokenToast(request.title, button: request.button)
+                == "Request paused by breakpoint “API”. Show button")
+        let device = Attention(deviceWaiting: "a1", address: "192.168.1.23")
+        #expect(
+            DetailsBlocks.spokenToast(device.title, button: device.button)
+                == "A device wants to use Reqly. Review… button")
+        #expect(DetailsBlocks.spokenToast("Couldn't open it.", button: "Show") == "Couldn't open it. Show button")
+    }
+
     /// A notification while no Reqly window is active, a toast in one that is, unless it shows what
     /// needs you already.
     @Test func getsYourAttentionWhereYouAre() {

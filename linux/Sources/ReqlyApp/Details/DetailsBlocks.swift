@@ -157,11 +157,11 @@ enum DetailsBlocks {
     /// not Pango markup, since they may hold a path or a message. Every Reqly window has a toast
     /// overlay around its content, and `widget` is in it, or is it; Settings, an
     /// AdwPreferencesDialog, has its own. libadwaita says a toast to screen readers itself from
-    /// 1.7, as the self-check hears, but 1.5 doesn't, so there they hear it from here, as they do
-    /// when no toast can show. A toast with the same words as the one before takes its place, so
-    /// quick copies show one "Copied", said once, rather than one after another. With `button`,
-    /// such as Undo or Show, the toast has a button that runs `onButton`; an urgent one shows at
-    /// once, before toasts that wait.
+    /// 1.7, with its button, as the self-check hears, but 1.5 doesn't, so there they hear it from
+    /// here, with the button too, as they do when no toast can show. A toast with the same words
+    /// as the one before takes its place, so quick copies show one "Copied", said once, rather
+    /// than one after another. With `button`, such as Undo or Show, the toast has a button that
+    /// runs `onButton`; an urgent one shows at once, before toasts that wait.
     static func toast(
         _ words: String, from widget: Widget, button: String? = nil, isUrgent: Bool = false,
         onButton: (@MainActor () -> Void)? = nil
@@ -194,9 +194,19 @@ enum DetailsBlocks {
                 adw_toast_overlay_add_toast(cast(overlay), toast)
             }
         }
-        if !(isSettings || overlay != nil) || !LibraryVersion.adwaita(atLeast: 7) {
+        if !(isSettings || overlay != nil) {
             announce(widget, words)
+        } else if !LibraryVersion.adwaita(atLeast: 7) {
+            announce(widget, spokenToast(words, button: button))
         }
+    }
+
+    /// What screen readers hear of a toast before libadwaita 1.7, which says nothing of it: its
+    /// words, then its button, if it has one, such as "Rule deleted. Undo button".
+    nonisolated static func spokenToast(_ words: String, button: String?) -> String {
+        guard let button else { return words }
+        let isEnded = words.last.map { ".!?…".contains($0) } ?? true
+        return words + (isEnded ? " " : ". ") + "\(button) button"
     }
 
     /// A page's scroller, which screen readers call by its name. It scrolls up and down, and
