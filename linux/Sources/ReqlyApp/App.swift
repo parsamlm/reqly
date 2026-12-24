@@ -429,7 +429,11 @@ final class App {
     /// the live window comes forward, and comes forward by itself. Chosen in a menu by a key, it
     /// comes forward once the key is up: see ``ActivationToken/whenMenuKeyIsUp(_:)``.
     func bringForward(_ window: Widget) {
-        guard gtk_widget_get_mapped(window) != 0, activeReqlyWindow.map({ $0 != window }) == true else {
+        let waits = Self.waitsToBringForward(
+            shows: gtk_widget_get_mapped(window) != 0,
+            activeIsAnother: activeReqlyWindow.map { $0 != window },
+            menuKeyIsDown: ActivationToken.isMenuKeyDown)
+        guard waits else {
             gtk_window_present(cast(window))
             return
         }
@@ -443,6 +447,15 @@ final class App {
             }
             gtk_window_present(cast(window))
         }
+    }
+
+    /// Whether ``bringForward(_:)`` brings a window that `shows` forward once a menu's key is up,
+    /// rather than at once: when another Reqly window is active, as `activeIsAnother` says, or
+    /// none is, as it's nil, while a menu's key is down. GTK 4.14 and 4.18 say for a moment, as a
+    /// menu opens or closes, that its window isn't active, and 4.22 as one opens, though the window
+    /// keeps the keyboard throughout; an entry chosen by a key may ask for a window in that moment.
+    nonisolated static func waitsToBringForward(shows: Bool, activeIsAnother: Bool?, menuKeyIsDown: Bool) -> Bool {
+        shows && (activeIsAnother ?? menuKeyIsDown)
     }
 
     /// The Reqly window in front, the live window or a file's, or the live window when none of

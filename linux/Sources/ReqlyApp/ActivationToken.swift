@@ -133,6 +133,16 @@ enum ActivationToken {
     /// Whether something waits for the key that chose a menu's entry to go up.
     static var isWaitingForMenuKey: Bool { !waitingForMenuKey.isEmpty }
 
+    /// For the self-check: how many things wait for the key that chose a menu's entry to go up.
+    static var waitingForMenuKeyCount: Int { waitingForMenuKey.count }
+
+    /// Whether a key that went down in a menu is still down, while Reqly would wait for it to go
+    /// up: see ``whenMenuKeyIsUp(_:)``.
+    static var isMenuKeyDown: Bool {
+        guard let key = menuKey else { return false }
+        return menuKeyWait(since: key.since, now: monotonicMicroseconds()) != nil
+    }
+
     /// Runs `body` once the key that chose a menu's entry has gone up, if a key chose it, or at
     /// most half a second after it went down, and otherwise at once: GNOME 46 brings a window to
     /// the front with a token that names the key's release, but not its press, which went to the

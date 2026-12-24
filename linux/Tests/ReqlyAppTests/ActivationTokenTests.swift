@@ -27,4 +27,21 @@ import Testing
         ActivationToken.whenMenuKeyIsUp { ran.append("at once") }
         #expect(ran.last == "at once")
     }
+
+    /// A window chosen by a menu's key comes forward once the key is up when another Reqly window
+    /// is active, or none is while the key is down, as GTK says for a moment as a menu closes;
+    /// and otherwise at once. The self-check's Add Rule ▸ Script… chosen by Enter checks that
+    /// bringForward goes by it.
+    @MainActor @Test func bringsAWindowForwardOnceAMenusKeyIsUp() {
+        #expect(App.waitsToBringForward(shows: true, activeIsAnother: true, menuKeyIsDown: false))
+        #expect(App.waitsToBringForward(shows: true, activeIsAnother: true, menuKeyIsDown: true))
+        #expect(App.waitsToBringForward(shows: true, activeIsAnother: nil, menuKeyIsDown: true))
+        #expect(!App.waitsToBringForward(shows: true, activeIsAnother: nil, menuKeyIsDown: false))
+        #expect(!App.waitsToBringForward(shows: true, activeIsAnother: false, menuKeyIsDown: true))
+        #expect(!App.waitsToBringForward(shows: false, activeIsAnother: true, menuKeyIsDown: true))
+        ActivationToken.keyWentDown(36)
+        #expect(ActivationToken.isMenuKeyDown)
+        ActivationToken.keyWentUp(36)
+        #expect(!ActivationToken.isMenuKeyDown)
+    }
 }

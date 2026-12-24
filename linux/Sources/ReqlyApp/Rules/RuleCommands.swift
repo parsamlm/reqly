@@ -67,7 +67,9 @@ extension App {
     /// focus on the kind's switch, which says it's on. Otherwise screen readers hear what's true
     /// now from the Reqly window you're in, as nothing where the focus is says so, but while the
     /// Rules menu stays open, as Space on its entry leaves it, which says it's checked, or while
-    /// the focus is on the kind's switch in the Rules window, which says it's on or off.
+    /// the focus is on the kind's switch in the Rules window, which says it's on or off. The
+    /// window you're in is the one you were in last when GTK says none is active, as GTK 4.14 and
+    /// 4.18 do for a moment as the Rules menu closes, which may be as the session answers.
     func ruleKindSwitched(_ kind: RuleKind, isOn: Bool) {
         guard let rules = model.rules else { return }
         if isOn, kind != .slowNetwork, !rules.set.rules.contains(where: { $0.kind == kind }) {
@@ -75,7 +77,7 @@ extension App {
             return
         }
         if liveWindow?.showsRulesMenu != true, rulesWindow?.hasFocus(onSwitchOf: kind) != true,
-            let window = activeReqlyWindow
+            let window = activeReqlyWindow ?? lastActiveWindow
         {
             let words = RuleWords.switched(kind, isOn: rules.set.kindsOn.contains(kind), network: rules.set.network)
             announce(window, words)

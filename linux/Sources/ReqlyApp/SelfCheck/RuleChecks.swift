@@ -768,9 +768,29 @@ extension SelfCheck {
             // Less than half a second in all, as Reqly waits no longer for a key to go up, so on a
             // computer too busy to get here in time, there's nothing to tell.
             if ActivationToken.menuKeyWait(since: held, now: monotonicMicroseconds() + 100_000) != nil {
-                try require(newEditor() == nil, "the script editor opened while Enter was still down")
+                // The Rules window comes forward twice, as it shows and as it shows the draft, and
+                // the editor opens: each waits. A window that came forward at once doesn't.
+                let waiting = ActivationToken.waitingForMenuKeyCount
                 try require(
-                    gtk_window_is_active(cast(window.window)) != 0, "a window came forward while Enter was still down")
+                    waiting >= 3, "only \(waiting) of the Rules window's and the editor's 3 steps waited for Enter")
+                // Watched for a while, as a window that comes forward is active only once GDK
+                // has heard so, and for any other window being active rather than for the live
+                // window being: GTK says for a moment, as a menu closes, that its window isn't.
+                var forward: [Widget] = []
+                let watched = monotonicMicroseconds()
+                while monotonicMicroseconds() - watched < 60_000 {
+                    try require(newEditor() == nil, "the script editor opened while Enter was still down")
+                    for other in RulesCheckKit.toplevels()
+                    where other != window.window && gtk_window_is_active(cast(other)) != 0 && !forward.contains(other) {
+                        forward.append(other)
+                    }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                try require(
+                    forward.isEmpty,
+                    "a window came forward while Enter was still down: "
+                        + forward.map { string(gtk_window_get_title(cast($0))) ?? typeName(raw($0)) }
+                        .joined(separator: ", "))
             } else {
                 note("the request's menu took too long to close to check what waits while Enter is down")
             }
