@@ -281,6 +281,26 @@ import Testing
         let data = try JSONEncoder().encode(ExchangeFailure.cancelledAtBreakpoint(part: .response))
         #expect(String(decoding: data, as: UTF8.self) == #"{"cancelledAtBreakpoint":{"part":"response"}}"#)
     }
+
+    @Test func readsSessionsSavedBeforeHandshakesWereToldApart() throws {
+        let saved = #"{"appClosed":{}}"#
+        let failure = try JSONDecoder().decode(ExchangeFailure.self, from: Data(saved.utf8))
+        #expect(failure == .appClosed(duringHandshake: nil))
+        #expect(failure.message == "The app closed the connection before the response finished.")
+        // One that closed at any other time is saved as before.
+        let data = try JSONEncoder().encode(ExchangeFailure.appClosed())
+        #expect(String(decoding: data, as: UTF8.self) == saved)
+    }
+
+    @Test func savesAHandshakeTheAppClosedWhereAnOlderReqlyLooksPastIt() throws {
+        let data = try JSONEncoder().encode(ExchangeFailure.appClosed(duringHandshake: true))
+        #expect(String(decoding: data, as: UTF8.self) == #"{"appClosed":{"duringHandshake":true}}"#)
+        // Reqly for Mac 1.0 had no handshake to tell apart, so it reads an app that closed.
+        enum Older: Codable, Equatable {
+            case appClosed
+        }
+        #expect(try JSONDecoder().decode(Older.self, from: data) == .appClosed)
+    }
 }
 
 @Suite struct DecryptedExchangeTests {

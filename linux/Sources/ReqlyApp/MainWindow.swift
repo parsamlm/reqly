@@ -570,13 +570,15 @@ final class MainWindow {
         }
     }
 
-    /// A button that opens the main menu, `menu`.
+    /// A button that opens the main menu, `menu`, whose keys Reqly follows: see
+    /// ``ActivationToken/whenMenuKeyIsUp(_:)``.
     private static func mainMenuButton(_ menu: OpaquePointer) -> Widget {
         let button = gtk_menu_button_new()!
         gtk_menu_button_set_icon_name(cast(button), "open-menu-symbolic")
         gtk_widget_set_tooltip_text(button, "Main Menu")
         setAccessibleLabel(button, "Main Menu")
         gtk_menu_button_set_menu_model(cast(button), cast(menu))
+        ActivationToken.followKeys(inMenuOf: button)
         return button
     }
 
@@ -819,6 +821,11 @@ final class MainWindow {
             gtk_widget_set_tooltip_text(button, name)
             setAccessibleLabel(button, name)
         }
+    }
+
+    /// Whether the Rules menu shows, from either of its buttons.
+    var showsRulesMenu: Bool {
+        [rulesButton, narrowRulesButton].contains { gtk_menu_button_get_active(cast($0)) != 0 }
     }
 
     /// Add or Edit Comment…, from a row's menu: its request, selected, on the details' Overview,

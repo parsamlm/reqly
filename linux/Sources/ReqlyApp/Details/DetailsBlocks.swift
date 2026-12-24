@@ -5,7 +5,8 @@ import GtkBinding
 /// rows, each a name and its value, and the lines and buttons between them.
 ///
 /// Each row is one Tab stop: its value, which you can select and copy, and which screen readers
-/// name by the row's name, as GTK has the name's label say it; or for a secret, its Show button.
+/// name by the row's name, as GTK has the name's label say it, or by both, before GTK 4.16; or for
+/// a secret, its Show button.
 @MainActor
 enum DetailsBlocks {
     /// The toast ``toast(_:from:button:isUrgent:onButton:)`` added last, held, and its words.
@@ -97,9 +98,28 @@ enum DetailsBlocks {
             gtk_grid_attach(cast(row), widget, Int32(index + 1), 0, 1, 1)
         }
         if let labelling {
-            setAccessibleRelation(labelling, GTK_ACCESSIBLE_RELATION_LABELLED_BY, [title])
+            nameValue(labelling, by: title)
         }
         return row
+    }
+
+    /// Has screen readers say `value`, a label that's a Tab stop, after `name`, the label of what
+    /// it is, such as "Server" and "BaseHTTP/0.6": named by it. Orca 46, GTK 4.14's, says such a
+    /// label's name in place of its words, "Server Server", so before GTK 4.16 its name is both
+    /// instead, as the words are set once.
+    static func nameValue(_ value: Widget, by name: Widget) {
+        guard gtk_get_minor_version() < 16 else {
+            setAccessibleRelation(value, GTK_ACCESSIBLE_RELATION_LABELLED_BY, [name])
+            return
+        }
+        let words = { (label: Widget) in string(gtk_label_get_text(cast(label))) ?? "" }
+        setAccessibleLabel(value, spokenValue(words(value), named: words(name)))
+    }
+
+    /// A value's name as GTK 4.14's screen readers hear it, the name of what it is first:
+    /// "Server, BaseHTTP/0.6".
+    nonisolated static func spokenValue(_ value: String, named name: String) -> String {
+        "\(name), \(value)"
     }
 
     /// A label for text that wraps, from the leading edge, with no markup.
@@ -157,11 +177,11 @@ enum DetailsBlocks {
     /// not Pango markup, since they may hold a path or a message. Every Reqly window has a toast
     /// overlay around its content, and `widget` is in it, or is it; Settings, an
     /// AdwPreferencesDialog, has its own. libadwaita says a toast to screen readers itself from
-    /// 1.7, as the self-check hears, but 1.5 doesn't, so there they hear it from here, as they do
-    /// when no toast can show. A toast with the same words as the one before takes its place, so
-    /// quick copies show one "Copied", said once, rather than one after another. With `button`,
-    /// such as Undo or Show, the toast has a button that runs `onButton`; an urgent one shows at
-    /// once, before toasts that wait.
+    /// 1.7, with its button, as the self-check hears, but 1.5 doesn't, so there they hear it from
+    /// here, with the button too, as they do when no toast can show. A toast with the same words
+    /// as the one before takes its place, so quick copies show one "Copied", said once, rather
+    /// than one after another. With `button`, such as Undo or Show, the toast has a button that
+    /// runs `onButton`; an urgent one shows at once, before toasts that wait.
     static func toast(
         _ words: String, from widget: Widget, button: String? = nil, isUrgent: Bool = false,
         onButton: (@MainActor () -> Void)? = nil
@@ -194,9 +214,19 @@ enum DetailsBlocks {
                 adw_toast_overlay_add_toast(cast(overlay), toast)
             }
         }
-        if !(isSettings || overlay != nil) || !LibraryVersion.adwaita(atLeast: 7) {
+        if !(isSettings || overlay != nil) {
             announce(widget, words)
+        } else if !LibraryVersion.adwaita(atLeast: 7) {
+            announce(widget, spokenToast(words, button: button))
         }
+    }
+
+    /// What screen readers hear of a toast before libadwaita 1.7, which says nothing of it: its
+    /// words, then its button, if it has one, such as "Rule deleted. Undo button".
+    nonisolated static func spokenToast(_ words: String, button: String?) -> String {
+        guard let button else { return words }
+        guard let last = words.last else { return "\(button) button" }
+        return words + (".!?…".contains(last) ? " " : ". ") + "\(button) button"
     }
 
     /// A page's scroller, which screen readers call by its name. It scrolls up and down, and

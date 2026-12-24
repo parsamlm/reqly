@@ -10,8 +10,10 @@ import Testing
     static let firefox = Source(name: "Firefox", bundleID: "org.mozilla.firefox", path: "/usr/lib/firefox/firefox")
     static let curl = Source(name: "curl", path: "/usr/bin/curl")
 
-    static func row(_ key: String, _ name: String, _ count: Int, path: String? = nil) -> CoreInterface.Sidebar.Row {
-        CoreInterface.Sidebar.Row(key: key, name: name, count: count, path: path)
+    static func row(
+        _ key: String, _ name: String, _ count: Int, path: String? = nil, bundleID: String? = nil
+    ) -> CoreInterface.Sidebar.Row {
+        CoreInterface.Sidebar.Row(key: key, name: name, count: count, path: path, bundleID: bundleID)
     }
 
     /// A session's sidebar: two apps on this computer and three hosts, or with `devices`, those.
@@ -22,7 +24,7 @@ import Testing
             total: 12, pinned: pinned,
             apps: [
                 row("app\u{1F}curl", "curl", 3, path: curl.path),
-                row("app\u{1F}Firefox", "Firefox", 9, path: firefox.path),
+                row("app\u{1F}Firefox", "Firefox", 9, path: firefox.path, bundleID: firefox.bundleID),
             ],
             hosts: hosts.enumerated().map { row("host\u{1F}\($1)", $1, $0 + 1) }, devices: devices, methods: ["GET"],
             sources: [curl, firefox])
@@ -51,6 +53,26 @@ import Testing
                 "all", "app\u{1F}curl", "app\u{1F}Firefox", "host\u{1F}h2",
                 "host\u{1F}h10", "host\u{1F}api.test",
             ])
+    }
+
+    /// Two apps with the same name and program each have their own icon, by their IDs: the
+    /// requests Reqly sends itself, which have none, and a script inside Reqly's folder, which
+    /// Reqly's desktop entry is credited with.
+    @Test func tellsAppsOfTheSameNameAndProgramApartByTheirIDs() {
+        let program = "/home/you/reqly/reqly"
+        let composer = Source(name: "Reqly", path: program)
+        let script = Source(name: "Reqly", bundleID: "net.reqly.Reqly", path: program)
+        let sidebar = CoreInterface.Sidebar(
+            total: 3, pinned: 0,
+            apps: [
+                Self.row("app\u{1F}\u{1F}Reqly\u{1F}\(program)\u{1F}", "Reqly", 1, path: program),
+                Self.row(
+                    "app\u{1F}\u{1F}Reqly\u{1F}\(program)\u{1F}net.reqly.Reqly", "Reqly", 2, path: program,
+                    bundleID: script.bundleID),
+            ],
+            hosts: [], devices: [], methods: ["GET"], sources: [composer, script])
+        let rows = SidebarRows(sidebar, counts: SidebarRows.counts(of: sidebar), chosen: "all", folded: [])
+        #expect(rows.sections[1].dropFirst().map(\.source) == [composer, script])
     }
 
     @Test func saysHostsShowUpWhileThereAreNone() {

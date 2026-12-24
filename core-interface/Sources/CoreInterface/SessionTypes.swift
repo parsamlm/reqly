@@ -45,12 +45,16 @@ public struct Sidebar: Sendable, Equatable {
         public var count: Int
         /// An app's program, for its icon.
         public var path: String?
+        /// An app's ID, for its icon too: two apps can have the same name and program, as the
+        /// requests Reqly sends itself and a script credited to Reqly's desktop entry do.
+        public var bundleID: String?
 
-        public init(key: String, name: String, count: Int, path: String? = nil) {
+        public init(key: String, name: String, count: Int, path: String? = nil, bundleID: String? = nil) {
             self.key = key
             self.name = name
             self.count = count
             self.path = path
+            self.bundleID = bundleID
         }
     }
 

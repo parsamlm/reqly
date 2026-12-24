@@ -14,7 +14,8 @@ extension SelfCheck {
     /// Export as HAR… of the selected request through the file dialog, of the list over a file,
     /// with its progress and its end, and cancelled, as it starts and while it writes, leaving the
     /// old file whole; an empty HAR file's window, where saving and exporting are off; Mac
-    /// 1.0.reqly, Windows.reqly and Linux.reqly, each in a window of its own, once; a damaged file,
+    /// 1.0.reqly, Windows.reqly and Linux.reqly, each in a window of its own, once; a HAR file of
+    /// 421 requests and the session saved from it, each showing its newest rows; a damaged file,
     /// a newer one and a bad HAR, each saying why; Open… with its filters; and, in a copy of Reqly
     /// whose `TMPDIR` is on another file system, a save and an export over files in the scratch
     /// folder, which leave nothing beside them. GTK warns of nothing meanwhile.
@@ -49,6 +50,7 @@ extension SelfCheck {
             ("the dialogs at 360 pixels", { try await self.checkNarrowDialogs(window) }),
             ("an empty file's window", { try await self.checkAnEmptyFile() }),
             ("the three systems' sessions", { try await self.checkTheSamples() }),
+            ("a file of 421 requests", { try await self.checkABigFile() }),
             ("files that don't open", { try await self.checkFilesThatDontOpenSay() }),
             ("Open…", { try await self.checkOpenDialog() }),
         ]
@@ -141,17 +143,55 @@ extension SelfCheck {
         return try present(found, "no \(type) shows")
     }
 
-    /// Save Session… asks first, with "Hide Authorization Headers and Cookies" off, then GTK's file
-    /// dialog suggests "Reqly Session <stamp>.reqly"; a name chosen without the suffix gets it; the
-    /// session is saved there, hiding the secret, which the switch, remembered, asked for.
+    /// The words of the button with the keyboard's focus in `dialog`, which screen readers heard
+    /// take it, in `heard`, as the dialog opened: GTK tells them of the focus only on a widget it
+    /// has realized, and a dialog's button takes the focus before.
+    func requireFocusHeard(_ heard: [AccessibilityTree.Event], in dialog: Widget) throws -> String {
+        let focus = gtk_widget_get_root(dialog).flatMap { gtk_root_get_focus($0) }
+        let words = focus.flatMap {
+            gtk_widget_is_ancestor($0, dialog) != 0 && typeName(raw($0)) == "GtkButton"
+                ? string(gtk_button_get_label(cast($0))) : nil
+        }
+        let focused = heard.filter { $0.type == "object:state-changed:focused" && $0.detail1 == 1 }
+        let name = try present(
+            words, "the dialog opened with the focus on \(focus.map { typeName(raw($0)) } ?? "nothing")")
+        // AT-SPI names a button's role "push button" or "button", as its version has it.
+        try require(
+            focused.contains { ["button", "push button"].contains($0.role) && $0.name == name },
+            "as the dialog opened with the focus on “\(name)”, screen readers heard the focus go to "
+                + "\(focused.map { "\($0.role) “\($0.name)”" })")
+        return name
+    }
+
+    /// Save Session… asks first, with "Hide Authorization Headers and Cookies" off and Save… with
+    /// the focus, which screen readers hear as it opens, then GTK's file dialog suggests "Reqly
+    /// Session <stamp>.reqly"; a name chosen without the suffix gets it; the session is saved
+    /// there, hiding the secret, which the switch, remembered, asked for.
     private func checkSaveSession(_ window: MainWindow, in folder: URL) async throws {
-        g_action_group_activate_action(cast(window.window), "save-session", nil)
+        try await bringToTheFront(window)
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 60, children: 60)
+        let heard = try await AccessibilityTree.events(["object:state-changed:focused"], seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            g_action_group_activate_action(cast(window.window), "save-session", nil)
+            try? await Task.sleep(for: .milliseconds(1500))
+        }
         let alert = try await shownDialog(over: window.window, "AdwAlertDialog")
+        let focus = try requireFocusHeard(heard, in: alert)
+        try require(focus == "Save…", "Save Session… opened with the focus on “\(focus)”")
         let heading = string(adw_alert_dialog_get_heading(cast(alert))) ?? ""
         let body = string(adw_alert_dialog_get_body(cast(alert))) ?? ""
         try require(
             heading == SessionWords.saveTitle && body == SessionWords.saveBody,
             "Save Session… asks “\(heading)”, “\(body)”")
+        if !LibraryVersion.adwaita(atLeast: 6) {
+            // Named by its heading and described by its body, which libadwaita 1.5 doesn't do.
+            let dialogs = try await AccessibilityTree.read(depth: 60, children: 60).nodes.filter { $0.role == "dialog" }
+            try require(
+                dialogs.contains { $0.name == heading && $0.description == body },
+                "screen readers have the dialogs as \(dialogs.map { $0.line.trimmingCharacters(in: .whitespaces) })")
+        }
         let hides = try present(
             allWidgets(under: alert).first { typeName(raw($0)) == "AdwSwitchRow" }, "Save Session… has no switch")
         let title = string(adw_preferences_row_get_title(cast(hides))) ?? ""
@@ -176,7 +216,7 @@ extension SelfCheck {
             FileManager.default.fileExists(atPath: file.path) && DetailsBlocks.lastToastWords == SessionWords.saved
         }
         try require(model.settings.hidesSecretsInSessions, "the switch wasn't remembered")
-        note("Save Session…: “\(heading)”, “\(body)”, with “\(title)” off; \(pictures)")
+        note("Save Session…: “\(heading)”, “\(body)”, with “\(title)” off, Save… heard with the focus; \(pictures)")
         note(
             "    then GTK's “\(chooserTitle)” from “\(name)”: Weatherly saved as Weatherly.reqly, “\(SessionWords.saved)”"
         )
@@ -275,7 +315,9 @@ extension SelfCheck {
         return window
     }
 
-    /// Saving over a file leaves nothing else beside it, and keeps the file's permissions.
+    /// Saving over a file leaves nothing else beside it, and keeps the file's permissions. Saved
+    /// over a file that's read-only to you, the file stays read-only, and opens, in a window of
+    /// its own, with its requests. Root may write any file, so as root that opens either way.
     private func checkSavingOverAFile(_ window: MainWindow) async throws {
         let folder = try scratchFolder("over")
         let file = folder.appending(path: "Weatherly.reqly")
@@ -285,6 +327,18 @@ extension SelfCheck {
         try require(saved, "saving over the file failed")
         try requireAlone(file, mode: 0o640, startingWith: Data("SQLite format 3\0".utf8))
         note("saved over a file: nothing else beside it, its mode 640 kept")
+
+        let readOnly = try scratchFolder("over-read-only").appending(path: "Read-only.reqly")
+        try Data("an older file".utf8).write(to: readOnly)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: readOnly.path)
+        let savedOverReadOnly = await window.saveSession(to: readOnly, hidingSecrets: false)
+        try require(savedOverReadOnly, "saving over the read-only file failed")
+        try requireAlone(readOnly, mode: 0o444, startingWith: Data("SQLite format 3\0".utf8))
+        let rows = window.list.total
+        let opened = try await openInItsWindow(readOnly, rows: rows)
+        app.closeWindow(opened)
+        try await until("Read-only.reqly's window to close") { self.app.fileWindows.isEmpty }
+        note("saved over a read-only file: its mode 444 kept, and it opens with its \(rows) requests")
     }
 
     /// `file` is alone in its folder, but for `others`, with `mode`, and starts with `start`.
@@ -329,16 +383,29 @@ extension SelfCheck {
     }
 
     /// Export as HAR… on the request the details show: "Selected request", chosen, and "All
-    /// requests in this list (62)", the switches on, the warning following the hide switch; GTK's
-    /// file dialog suggests "127.0.0.1 <stamp>.har"; the HAR file has the one request, and Reqly's
-    /// version as its creator's.
+    /// requests in this list (62)", the switches on, the warning following the hide switch, and
+    /// Export… with the focus, which screen readers hear as it opens; GTK's file dialog suggests
+    /// "127.0.0.1 <stamp>.har"; the HAR file has the one request, and Reqly's version as its
+    /// creator's.
     private func checkExportingARequest(_ window: MainWindow) async throws {
         let session = try await session()
         let summaries = await session.rows(await session.rowIDs().ids)
         let forecast = try present(summaries.first { $0.target == "/json?n=1" }, "there's no first forecast")
         window.list.select(id: forecast.id)
         try await until("the forecast's details") { window.details.shown == forecast.id }
-        let dialog = try await openExportDialog(window)
+        try await bringToTheFront(window)
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 60, children: 60)
+        var opened: HARExportDialog?
+        let heard = try await AccessibilityTree.events(["object:state-changed:focused"], seconds: 6) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            opened = try? await self.openExportDialog(window)
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        let dialog = try present(opened, "Export as HAR… didn't open")
+        let focus = try requireFocusHeard(heard, in: dialog.dialog)
+        try require(focus == "Export…", "Export as HAR… opened with the focus on “\(focus)”")
         let title = string(adw_dialog_get_title(cast(dialog.dialog))) ?? ""
         let labels = shownLabels(under: dialog.dialog)
         let rows = allWidgets(under: dialog.dialog).filter { typeName(raw($0)) == "AdwActionRow" }
@@ -348,6 +415,9 @@ extension SelfCheck {
         try require(
             rows.prefix(2) == [SessionWords.selectedRequest, SessionWords.allRequests(62)], "the dialog offers \(rows)")
         try require(dialog.choice == .selected, "the selected request isn't chosen")
+        let choices = try await requireChoiceRows(
+            [SessionWords.selectedRequest, SessionWords.allRequests(62)], chosen: SessionWords.selectedRequest,
+            checks: [dialog.selectedCheck, dialog.listCheck])
         try require(!labels.contains(SessionWords.encryptedNote), "the dialog notes encrypted connections there aren't")
         let switches = [dialog.bodiesRow, dialog.hidesRow].map { adw_switch_row_get_active(cast($0)) != 0 }
         try require(switches == [true, true], "the switches are \(switches)")
@@ -375,7 +445,10 @@ extension SelfCheck {
         let url = (entries.first?["request"] as? [String: Any])?["url"] as? String
         try require(url == forecast.url?.absoluteString, "the HAR file's request is \(url ?? "missing")")
         try require(DetailsBlocks.lastToastWords == SessionWords.exported, "no “\(SessionWords.exported)”")
-        note("Export as HAR… of a request: “\(rows.joined(separator: "”, “"))”, the selected one chosen; \(pictures)")
+        note(
+            "Export as HAR… of a request: “\(rows.joined(separator: "”, “"))”, the selected one chosen, Export… heard "
+                + "with the focus; \(pictures)")
+        note("    as screen readers have them: \(choices)")
         note("    then GTK's “\(chooserTitle)” from “\(name)”: one request, “\(SessionWords.exported)”")
     }
 
@@ -453,13 +526,14 @@ extension SelfCheck {
     }
 
     /// Cancel, as the export starts, and while it writes 20 MB of bodies: the old file stays whole,
-    /// and the hidden copy goes.
+    /// and the hidden copy goes. The old file is private (0640), and so is the copy while it's
+    /// written, rather than readable by others with the umask's, as it was.
     private func checkCancellingAnExport(_ window: MainWindow) async throws {
         let folder = try scratchFolder("cancel")
         let file = folder.appending(path: "All.har")
         let old = Data("an older HAR file, which stays".utf8)
         try old.write(to: file)
-        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: file.path)
         SaveTarget.standIn = { _, _ in file }
         defer { SaveTarget.standIn = nil }
         let first = try await openExportDialog(window)
@@ -468,7 +542,7 @@ extension SelfCheck {
         first.close()
         try await until("the cancelled export to stop") { first.isClosed && !first.isExporting }
         try require(try Data(contentsOf: file) == old, "cancelled as it started, the export changed the old file")
-        try requireAlone(file, mode: 0o644, startingWith: old.prefix(8))
+        try requireAlone(file, mode: 0o640, startingWith: old.prefix(8))
         note("cancelled as it started: the old file whole, nothing beside it")
 
         // Bodies big enough that writing them takes a while.
@@ -482,11 +556,13 @@ extension SelfCheck {
         let second = try await openExportDialog(window)
         gtk_check_button_set_active(cast(second.listCheck), 1)
         let progress = SaidInOrder()
+        let copies = SaidInOrder()
         let cancel = second.cancelButton
         let listener = window.model.listen { event in
             guard case .exportProgress(let done, _) = event else { return }
             progress.all.append(String(done))
             if progress.all.count == 1 {
+                copies.all = Self.hiddenCopies(in: folder)
                 emit(raw(cancel), "clicked")
             }
         }
@@ -495,9 +571,25 @@ extension SelfCheck {
         try await until("the export to start, then stop as it's cancelled", seconds: 20) {
             !progress.all.isEmpty && second.isClosed && !second.isExporting
         }
+        // The umask may take more bits off, but never your own.
+        let modes = copies.all.compactMap { Int($0, radix: 8) }
+        try require(
+            modes.count == 1 && modes.allSatisfy { $0 & ~0o640 == 0 && $0 & 0o600 == 0o600 },
+            "as it wrote, the hidden copies' modes were \(copies.all), not the old file's 640")
         try require(try Data(contentsOf: file) == old, "cancelled while it wrote, the export changed the old file")
-        try requireAlone(file, mode: 0o644, startingWith: old.prefix(8))
-        note("cancelled at its first progress, writing 20 MB of bodies: the old file whole, nothing beside it")
+        try requireAlone(file, mode: 0o640, startingWith: old.prefix(8))
+        note(
+            "cancelled at its first progress, writing 20 MB of bodies, its hidden copy \(copies.all[0]) beside the "
+                + "old file's 640: the old file whole, nothing beside it")
+    }
+
+    /// The modes of the hidden copies an export or a save writes in `folder`, such as "640".
+    private static func hiddenCopies(in folder: URL) -> [String] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.filter { $0.hasPrefix(".reqly-save-") }.sorted().map { name in
+            let attributes = try? FileManager.default.attributesOfItem(atPath: folder.appending(path: name).path)
+            return (attributes?[.posixPermissions] as? Int).map { String($0, radix: 8) } ?? "gone"
+        }
     }
 
     /// A file's window closed as it exports 20 MB of bodies, as its window manager closes it, which
@@ -683,6 +775,80 @@ extension SelfCheck {
         note(
             "\(shown.joined(separator: ", ")): a window each, 16 requests, the name in the title, the list's "
                 + "title and the status line, by a document, with no dot; again, the same window; \(pictures)")
+    }
+
+    /// A HAR file of 421 requests, then the session saved from its window, each opened in a window
+    /// of its own, shows its newest rows, as on the Mac, without scrolling, and screen readers find
+    /// them. The rows come into the list while the window says the file is opening, before GTK has
+    /// laid the list out: asked for the newest row then, GTK made rows only where none showed.
+    private func checkABigFile() async throws {
+        let folder = try scratchFolder("big")
+        let har = folder.appending(path: "Big.har")
+        try Self.harFile(requests: 421).write(to: har)
+        let reqly = folder.appending(path: "Big.reqly")
+        var found: [String] = []
+        for file in [har, reqly] {
+            let opened = try await openInItsWindow(file, rows: 421)
+            found.append(try await newestRows(in: opened))
+            if file == har {
+                let saved = await opened.saveSession(to: reqly, hidingSecrets: false)
+                try require(saved, "Big.har's session wasn't saved")
+            }
+            app.closeWindow(opened)
+            try await until("\(file.lastPathComponent)'s window to close") { self.app.fileWindows.isEmpty }
+        }
+        note(
+            "a file of 421 requests opens at its newest rows: Big.har, \(found[0]); Big.reqly, saved from it, "
+                + found[1])
+    }
+
+    /// The rows a file's window of many requests shows whole, without scrolling, which are its
+    /// newest, the newest with the keyboard's focus, as screen readers find them too.
+    private func newestRows(in window: MainWindow) async throws -> String {
+        let list = window.list
+        let name = window.model.fileName ?? ""
+        let newest = try present(list.exchange(at: list.count - 1), "\(name) has no rows")
+        let whole = (0..<list.count).compactMap { list.exchange(at: $0) }.filter { list.rowIsInView($0) }
+        try require(
+            whole.count >= 10 && whole.contains(newest),
+            "\(name)'s window shows \(whole.count) rows whole, \(whole.contains(newest) ? "" : "not ")its newest")
+        // The list has the keyboard's focus as the window opens, on its newest row, where it is,
+        // rather than on its first, out of view, which GTK gives a list's first focus to.
+        try await until("\(name)'s newest row to have the keyboard's focus", seconds: 3) {
+            list.focusedExchange == newest && list.rowIsInView(newest)
+        }
+        let last = RowText.position(list.count - 1, of: list.count)
+        let heard = try await AccessibilityTree.read(depth: 40, children: 200).subtree {
+            $0.role == "frame" && $0.name == name
+        }
+        .filter { $0.role == "table row" && $0.has("showing") && $0.description.hasPrefix("Request ") }
+        let first = heard.first?.description ?? "none"
+        try require(
+            heard.count >= 10 && heard.contains { $0.description == last },
+            "screen readers find \(heard.count) rows in \(name)'s window, \(first) first")
+        return "\(whole.count) rows whole, to “\(last)”, which has the focus; screen readers find \(heard.count) rows"
+    }
+
+    /// A HAR file of `requests` requests to the same server, each answered with a little JSON.
+    private static func harFile(requests: Int) throws -> Data {
+        let start = Date(timeIntervalSince1970: 1_766_000_000)
+        let entries = (1...requests).map { n -> [String: Any] in
+            [
+                "startedDateTime": start.addingTimeInterval(Double(n)).formatted(.iso8601),
+                "time": 5,
+                "request": [
+                    "method": "GET", "url": "http://127.0.0.1:8765/data.json?i=\(n)", "httpVersion": "HTTP/1.1",
+                ],
+                "response": [
+                    "status": 200, "statusText": "OK", "httpVersion": "HTTP/1.1",
+                    "headers": [["name": "Content-Type", "value": "application/json"]],
+                    "content": ["size": 9, "mimeType": "application/json", "text": "{\"n\":\(n)}"],
+                ],
+            ]
+        }
+        let creator = ["name": "Reqly", "version": "1"]
+        let log: [String: Any] = ["log": ["version": "1.2", "creator": creator, "entries": entries]]
+        return try JSONSerialization.data(withJSONObject: log)
     }
 
     /// A damaged file, a session a newer Reqly saved, and a HAR file that isn't one, each in its

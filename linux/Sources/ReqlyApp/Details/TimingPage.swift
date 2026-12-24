@@ -44,7 +44,7 @@ extension DetailsPane {
         gtk_label_set_width_chars(cast(duration), 8)
         gtk_label_set_selectable(cast(duration), 1)
         gtk_widget_add_css_class(duration, "numeric")
-        setAccessibleRelation(duration, GTK_ACCESSIBLE_RELATION_LABELLED_BY, [name])
+        DetailsBlocks.nameValue(duration, by: name)
         let row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12)!
         gtk_widget_add_css_class(row, "details-step")
         let space = bar ?? gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0)!

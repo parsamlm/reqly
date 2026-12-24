@@ -216,6 +216,15 @@ enum RuleWords {
     static func spokenTag(_ tag: String, isOn: Bool) -> String {
         isOn ? tag : "\(tag). Off"
     }
+
+    /// What screen readers hear once a kind's switch in the Rules menu, or Shift+Ctrl+B or
+    /// Shift+Ctrl+T, has turned it on or off, as only the Rules button and the status line show it,
+    /// away from the focus: what's true now, “Breakpoints off”, or “Slow Network on, 3G”, with the
+    /// profile it slows traffic with.
+    static func switched(_ kind: RuleKind, isOn: Bool, network: NetworkConditions) -> String {
+        guard isOn else { return "\(kind.title) off" }
+        return kind == .slowNetwork ? "\(kind.title) on, \(network.profile.name)" : "\(kind.title) on"
+    }
 }
 
 /// Where a deleted rule goes back to with Undo: after the rule that was before it among its kind's,

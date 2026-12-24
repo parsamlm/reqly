@@ -11,14 +11,15 @@ extension SelfCheck {
         Part(name: "composer", seconds: 150) { try await $0.checkComposer() }
     ]
 
-    /// New Request opens a composer over the live window, "New Request", at "https://"; an ftp://
+    /// New Request opens a composer of the live window's, "New Request", at "https://"; an ftp://
     /// URL's problem shows under it, and screen readers hear it; a POST with a header sent and one
     /// switched off, and a body, goes to the test server through the live session, recorded there
     /// as Reqly's, and its details show in the response's page, with its status said; a body that
     /// isn't text goes as it was, and Remove Body takes it away; a body's \r\n line ends stay,
-    /// edited or not; every control has its name; narrow, the response's page comes over the
-    /// request's as it's sent, and at 360 pixels, with the text at 1.25 too, everything fits;
-    /// Ctrl+W closes it. GTK warns of nothing meanwhile.
+    /// edited or not; every control has its name; the window's title waits while you type in the
+    /// URL; narrow, the response's page comes over the request's as it's sent, and Show Response
+    /// brings it back, and at 360 pixels, with the text at 1.25 too, everything fits; Ctrl+W closes
+    /// it. GTK warns of nothing meanwhile.
     func checkComposer() async throws {
         let window = window
         _ = try await emptyTheList()
@@ -28,6 +29,7 @@ extension SelfCheck {
         let steps: [(String, () async throws -> Void)] = [
             ("what's wrong with a URL", { try await self.checkComposerProblem(composer) }),
             ("sending", { try await self.checkSending(composer, to: server) }),
+            ("the title as you type", { try await self.checkTitleWhileTyping(composer, to: server) }),
             ("a body that isn't text", { try await self.checkBinaryBody(to: server) }),
             ("a body's line ends", { try await self.checkLineEnds(to: server) }),
             ("a narrow composer", { try await self.checkNarrowComposer(composer, to: server) }),
@@ -41,7 +43,7 @@ extension SelfCheck {
         _ = try await emptyTheList()
     }
 
-    /// The composer New Request opens, over the live window, with the keyboard's focus in its URL.
+    /// The composer New Request opens, the live window's, with the keyboard's focus in its URL.
     private func openNewRequest(_ window: MainWindow) async throws -> ComposerWindow {
         try await closeLeftovers()
         activate("new-request")
@@ -56,9 +58,7 @@ extension SelfCheck {
         let entry = composer.urlEntry
         let isInURL = focus.map { $0 == entry || gtk_widget_is_ancestor($0, entry) != 0 } ?? false
         let response = string(gtk_stack_get_visible_child_name(cast(composer.responseStack))) ?? ""
-        try require(
-            gtk_window_get_transient_for(cast(composer.window)) == window.window,
-            "the composer isn't over the live window")
+        try require(belongs(composer.window, to: window.window), "the composer doesn't belong to the live window")
         try require(
             title == "New Request" && url == "https://" && composer.method == "GET" && isInURL,
             "the composer is “\(title)”, \(composer.method) \(url), \(isInURL ? "" : "not ")focused in its URL")
@@ -115,8 +115,9 @@ extension SelfCheck {
         try require(count == "1", "the headers' count says \(count), with one of two sent")
         let body = #"{"city":"Tehran","days":3}"#
         gtk_text_buffer_set_text(composer.bodyBuffer, body, -1)
-        let title = string(gtk_window_get_title(cast(composer.window))) ?? ""
-        try require(title == "POST /json", "the composer is titled \(title)")
+        // The header bar's title follows at once; the window's may wait, as the URL has the focus.
+        let title = string(adw_window_title_get_title(cast(composer.windowTitle))) ?? ""
+        try require(title == "POST /json", "the composer's header bar is titled \(title)")
         await settle(composer.window)
 
         let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 6) {
@@ -132,6 +133,8 @@ extension SelfCheck {
             composer.details.shown == id
                 && string(gtk_stack_get_visible_child_name(cast(composer.responseStack))) == "details",
             "the composer's response doesn't show the request sent")
+        let windowTitle = string(gtk_window_get_title(cast(composer.window))) ?? ""
+        try require(windowTitle == "POST /json", "once sent, the composer's window is titled \(windowTitle)")
         let session = try await session()
         let details = try await session.details(id)
         let request = details.exchange.request
@@ -192,6 +195,60 @@ extension SelfCheck {
         note("Remove Header: X-Left-Out's row goes, the focus on X-Weather's name")
     }
 
+    /// Typing in the URL: the header bar's title follows each key, and the window's own, which the
+    /// desktop's window switcher lists and Orca says each time it changes, waits while the URL has
+    /// the focus, then follows once, as the focus leaves it. A URL set while the focus is elsewhere
+    /// shows in both at once.
+    private func checkTitleWhileTyping(_ composer: ComposerWindow, to server: TestServer) async throws {
+        func titles() -> (header: String, window: String) {
+            (
+                string(adw_window_title_get_title(cast(composer.windowTitle))) ?? "",
+                string(gtk_window_get_title(cast(composer.window))) ?? ""
+            )
+        }
+        let url = server.url(.text)
+        let sent = string(gtk_editable_get_text(cast(composer.urlEntry))) ?? ""
+        // The URL the next steps send to, set back with the focus out of it.
+        defer {
+            gtk_widget_grab_focus(composer.sendButton)
+            gtk_editable_set_text(cast(composer.urlEntry), sent)
+        }
+        gtk_widget_grab_focus(composer.sendButton)
+        gtk_editable_set_text(cast(composer.urlEntry), url)
+        let before = ComposerWords.title(method: composer.method, url: url)
+        let elsewhere = titles()
+        try require(
+            elsewhere.header == before && elsewhere.window == before,
+            "with the focus out of the URL, the header bar says \(elsewhere.header) and the window \(elsewhere.window)")
+        gtk_window_present(cast(composer.window))
+        try FakeInput.focus(composer.window)
+        try await until("the composer to be active") { gtk_window_is_active(cast(composer.window)) != 0 }
+        gtk_widget_grab_focus(composer.urlEntry)
+        gtk_editable_set_position(cast(composer.urlEntry), -1)
+        await settle(composer.window)
+        try FakeInput.press("x", in: composer.window)
+        try FakeInput.press("y", in: composer.window)
+        let typed = url + "xy"
+        try await until("the keys to reach the URL") { string(gtk_editable_get_text(cast(composer.urlEntry))) == typed }
+        let after = ComposerWords.title(method: composer.method, url: typed)
+        let typing = titles()
+        try require(
+            typing.header == after && typing.window == before,
+            "while typing in the URL, the header bar says \(typing.header) and the window \(typing.window)")
+        try FakeInput.press("Tab", in: composer.window)
+        try await until("the window's title to follow as the focus leaves the URL") { titles().window == after }
+        note("typing in the URL: the header bar said “\(after)” at once, the window “\(before)” till the focus left")
+    }
+
+    /// Whether the keyboard's focus is on the composer's details' tab, in their header bar or under
+    /// their pages.
+    private func tabHasFocus(_ composer: ComposerWindow) -> Bool {
+        guard let focus = gtk_root_get_focus(cast(composer.window)) else { return false }
+        return [composer.details.switcher, composer.details.switcherBar].contains {
+            focus == $0 || gtk_widget_is_ancestor(focus, $0) != 0
+        }
+    }
+
     /// The live session's request `id`, once it's answered or failed.
     private func finishedRequest(_ id: ExchangeID) async throws -> Exchange {
         let session = try await session()
@@ -205,7 +262,7 @@ extension SelfCheck {
         throw Failure("request #\(id.rawValue) wasn't answered within 5 s")
     }
 
-    /// A composer on `draft`, as Edit and Resend… opens one, over the live window.
+    /// A composer on `draft`, as Edit and Resend… opens one, the live window's.
     private func openComposer(_ draft: RequestDraft) async throws -> ComposerWindow {
         let composer = ComposerWindow(app: app, draft: draft)
         app.addSecondary(composer)
@@ -304,13 +361,17 @@ extension SelfCheck {
         note("\\r\\n line ends: untouched, the body went as it came; edited, with \\r\\n throughout; PROPFIND first")
     }
 
-    /// Narrow, the response's page comes over the request's as it's sent; at 360 pixels, with the
-    /// text at 1 and 1.25, everything fits, each header's value under its name.
+    /// Narrow, the response's page comes over the request's as it's sent, and once you've gone back,
+    /// Show Response, which shows only then, brings it again, its page's tab focused; at 360
+    /// pixels, with the text at 1 and 1.25, everything fits, each header's value under its name.
     private func checkNarrowComposer(_ composer: ComposerWindow, to server: TestServer) async throws {
         defer {
             gtk_settings_reset_property(gtk_settings_get_default(), "gtk-xft-dpi")
             gtk_window_set_default_size(cast(composer.window), 1180, 760)
         }
+        try require(
+            gtk_widget_get_visible(composer.responseButton) == 0,
+            "with the response beside the request, Show Response shows")
         try await resizeWindow(composer.window, to: 700)
         try require(adw_navigation_split_view_get_collapsed(composer.split) != 0, "at 700 pixels, the pages are beside")
         adw_navigation_split_view_set_show_content(composer.split, 0)
@@ -322,7 +383,18 @@ extension SelfCheck {
         }
         await settle(composer.window)
         var pictures = [try await picturesInBothStyles(of: composer.window, settling: composer.window, "composer-700")]
+        // Back on the request's page, the last response is a button away.
         adw_navigation_split_view_set_show_content(composer.split, 0)
+        await settle(composer.window)
+        try require(
+            gtk_widget_get_mapped(composer.responseButton) != 0,
+            "back on the request's page, Show Response doesn't show")
+        emit(raw(composer.responseButton), "clicked")
+        try await until("Show Response to bring the response's page back, its tab focused") {
+            adw_navigation_split_view_get_show_content(composer.split) != 0 && self.tabHasFocus(composer)
+        }
+        adw_navigation_split_view_set_show_content(composer.split, 0)
+        await settle(composer.window)
         for text in [1.0, 1.25] {
             try await resizeWindow(composer.window, to: 360, text: text)
             let fit = contentFits(composer.window)
@@ -336,7 +408,8 @@ extension SelfCheck {
             pictures.append(try await picturesInBothStyles(of: composer.window, settling: composer.window, name))
         }
         note(
-            "narrow: at 700 pixels, Send brings the response over the request; at 360 it fits; "
+            "narrow: at 700 pixels, Send brings the response over the request, and Show Response brings it back; "
+                + "at 360 it fits; "
                 + pictures.joined(separator: ", "))
     }
 }

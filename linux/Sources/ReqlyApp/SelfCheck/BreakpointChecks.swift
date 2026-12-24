@@ -18,11 +18,14 @@ extension SelfCheck {
     /// composer's response: a header added there shows here, marked "Changed" for screen readers too,
     /// a header removed there goes here, a body typed there shows here once the typing stops; a
     /// bad URL's problem in both; Continue with Ctrl+Return and an edited URL, and both editors go.
-    /// A held response, its status and body changed; Cancel Request; two held, each shown in turn,
-    /// the banner saying two are held; one hidden by the search, shown at once; Continue All, with
-    /// Ctrl+Alt+Return from the composer's window; Clear while held, the editor
-    /// gone within 8 s, as Windows checks; a narrow window's banner and Show; and capturing stopped
-    /// with a request held, as the live window hides. GTK warns of nothing meanwhile.
+    /// A held response, its status and body changed; a request and then its response held, the
+    /// keyboard's focus going from the request's editor to the response's and on to the page's tab,
+    /// staying where it was as another pauses, and going to its editor with a toast's Show; Cancel
+    /// Request; two held, each shown in turn, the banner saying two are held; one hidden by the
+    /// search, shown at once; Continue All, with Ctrl+Alt+Return from the composer's window; Clear
+    /// while held, the editor gone within 8 s, as Windows checks; a narrow window's banner and
+    /// Show; and capturing stopped with a request held, as the live window hides. GTK warns of
+    /// nothing meanwhile.
     func checkBreakpoints() async throws {
         // Wide enough for the details beside the list, where the paused editor shows by itself.
         var width: Int32 = 0
@@ -44,6 +47,7 @@ extension SelfCheck {
                 ("breakpoints from their editor", { try await self.makeBreakpoints(traffic) }),
                 ("a held request in both editors", { try await self.checkHeldRequest(traffic) }),
                 ("a held response", { try await self.checkHeldResponse(traffic) }),
+                ("a request and its response held", { try await self.checkBothHeld(traffic) }),
                 ("Cancel Request", { try await self.checkCancelRequest(traffic) }),
                 ("two held, each shown", { try await self.checkTwoHeld(traffic) }),
                 ("held, hidden by the search", { try await self.checkHiddenWhileHeld(traffic) }),
@@ -103,8 +107,8 @@ extension SelfCheck {
         Task { try await client.send(url) }
     }
 
-    /// A composer on `draft`, over the live window, as New Request and Edit and Resend… open one,
-    /// once it shows.
+    /// A composer on `draft`, which belongs to the live window, as New Request and Edit and
+    /// Resend… open one, once it shows.
     private func openComposer(_ draft: RequestDraft) async throws -> ComposerWindow {
         let composer = ComposerWindow(app: app, draft: draft)
         app.addSecondary(composer)
@@ -130,8 +134,8 @@ extension SelfCheck {
 
     // MARK: - The breakpoints
 
-    /// "Held", pausing requests to /held…, and "Answers", pausing responses from /answer…, each
-    /// made in its editor.
+    /// "Held", pausing requests to /held…, "Answers", pausing responses from /answer…, and "Both",
+    /// pausing requests to /both… and their responses, each made in its editor.
     private func makeBreakpoints(_ traffic: Traffic) async throws {
         let port = traffic.server.port
         var (rules, editor) = try await newRuleEditor(.breakpoint)
@@ -145,13 +149,20 @@ extension SelfCheck {
         typeMatch(editor, port: port, path: "/answer*")
         adw_combo_row_set_selected(cast(editor.kindRows["pause"]), 1)
         let responses = try await save(editor, in: rules, kind: .breakpoint)
+        (rules, editor) = try await newRuleEditor(.breakpoint)
+        RulesCheckKit.type("Both", in: editor.nameRow)
+        typeMatch(editor, port: port, path: "/both*")
+        adw_combo_row_set_selected(cast(editor.kindRows["pause"]), 2)
+        let both = try await save(editor, in: rules, kind: .breakpoint)
         try require(
-            requests.tag == "Request" && responses.tag == "Response",
-            "the breakpoints pause \(requests.tag) and \(responses.tag)")
+            requests.tag == "Request" && responses.tag == "Response" && both.tag == "Both",
+            "the breakpoints pause \(requests.tag), \(responses.tag) and \(both.tag)")
         gtk_window_close(cast(rules.window))
         try await until("the Rules window to close") { self.app.rulesWindow == nil }
         try await emptyTheList()
-        note("breakpoints: “\(requests.name)” for requests to /held*, “\(responses.name)” for responses from /answer*")
+        note(
+            "breakpoints: “\(requests.name)” for requests to /held*, “\(responses.name)” for responses from "
+                + "/answer*, “\(both.name)” for both to and from /both*")
     }
 
     // MARK: - A held request
@@ -299,6 +310,89 @@ extension SelfCheck {
         note(
             "a held response: 200 OK, changed to 203 Changed Here, its body typed just before Continue, which the "
                 + "app got")
+    }
+
+    // MARK: - A request and its response held
+
+    /// “Both” holds a request, then its response. Ctrl+Return in the request's editor lets it go,
+    /// and the response's editor, which takes its place, has the keyboard's focus, rather than the
+    /// window's first widget, the sidebar's Main Menu, as the page's tab had it between the two;
+    /// Ctrl+Return there lets the response go, and the focus goes to the page's tab. Another request
+    /// that pauses while the focus is on Main Menu leaves it there; a toast's Show, as the
+    /// notification's does, gives it to that request's editor; and Continue there gives it to its
+    /// response's editor, through the tab, again. Quickly, without settling, as the apps wait 5 s at
+    /// most for their answers.
+    private func checkBothHeld(_ traffic: Traffic) async throws {
+        let port = traffic.server.port
+        let details = window.details
+        func liveFocusIsIn(_ widget: Widget) -> Bool {
+            gtk_root_get_focus(cast(window.window)).map { window.isInside($0, widget) } ?? false
+        }
+        func focusName() -> String {
+            gtk_root_get_focus(cast(window.window)).map { typeName(raw($0)) } ?? "nothing"
+        }
+        // GTK gives a focus whose widget hides to the window's first widget once a frame is drawn:
+        // a few frames later, the focus is where it stays.
+        func afterAFewFrames() async {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        // The response's editor, once it has taken the place of `requests`.
+        func responsesEditor(after requests: PausedEditor, of id: ExchangeID) async throws -> PausedEditor {
+            try await until("the response's editor in the request's place") {
+                self.model.paused.contains { $0.id == id && $0.edit.part == .response }
+                    && (details.pausedEditor as? PausedEditor).map { $0 !== requests && $0.id == id } ?? false
+            }
+            await afterAFewFrames()
+            return try present(details.pausedEditor as? PausedEditor, "the response's editor isn't one")
+        }
+
+        gtk_window_present(cast(window.window))
+        let first = sending(traffic.client, "http://127.0.0.1:\(port)/both/focus")
+        let request = try await held("the request “Both” pauses") {
+            $0.edit.part == .request && $0.edit.url.hasSuffix("/both/focus")
+        }
+        let requests = try await liveEditor(of: request.id)
+        try await until("the request's editor to show") { gtk_widget_get_mapped(requests.widget) != 0 }
+        gtk_widget_grab_focus(requests.fieldWidgets.second)
+        try FakeInput.press("Control_L", "Return", in: window.window)
+        let responses = try await responsesEditor(after: requests, of: request.id)
+        try require(
+            liveFocusIsIn(responses.widget),
+            "after Ctrl+Return in the request's editor, the focus is on \(focusName()), not in the response's")
+        try FakeInput.press("Control_L", "Return", in: window.window)
+        let answer = try await first.value
+        try require(answer.status == 200, "the app got \(answer.status)")
+        try await until("the response's editor to go") { !details.showsPausedEditor }
+        await afterAFewFrames()
+        try require(
+            liveFocusIsIn(details.switcher) || liveFocusIsIn(details.switcherBar),
+            "once the response went on, the focus is on \(focusName()), not on the page's tab")
+
+        // Paused while the focus is elsewhere: it stays there, and a toast's Show gives it to the
+        // editor. The sidebar's Main Menu, or the list's while the sidebar doesn't show.
+        let elsewhere = gtk_widget_get_mapped(window.menuButton) != 0 ? window.menuButton : window.listMenuButton
+        gtk_widget_grab_focus(elsewhere)
+        try require(liveFocusIsIn(elsewhere), "Main Menu didn't take the focus")
+        let second = sending(traffic.client, "http://127.0.0.1:\(port)/both/shown")
+        let shown = try await held("the request to show") {
+            $0.edit.part == .request && $0.edit.url.hasSuffix("/both/shown")
+        }
+        let shownEditor = try await liveEditor(of: shown.id)
+        await afterAFewFrames()
+        try require(liveFocusIsIn(elsewhere), "as a request paused, the focus left Main Menu for \(focusName())")
+        app.show(Attention(paused: shown.id, shown.edit))
+        try await until("Show to give the paused editor the focus") { liveFocusIsIn(shownEditor.widget) }
+        emit(raw(shownEditor.continueButton), "clicked")
+        let shownResponses = try await responsesEditor(after: shownEditor, of: shown.id)
+        try require(
+            liveFocusIsIn(shownResponses.widget),
+            "after Continue, the focus is on \(focusName()), not in the response's editor")
+        emit(raw(shownResponses.continueButton), "clicked")
+        _ = try await second.value
+        try await until("the editor to go") { !details.showsPausedEditor }
+        note(
+            "a request and its response held: the focus went from the request's editor to the response's, then "
+                + "to the page's tab; another paused left it on Main Menu; Show gave it to that one's editor")
     }
 
     // MARK: - Cancel Request

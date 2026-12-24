@@ -7,12 +7,29 @@ import ReqlyModel
 extension MainWindow {
     /// Show, in a toast, the notification or the live window's banner, as a breakpoint holds a
     /// request or a response: its row selected, once it shows, with the details, and their paused
-    /// editor, over the list when they don't fit beside it.
+    /// editor, over the list when they don't fit beside it. You asked to see it, so the editor has
+    /// the keyboard's focus, beside the list too, rather than whatever had it as the window came
+    /// forward or the banner went, often the sidebar's Main Menu; unless you press a key or click
+    /// in the window first.
     func showPaused(_ id: ExchangeID) {
+        let before = inputs
         selectHeld(id) { [weak self] selected in
-            if selected {
-                self?.openDetails()
-            }
+            guard let self, selected else { return }
+            openDetails()
+            focusPausedEditor(id, tries: 25, since: before)
+        }
+    }
+
+    /// Gives `id`'s paused editor the keyboard's focus once it shows, looking every 20 ms, `tries`
+    /// times more, while you've pressed no key and clicked nowhere in the window since `before`,
+    /// and no dialog shows.
+    private func focusPausedEditor(_ id: ExchangeID, tries: Int, since before: Int) {
+        guard !isClosed, inputs == before, visibleDialog(over: window) == nil, !details.focusPausedEditor(id),
+            tries > 0
+        else { return }
+        timeout(20) { [weak self] in
+            self?.focusPausedEditor(id, tries: tries - 1, since: before)
+            return false
         }
     }
 

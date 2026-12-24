@@ -113,6 +113,15 @@ extension SelfCheck {
         try require(complaints.isEmpty, "with \(name), GTK said \(complaints.prefix(3).joined(separator: " | "))")
     }
 
+    /// Makes `window` the one you're in, as GTK tells screen readers of a focus only in that one,
+    /// and GTK's file dialog, closing, may leave none so here, with no window manager to choose:
+    /// X then refuses the focus GTK asks for with the time of the last key or click.
+    func bringToTheFront(_ window: MainWindow) async throws {
+        gtk_window_present(cast(window.window))
+        try FakeInput.focus(window.window)
+        try await until("the live window to be the one you're in") { gtk_window_is_active(cast(window.window)) != 0 }
+    }
+
     /// The window at `width` pixels, with the text at `text` times its size, once it has settled.
     func resizeWindow(_ window: Widget, to width: Int32, text: Double = 1) async throws {
         let settings = gtk_settings_get_default()

@@ -84,15 +84,22 @@ extension SelfCheck {
 
         // The numbers' fields, as screen readers have them: by their names, rather than their numbers.
         _ = try await AccessibilityTree.read(depth: 60, children: 200)
-        let fields = try await AccessibilityTree.read(depth: 60, children: 200).nodes.filter {
-            $0.role == "spin button"
-        }
+        let tree = try await AccessibilityTree.read(depth: 60, children: 200)
+        let fields = tree.nodes.filter { $0.role == "spin button" }
         for name in ["Download", "Upload", "Latency", "Packet loss"] {
             try require(
                 fields.contains { $0.name == name },
                 "screen readers have Slow Network's number fields as \(fields.map(\.name))")
         }
         note("number fields, as screen readers have them: " + fields.map { "“\($0.name)”" }.joined(separator: ", "))
+        // And the profile chosen, which GTK 4.14's Orca says only as the row's description.
+        if gtk_get_minor_version() < 16 {
+            let profile = tree.nodes.first { $0.role == "combo box" && $0.name == "Profile" }
+            let line = profile?.line.trimmingCharacters(in: .whitespaces) ?? "nothing"
+            try require(
+                profile?.description == SlowNetworkWords.custom, "screen readers have the Profile row as \(line)")
+            note("the Profile row, as GTK 4.14's screen readers have it: \(line)")
+        }
 
         // Hosts, with Add, off while there's no host, and with Enter.
         let add = page.addHostButton

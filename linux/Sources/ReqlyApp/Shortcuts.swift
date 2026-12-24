@@ -3,7 +3,7 @@ import GtkBinding
 
 /// Reqly's keyboard shortcuts, in sections, as Keyboard Shortcuts lists them, each with its keys
 /// as GTK writes them. A range of keys, such as the details' pages', is a key each, and each item
-/// has one key: GTK 4.14's shortcuts window warns of the label between two.
+/// has one key, which its row shows and screen readers hear after its name.
 enum ShortcutList {
     struct Item: Equatable, Sendable {
         var title: String
@@ -13,29 +13,6 @@ enum ShortcutList {
     struct Section: Equatable, Sendable {
         var title: String
         var items: [Item]
-    }
-
-    /// The sections, in order, in pages as GTK's shortcuts window lays them out: in columns of at
-    /// most `lines`, a section's title and its items, a section staying whole in its column, and
-    /// two columns a page.
-    static func pages(lines: Int) -> [[Section]] {
-        var pages: [[Section]] = []
-        var columns = 0
-        var used = 0
-        for section in sections {
-            let needs = section.items.count + 1
-            if pages.isEmpty || used + needs > lines {
-                columns += 1
-                used = 0
-                if pages.isEmpty || columns > 2 {
-                    pages.append([])
-                    columns = 1
-                }
-            }
-            pages[pages.count - 1].append(section)
-            used += needs
-        }
-        return pages
     }
 
     static let sections: [Section] = [
@@ -88,46 +65,74 @@ enum ShortcutList {
     ]
 }
 
-/// Keyboard Shortcuts, Ctrl+?: libadwaita's shortcuts dialog from 1.8, over the window in front,
-/// and before that, GTK's shortcuts window, which GTK 4.18 deprecates but still has, transient
-/// for it. Made once and kept, and shown again.
+/// Keyboard Shortcuts, Ctrl+?: a dialog over the Reqly window you're in, whichever it is: the live
+/// window, a file's, or one that belongs to the live window, such as Rules, a composer or the
+/// script editor. It has the keyboard while it shows, and gives it back to that window as it
+/// closes. It's libadwaita's shortcuts dialog from 1.8, and before that Reqly's own, made like it:
+/// a row for each shortcut, with its keys, in a page that scrolls, so it fits the smallest window.
+/// GTK's shortcuts window, which GTK 4.18 deprecates, was a window of its own, as big as what it
+/// shows, which a small screen cut off, and which Ctrl+W didn't close. Made anew each time it
+/// opens, and freed as it closes, or as the window it's over goes: kept and shown again, it would
+/// open with no focus from libadwaita 1.7 on, and make GTK warn once a screen reader had read it
+/// while it was closed, as Settings does. Escape and Ctrl+W close it.
 @MainActor
 enum ShortcutsDialog {
-    /// The dialog or the window, once it has been made.
-    private(set) static var kept: Widget?
+    /// The dialog while it shows, from its opening until it has closed or gone with its window.
+    private(set) static var showing: Widget?
 
-    /// Whether it's libadwaita's dialog, rather than GTK's window.
-    private(set) static var isDialog = false
-
-    /// Shows it over `window`.
+    /// Shows it over `window`. While it shows over another Reqly window, that one comes to the
+    /// front instead, as libadwaita shows a dialog over one window at a time.
     static func present(over window: Widget) {
-        if let kept {
-            show(kept, over: window)
+        if let showing, let root = gtk_widget_get_root(showing).map({ cast($0) as Widget }) {
+            if root != window {
+                ActivationToken.handOver(to: root)
+                gtk_window_present(cast(root))
+            }
             return
         }
-        let made = dialog() ?? shortcutsWindow()
-        g_object_ref_sink(raw(made))
-        kept = made
-        show(made, over: window)
+        let dialog = make()
+        showing = dialog
+        adw_dialog_present(cast(dialog), window)
     }
 
     /// Whether it shows.
     static var isShowing: Bool {
-        kept.map { gtk_widget_get_mapped($0) != 0 } ?? false
+        showing != nil
     }
 
-    private static func show(_ shortcuts: Widget, over window: Widget) {
-        if isDialog {
-            adw_dialog_present(cast(shortcuts), window)
-        } else {
-            gtk_window_set_transient_for(cast(shortcuts), cast(window))
-            gtk_window_present(cast(shortcuts))
+    /// Closes `dialog` if it's Keyboard Shortcuts, as Ctrl+W does in a file's window, where the
+    /// window's own Ctrl+W comes first.
+    static func close(ifItIs dialog: Widget) {
+        if dialog == showing {
+            adw_dialog_close(cast(dialog))
+        }
+    }
+
+    /// The dialog, libadwaita's or Reqly's own, which the window it's presented over holds until
+    /// it closes. Ctrl+W closes it in the windows where it reaches the dialog: the live window,
+    /// whose Ctrl+W is off, and the windows that belong to it, whose own Ctrl+W comes after it.
+    private static func make() -> Widget {
+        let dialog = libadwaitasDialog() ?? ownDialog()
+        addKeys("<Control>w", to: dialog) {
+            adw_dialog_close(cast(dialog))
+            return true
+        }
+        // A window that goes, as a window of the live window's does as the live window hides,
+        // takes the dialog along without closing it.
+        connect(dialog, "closed") { forget(dialog) }
+        connect(dialog, "destroy") { forget(dialog) }
+        return dialog
+    }
+
+    private static func forget(_ dialog: Widget) {
+        if showing == dialog {
+            showing = nil
         }
     }
 
     /// libadwaita's shortcuts dialog, from 1.8, through its functions, which libadwaita 1.5's
     /// headers don't have.
-    private static func dialog() -> Widget? {
+    private static func libadwaitasDialog() -> Widget? {
         typealias NewDialog = @convention(c) () -> Widget?
         typealias NewSection = @convention(c) (UnsafePointer<CChar>?) -> UnsafeMutableRawPointer?
         typealias NewItem = @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> UnsafeMutableRawPointer?
@@ -144,49 +149,52 @@ enum ShortcutsDialog {
             let made = newSection(section.title)
             for item in section.items {
                 // The section keeps the item, and the dialog the section, which live as long as
-                // the dialog does, which is kept.
+                // the dialog does.
                 addItem(made, newItem(item.title, item.keys))
             }
             addSection(raw(dialog), made)
         }
-        isDialog = true
         return dialog
     }
 
-    /// GTK's shortcuts window, with a group for each section, which hides as it closes. Its
-    /// sections fill a page each, of two columns of 15 lines at most, the window's own: a section
-    /// with more would turn pages with buttons that GTK 4.14 warns of as they're measured.
-    private static func shortcutsWindow() -> Widget {
-        let window: Widget = cast(g_object_new_with_properties(gtk_shortcuts_window_get_type(), 0, nil, nil))
-        set(raw(window), "hide-on-close", .bool(true))
-        set(raw(window), "modal", .bool(true))
-        for (number, page) in ShortcutList.pages(lines: 15).enumerated() {
-            let section: Widget = cast(g_object_new_with_properties(gtk_shortcuts_section_get_type(), 0, nil, nil))
-            set(raw(section), "section-name", .string("shortcuts-\(number + 1)"))
-            set(raw(section), "title", .string(page.map(\.title).joined(separator: ", ")))
-            for list in page {
-                let group: Widget = cast(g_object_new_with_properties(gtk_shortcuts_group_get_type(), 0, nil, nil))
-                set(raw(group), "title", .string(list.title))
-                for item in list.items {
-                    let shortcut: Widget = cast(
-                        g_object_new_with_properties(gtk_shortcuts_shortcut_get_type(), 0, nil, nil))
-                    set(raw(shortcut), "title", .string(item.title))
-                    set(raw(shortcut), "accelerator", .string(item.keys))
-                    gtk_shortcuts_group_add_shortcut(cast(group), cast(shortcut))
-                }
-                gtk_shortcuts_section_add_group(cast(section), cast(group))
+    /// Reqly's own, before libadwaita 1.8: a preferences dialog of one page, as wide as
+    /// libadwaita's, with a group for each section and a row for each shortcut, its keys at the
+    /// row's end, which screen readers hear after its name, as GTK writes them, such as
+    /// "Shift+Ctrl+E". Unlike libadwaita's, it has no search: a preferences dialog's results show
+    /// a row's name and group, but not its keys, which are what you'd look for.
+    private static func ownDialog() -> Widget {
+        let dialog: Widget = cast(adw_preferences_dialog_new())
+        adw_dialog_set_title(cast(dialog), "Keyboard Shortcuts")
+        adw_dialog_set_content_width(cast(dialog), 600)
+        let page = adw_preferences_page_new()!
+        adw_preferences_page_set_title(cast(page), "Keyboard Shortcuts")
+        for section in ShortcutList.sections {
+            let group = adw_preferences_group_new()!
+            adw_preferences_group_set_title(cast(group), section.title)
+            for item in section.items {
+                let row = adw_action_row_new()!
+                adw_preferences_row_set_use_markup(cast(row), 0)
+                adw_preferences_row_set_title(cast(row), item.title)
+                let keys = gtk_shortcut_label_new(item.keys)!
+                gtk_widget_set_valign(keys, GTK_ALIGN_CENTER)
+                adw_action_row_add_suffix(cast(row), keys)
+                // libadwaita describes the row by its subtitle, which hides a description of its
+                // own, and this row has none.
+                gtk_accessible_reset_relation(cast(row), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY)
+                setAccessibleDescription(row, words(for: item.keys))
+                adw_preferences_group_add(cast(group), row)
             }
-            gtk_shortcuts_window_add_section(cast(window), cast(section))
+            adw_preferences_page_add(cast(page), cast(group))
         }
-        isDialog = false
-        return window
+        adw_preferences_dialog_add(cast(dialog), cast(page))
+        return dialog
     }
-}
 
-extension MainWindow {
-    /// Keyboard Shortcuts, over this window.
-    func showShortcuts() {
-        guard !ShortcutsDialog.isShowing else { return }
-        ShortcutsDialog.present(over: window)
+    /// `keys`, such as `<Shift><Control>e`, as GTK writes them for people, "Shift+Ctrl+E".
+    private static func words(for keys: String) -> String {
+        var key: guint = 0
+        var modifiers = GdkModifierType(rawValue: 0)
+        guard gtk_accelerator_parse(keys, &key, &modifiers) != 0 else { return keys }
+        return takeString(gtk_accelerator_get_label(key, modifiers)) ?? keys
     }
 }

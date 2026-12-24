@@ -177,6 +177,7 @@ final class RuleEditor {
         let row = adw_combo_row_new()!
         adw_preferences_row_set_title(cast(row), title)
         setChoices(row, choices)
+        sayChoice(of: row)
         return row
     }
 
@@ -312,17 +313,8 @@ final class RuleEditor {
             connect(add, "clicked") { [weak self] in self?.addChange() }
         case .block:
             adw_preferences_group_set_description(cast(group), RuleWords.blockNote)
-            let withStatus = gtk_check_button_new()!
-            let closing = gtk_check_button_new()!
-            gtk_check_button_set_group(cast(closing), cast(withStatus))
-            for (title, check, key) in [
-                (RuleWords.withAStatus, withStatus, "with-status"), (RuleWords.byClosing, closing, "closing"),
-            ] {
-                let row = adw_action_row_new()!
-                adw_preferences_row_set_title(cast(row), title)
-                adw_action_row_add_prefix(cast(row), check)
-                adw_action_row_set_activatable_widget(cast(row), check)
-                adw_preferences_group_add(cast(group), row)
+            let ways = ChoiceRows.add([RuleWords.withAStatus, RuleWords.byClosing], to: group)
+            for ((row, check), key) in zip(ways, ["with-status", "closing"]) {
                 kindRows[key] = check
                 kindRows[key + "-row"] = row
             }

@@ -107,7 +107,9 @@ struct SidebarRows: Equatable {
                 key: row.key, kind: .app, section: section, name: row.name,
                 heading: device.map { "\(row.name) on \($0.name)" } ?? row.name, count: count(row.key, row.count),
                 isIndented: device != nil,
-                source: sidebar.sources.first { $0.name == row.name && $0.path == row.path }, deviceKey: device?.key)
+                source: sidebar.sources.first {
+                    $0.name == row.name && $0.path == row.path && $0.bundleID == row.bundleID
+                }, deviceKey: device?.key)
         }
 
         var scopes = [

@@ -22,11 +22,20 @@ public final class HARWriter {
     private var count = 0
 
     /// Starts the file at `url`, replacing any file there.
-    public init(url: URL, options: Options, creatorVersion: String) throws {
-        _ = FileManager.default.createFile(atPath: url.path(percentEncoded: false), contents: nil)
+    ///
+    /// - Parameter intoExistingFile: Writes into the file at `url`, which is there already,
+    ///   emptied, rather than a new one in its place, so it keeps the permissions and group it was
+    ///   made with, as the Linux app makes the file it exports to.
+    public init(url: URL, options: Options, creatorVersion: String, intoExistingFile: Bool = false) throws {
+        if !intoExistingFile {
+            _ = FileManager.default.createFile(atPath: url.path(percentEncoded: false), contents: nil)
+        }
         handle = try FileHandle(forWritingTo: url)
         self.options = options
         encoder.outputFormatting = [.withoutEscapingSlashes]
+        if intoExistingFile {
+            try handle.truncate(atOffset: 0)
+        }
         let creator = try encoder.encode(HARFile.Creator(name: "Reqly", version: creatorVersion))
         try write("{\"log\":{\"version\":\"1.2\",\"creator\":")
         try handle.write(contentsOf: creator)

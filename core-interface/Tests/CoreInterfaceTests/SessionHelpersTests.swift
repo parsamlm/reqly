@@ -278,6 +278,30 @@ import Testing
         await host.close()
     }
 
+    /// The sidebar's apps have their IDs, as the sources their icons come from do, so the Linux
+    /// app tells apart two of the same name and program.
+    @Test func givesTheSidebarsAppsTheirIDs() async throws {
+        let folder = SessionAPITests.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let events = SessionEvents()
+        let host = try await Self.openSample("Mac 1.0.reqly", in: folder, events: events.record)
+        let sidebar = try #require(
+            await events.wait { event -> Sidebar? in
+                guard case .sidebar(let sidebar) = event, sidebar.total > 0 else { return nil }
+                return sidebar
+            })
+        let apps = sidebar.apps + sidebar.devices.flatMap(\.apps)
+        let weatherly = try #require(apps.first { $0.name == "Weatherly" })
+        #expect(weatherly.bundleID == "dev.weatherly.app")
+        #expect(
+            sidebar.sources.contains {
+                $0.name == weatherly.name && $0.path == weatherly.path && $0.bundleID == weatherly.bundleID
+            })
+        let edge = try #require(apps.first { $0.name == "Microsoft Edge" })
+        #expect(edge.bundleID == nil && edge.path?.hasSuffix("msedge.exe") == true)
+        await host.close()
+    }
+
     /// What Export as HAR counts and writes: the rows that show, without encrypted connections.
     @Test func exportsTheRowsThatShowAndStopsWhenCancelled() async throws {
         let folder = SessionAPITests.folder()

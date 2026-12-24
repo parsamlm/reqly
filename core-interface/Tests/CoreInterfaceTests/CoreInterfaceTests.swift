@@ -235,6 +235,20 @@ func onOwnThread<T: Sendable, E: Error>(_ work: @escaping @Sendable () throws(E)
         await host.close()
     }
 
+    /// The Windows app tells a tunnel whose app hung up during the handshake from one whose app
+    /// refused Reqly's certificate, as only the second gets advice about the certificate.
+    @Test func namesWhatHappenedToADecryptedTunnel() {
+        var tunnel = Exchange(
+            id: ExchangeID(rawValue: 1), connectionID: ConnectionID(rawValue: 1), kind: .tunnel,
+            request: RequestHead(
+                method: "CONNECT", scheme: "https", host: "reqly.net", port: 443, target: "reqly.net:443"),
+            started: Saved.start)
+        tunnel.state = .failed(.certificateRejected)
+        #expect(WireDetails(ExchangeDetails(tunnel)).decryption == "certificateRejected")
+        tunnel.state = .failed(.appClosed(duringHandshake: true))
+        #expect(WireDetails(ExchangeDetails(tunnel)).decryption == "closedDuringHandshake")
+    }
+
     @Test func givesDetailsAndBodies() async throws {
         let (folder, file) = try await Saved.file()
         defer { try? FileManager.default.removeItem(at: folder) }

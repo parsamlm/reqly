@@ -69,7 +69,9 @@ public final class AppLookup: Sendable {
         if let known = state.withLock({ $0.connections[connection] }), known.inode == owner.inode {
             return known.origin
         }
-        let origin = origin(of: owner)
+        let origin = origin(of: owner) {
+            SocketOwner.ofConnection(clientPort: clientPort, proxyPort: proxyPort)?.inode == owner.inode
+        }
         state.withLock { state in
             if state.connections.count > 512 {
                 state.connections.removeAll()
@@ -79,8 +81,20 @@ public final class AppLookup: Sendable {
         return origin
     }
 
-    /// What opened the socket the kernel says `owner` owns.
-    public func origin(of owner: SocketOwner) -> Origin? {
+    /// What opened the socket the kernel says `owner` owns. `isOpen` says whether the socket is
+    /// still open, as the kernel says when it's asked again: see
+    /// ``creditedProcess(holder:hidden:isOpen:)``.
+    public func origin(of owner: SocketOwner, isOpen: () -> Bool = { true }) -> Origin? {
+        origin(of: owner, isOpen: isOpen) { Processes.holder(ofSocket: $0, among: $1, in: $2) }
+    }
+
+    /// The same, with `findHolder` to find which of some processes, in a `/proc`, has a socket
+    /// open, and which hide their open files, as ``Processes/holder(ofSocket:among:in:)`` does, or
+    /// as the tests make up: they run as root, who can read every process's open files.
+    func origin(
+        of owner: SocketOwner, isOpen: () -> Bool,
+        findHolder: (_ inode: UInt64, _ among: [Int32], _ proc: String) -> (pid: Int32?, hidden: [Int32])
+    ) -> Origin? {
         let path = owner.cgroupID.flatMap { cgroups.path(of: $0, uid: owner.uid) }
         let unit = path.map(SystemdUnit.init(cgroupPath:)) ?? SystemdUnit(name: "", kind: .other)
         let members = path.map(cgroups.processes(in:)) ?? []
@@ -91,7 +105,7 @@ public final class AppLookup: Sendable {
         for pid in [likely, unit.pid].compactMap({ $0 }) + members.sorted() where !order.contains(pid) {
             order.append(pid)
         }
-        var (holder, hidden) = Processes.holder(ofSocket: owner.inode, among: order, in: proc)
+        var (holder, hidden) = findHolder(owner.inode, order, proc)
         hidden = Self.mayHold(hidden, uid: owner.uid, in: proc)
         // A socket keeps the cgroup it was made in, so its process may have moved since, as a
         // command started as a GNOME Terminal window opens does. Another user's processes can't
@@ -99,7 +113,7 @@ public final class AppLookup: Sendable {
         if holder == nil, hidden.isEmpty, owner.uid == getuid() || getuid() == 0 {
             let tried = Set(order)
             let rest = Processes.all(in: proc).filter { !tried.contains($0) }
-            holder = Processes.holder(ofSocket: owner.inode, among: rest, in: proc).pid
+            holder = findHolder(owner.inode, rest, proc).pid
         }
         if let holder, let id = owner.cgroupID {
             state.withLock { state in
@@ -109,9 +123,7 @@ public final class AppLookup: Sendable {
                 state.holders[id] = holder
             }
         }
-        // A process that hides its open files, such as ssh-agent, still shows its name. When it's
-        // the only one in the cgroup that does, it's the one.
-        let pid = holder ?? (hidden.count == 1 ? hidden[0] : nil)
+        let pid = Self.creditedProcess(holder: holder, hidden: hidden, isOpen: isOpen)
         // Read at once, before anything that may wait, such as the desktop entries: a quick
         // client may end any moment.
         let started = pid.flatMap { Processes.startTime(of: $0, in: proc) }
@@ -142,6 +154,19 @@ public final class AppLookup: Sendable {
             }
         }
         return origin
+    }
+
+    /// The process a socket is credited to: the one found with it open, or else the only one of
+    /// its cgroup's processes that hides its open files, such as ssh-agent, which still shows its
+    /// name, but only while the socket is still open, since some process has it then, and none of
+    /// the others does. Once it has closed, the process that had it has ended, as a quick curl may
+    /// have by the time Reqly looks, and the hidden one is another, such as the sshd-session of the
+    /// ssh login curl ran in, or a desktop session's keyring, so nothing is credited.
+    static func creditedProcess(holder: Int32?, hidden: [Int32], isOpen: () -> Bool) -> Int32? {
+        if let holder {
+            return holder
+        }
+        return hidden.count == 1 && isOpen() ? hidden[0] : nil
     }
 
     /// The processes among `hidden`, which hide their open files, that may have a socket of

@@ -103,6 +103,10 @@ final class MessagesPage {
     private let actions: OpaquePointer
     /// Each row's list item that shows a message now, and its message.
     private var bound: [OpaquePointer: Int] = [:]
+    /// Each bound row's description, its place, as it was last set.
+    private var described: [OpaquePointer: String] = [:]
+    /// How many rows the list says it has, as it last told screen readers.
+    private(set) var setSize: Int?
     private(set) var isReading = false
     /// How many messages the request had when the read under way started.
     private var askedAt = 0
@@ -241,7 +245,9 @@ final class MessagesPage {
             self?.bind(cast(arguments.object(1)))
         }
         connect(factory, "unbind") { [weak self] (arguments: Arguments) in
-            self?.bound[cast(arguments.object(1))] = nil
+            let item: OpaquePointer = cast(arguments.object(1))
+            self?.bound[item] = nil
+            self?.described[item] = nil
         }
         connect(copy, "activate") { [weak self] in
             guard let self, let number = menuTarget else { return }
@@ -309,6 +315,8 @@ final class MessagesPage {
                 withCStrings(added.map(String.init)) { strings in
                     gtk_string_list_splice(cast(numbers), UInt32(shown.count - added.count), 0, strings)
                 }
+                // The rows there before stay where they were, among more.
+                describeRows()
             }
             showState()
             if MessageReads.readsAgain(count: key.count, have: messages.count, got: more.count, askedAt: askedAt) {
@@ -340,6 +348,13 @@ final class MessagesPage {
     /// list.
     private func showState() {
         gtk_label_set_text(cast(count), isLoaded ? Format.count(messages.count) : "")
+        // Orca counts a list's items from the rows GTK has made, "List with 12 items" of 17
+        // messages, unless the list says how many it has, which GTK hands screen readers from
+        // 4.22; 4.14 and 4.18 keep it to themselves.
+        if setSize != shown.count {
+            setSize = shown.count
+            setAccessibleRelation(list, GTK_ACCESSIBLE_RELATION_SET_SIZE, Int32(clamping: shown.count))
+        }
         setAccessibleLabel(title, isLoaded ? MessagesWords.title(count: messages.count) : "Messages")
         gtk_widget_set_visible(tools, cBool(!messages.isEmpty))
         let state = currentState
@@ -455,6 +470,39 @@ final class MessagesPage {
         gtk_inscription_set_text(cast(offset), MessagesWords.offset(message, started: key.started))
         gtk_widget_set_tooltip_text(offset, MessagesWords.time(message.time))
         gtk_list_item_set_accessible_label(item, MessagesWords.row(message))
+        described[item] = nil
+        describe(item)
+    }
+
+    /// A row's description, its place among the rows the list shows, "3 of 17", when it's
+    /// changed, as a request's row says "Request 3 of 10,000": GTK hands screen readers only the
+    /// rows it has made, so Orca said "List with 12 items" of 17 messages, and no row's place.
+    private func describe(_ item: OpaquePointer) {
+        let place = Int(gtk_list_item_get_position(item))
+        guard place < shown.count else { return }
+        let words = MessagesWords.place(place, of: shown.count)
+        guard described[item] != words else { return }
+        described[item] = words
+        gtk_list_item_set_accessible_description(item, words)
+    }
+
+    /// The bound rows' descriptions, as more messages show. The row with the keyboard's focus
+    /// keeps its own until the focus leaves it, as Orca would say the row again at each change.
+    private func describeRows() {
+        let focused = focusedItem
+        for item in bound.keys where item != focused || described[item] == nil {
+            describe(item)
+        }
+    }
+
+    /// The keyboard's focus moved, as the window hears: a row it left says its place now.
+    func focusMoved() {
+        describeRows()
+    }
+
+    /// Each row that shows now, as its description says where it is, in order.
+    var shownPlaces: [String] {
+        bound.sorted { $0.value < $1.value }.map { described[$0.key] ?? "" }
     }
 
     /// The rows' widgets that show now, in order.
@@ -576,11 +624,16 @@ final class MessagesPage {
 
     /// The message whose row has the keyboard's focus, or `nil` while none has it.
     var focusedMessage: Int? {
+        focusedItem.flatMap { bound[$0] }
+    }
+
+    /// The list item whose row has the keyboard's focus, or `nil` while none has it.
+    private var focusedItem: OpaquePointer? {
         guard let focus = gtk_widget_get_root(list).flatMap({ gtk_root_get_focus($0) }) else { return nil }
-        return bound.first { item, _ in
+        return bound.keys.first { item in
             guard let row = gtk_list_item_get_child(item).flatMap({ gtk_widget_get_parent($0) }) else { return false }
             return focus == row || gtk_widget_is_ancestor(focus, row) != 0
-        }?.value
+        }
     }
 
     /// The message whose row is at `x`, `y` in the list.

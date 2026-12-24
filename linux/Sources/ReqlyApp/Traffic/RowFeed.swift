@@ -149,11 +149,18 @@ struct Following {
 /// after the list asked wait for their own turn to show, as the list shows its newest row at most
 /// every 100 ms. It stops as you scroll up from where it left the list, as a touchscreen does: the
 /// list stops it itself for the keys, the wheel and the scrollbar.
+///
+/// GTK works out where the row goes from the list's height, so a list it hasn't laid out yet, as
+/// a file's is while its window says the file is opening, waits to ask GTK for the row until a
+/// frame finds it laid out: asked before, GTK divides by the height, 0, keeps the row at no place
+/// at all, and makes rows only where none show, so the list looks empty until you scroll.
 struct GoingToTheEnd {
     /// What the list does in a frame, before GTK lays the frame out.
     enum Step: Equatable {
         /// Nothing, this frame.
         case wait
+        /// Asks GTK to scroll to the newest row, now that the list has been laid out at a size.
+        case scroll
         /// Its scroll position to its end, here.
         case move(to: Double)
         /// Nothing more: it's at its end with everything in, or you scrolled, or the time's up.
@@ -177,12 +184,26 @@ struct GoingToTheEnd {
     private var leftAt: Double?
     /// The end, as the last frame found the list there with everything in.
     private var steadyEnd: Double?
+    /// Whether the list waits for a frame that finds it laid out at a size to ask GTK for its
+    /// newest row, as it had none when it wanted the row.
+    private(set) var waitsForSize = false
+    /// When the first frame came while it waits, in monotonic microseconds, from which it waits
+    /// as long as it goes on after an ask: GTK runs the list's frame callback only once the list
+    /// is about to show, which may be a while after it asked.
+    private var waitingSince: Int?
 
-    /// The list asked GTK to scroll to its newest row, at `now`. Whether it starts going, when
-    /// the list starts a frame callback.
-    mutating func ask(now: Int) -> Bool {
+    /// The list wants its newest row, at `now`, and asked GTK to scroll to it when it `hasSize`,
+    /// that is, when GTK has laid it out; otherwise it asks in the first frame that finds it laid
+    /// out. Whether it starts going, when the list starts a frame callback.
+    mutating func ask(now: Int, hasSize: Bool = true) -> Bool {
         askedAt = now
-        hasAsked = true
+        if hasSize {
+            waitsForSize = false
+            hasAsked = true
+        } else if !waitsForSize {
+            waitsForSize = true
+            waitingSince = nil
+        }
         guard !isGoing else { return false }
         isGoing = true
         round += 1
@@ -192,16 +213,34 @@ struct GoingToTheEnd {
     /// Stops at once, as you scroll up.
     mutating func stop() {
         isGoing = false
+        waitsForSize = false
         round += 1
     }
 
-    /// A frame, before its layout: the list's scroll position and its end, whether it still
-    /// follows new traffic, whether rows came in since it last asked, and whether every change and
-    /// the rows' contents are in, at `now`.
+    /// A frame, before its layout: the list's scroll position and its end, whether GTK has laid
+    /// it out at a size, whether it still follows new traffic, whether rows came in since it last
+    /// asked, and whether every change and the rows' contents are in, at `now`.
     mutating func frame(
-        value: Double, end: Double, isFollowing: Bool, hasNewRows: Bool, isSettled: Bool, now: Int
+        value: Double, end: Double, hasSize: Bool = true, isFollowing: Bool, hasNewRows: Bool, isSettled: Bool,
+        now: Int
     ) -> Step {
         guard isGoing else { return .stop }
+        if waitsForSize {
+            let since = waitingSince ?? now
+            waitingSince = since
+            guard hasSize else {
+                guard now - since < Self.timeLimit else {
+                    stop()
+                    return .stop
+                }
+                return .wait
+            }
+            // GTK goes to the row in this frame's layout, so the next frame isn't at its end yet.
+            waitsForSize = false
+            askedAt = now
+            hasAsked = true
+            return .scroll
+        }
         guard !hasAsked else {
             hasAsked = false
             leftAt = nil

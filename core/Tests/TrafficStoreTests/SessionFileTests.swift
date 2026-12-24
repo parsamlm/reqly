@@ -75,6 +75,46 @@ import Testing
         opened.discard()
     }
 
+    /// Whether the tests run as root, who may write any file, as in the containers the Linux tests
+    /// run in. Windows' read-only attribute holds for everyone.
+    static var mayWriteAnyFile: Bool {
+        #if os(Windows)
+            return false
+        #else
+            return geteuid() == 0
+        #endif
+    }
+
+    /// A session file that's read-only to you opens, and stays as it was: the session's copy of it
+    /// is the session's own to change. On the Mac, so does a file that's locked.
+    @Test(.enabled(if: !mayWriteAnyFile, "root may write any file")) func opensAFileThatsReadOnly() async throws {
+        let store = try await sampleStore()
+        defer { store.discard() }
+        let url = file()
+        let path = url.path(percentEncoded: false)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        try await store.saveSession(to: url, hidingSecrets: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: path)
+        let saved = try Data(contentsOf: url)
+
+        let root = F.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let opened = try await TrafficStore.openSession(url, in: root)
+        #expect(try await opened.summaries() == store.summaries())
+        try await opened.annotate(F.id(2), with: Annotation(comment: "Changed in the session"))
+        #expect(try await opened.exchange(F.id(2))?.annotation.comment == "Changed in the session")
+        opened.discard()
+        #expect(try Data(contentsOf: url) == saved)
+        #if canImport(Darwin)
+            try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: path)
+            defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: path) }
+            let locked = try await TrafficStore.openSession(url, in: root)
+            #expect(try await locked.summaries() == store.summaries())
+            locked.discard()
+        #endif
+    }
+
     #if !os(Windows)
         /// A name near the 255 bytes most file systems take saves as a short one does, as a new
         /// file and over itself, and leaves nothing beside it.
@@ -174,9 +214,10 @@ import Testing
             #expect(mode?.intValue == Int(0o644 & ~mask))
         }
 
-        /// A session saved over a file that's read-only to you is saved, and stays read-only: the
-        /// copy SQLite writes is yours to write while it's written. Root may write any file, so
-        /// it doesn't run as root, as in the containers the Linux tests run in.
+        /// A session saved over a file that's read-only to you is saved, stays read-only, and
+        /// opens again: the copy SQLite writes is yours to write while it's written, and so is
+        /// the session's copy as it opens. Root may write any file, so it doesn't run as root, as
+        /// in the containers the Linux tests run in.
         @Test(.enabled(if: geteuid() != 0)) func savesOverAFileThatsReadOnly() async throws {
             let store = try await sampleStore()
             defer { store.discard() }
@@ -193,6 +234,47 @@ import Testing
             #expect(mode?.intValue == 0o444)
             let left = try FileManager.default.contentsOfDirectory(atPath: folder.path(percentEncoded: false))
             #expect(left == ["Old.reqly"])
+            let root = F.temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let opened = try await TrafficStore.openSession(url, in: root)
+            defer { opened.discard() }
+            #expect(try await opened.summaries() == store.summaries())
+        }
+
+        /// A group other than yours that you may give a file: any, as root, such as Debian's and
+        /// Ubuntu's nogroup, or another you're in.
+        static let anotherGroup: gid_t? = {
+            if geteuid() == 0 {
+                return 65534
+            }
+            let count = getgroups(0, nil)
+            guard count > 0 else { return nil }
+            var groups = [gid_t](repeating: 0, count: Int(count))
+            let listed = getgroups(count, &groups)
+            return groups.prefix(Int(max(listed, 0))).first { $0 != getegid() }
+        }()
+
+        /// A session saved over a file keeps the file's group, rather than taking yours, when it's
+        /// one you may give, from the copy's start.
+        @Test(.enabled(if: anotherGroup != nil, "no group but yours can be given here"))
+        func savesOverAFileKeepingItsGroup() async throws {
+            let group = try #require(Self.anotherGroup)
+            let store = try await sampleStore()
+            defer { store.discard() }
+            let folder = F.temporaryFolder()
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let url = folder.appending(path: "Shared.reqly")
+            let path = url.path(percentEncoded: false)
+            #expect(
+                FileManager.default.createFile(
+                    atPath: path, contents: Data("An older session".utf8), attributes: [.posixPermissions: 0o640]))
+            #expect(chown(path, uid_t(bitPattern: -1), group) == 0)
+            try await store.saveSession(to: url, hidingSecrets: false)
+            var saved = stat()
+            #expect(stat(path, &saved) == 0)
+            #expect(saved.st_gid == group)
+            #expect(saved.st_mode & 0o7777 == 0o640)
         }
     #endif
 

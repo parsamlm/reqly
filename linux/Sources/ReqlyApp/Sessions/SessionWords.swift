@@ -122,6 +122,27 @@ enum BesideTheFile {
         target.deletingLastPathComponent().appending(path: ".reqly-save-\(UUID().uuidString)")
     }
 
+    /// Makes `copy`, empty, for the export to write into, as the core makes its copy when a
+    /// session is saved over a file: with the old file's permissions from the start, so a private
+    /// file stays private while it's written, rather than readable by others with the umask's, as
+    /// HARWriter would make a file of its own. You can always read and write it. It takes the old
+    /// file's group too, rather than yours, when it's one you're in, the only ones Linux lets you
+    /// give. A new file gets the umask's, as before. Throws with the system's words.
+    static func make(_ copy: URL, for target: URL) throws {
+        var old = stat()
+        let exists = stat(target.path, &old) == 0
+        let mode = exists ? (old.st_mode & 0o777) | 0o600 : 0o666
+        let made = open(copy.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode)
+        guard made >= 0 else {
+            throw failure("couldn't export")
+        }
+        if exists {
+            // -1 leaves the owner as it is.
+            _ = fchown(made, uid_t(bitPattern: -1), old.st_gid)
+        }
+        close(made)
+    }
+
     /// Puts `copy` in `target`'s place, with the old file's mode when there was one, in one
     /// rename, so `target` is the old file or the new one, never half of either. Throws with the
     /// system's words.
@@ -229,4 +250,30 @@ enum ComposerWords {
     static let nothingSent = "Nothing Sent Yet"
     static let nothingSentBody = "Send the request to see its response here. Reqly records it in the list too."
     static let urlPlaceholder = "https://api.example.com/path"
+}
+
+/// The composer's two titles: the header bar's, which follows the request at once, and the
+/// window's own, which the desktop's window switcher lists and Orca says each time it changes
+/// while the window is active. While you type in the URL, the window's waits, so Orca doesn't say
+/// it at every key, and follows once you stop: as the focus leaves the URL, the window stops being
+/// active, or you send. Each changes only when its words do, as Orca says the same title again.
+struct ComposerTitles: Equatable {
+    private(set) var header = ""
+    private(set) var window = ""
+
+    /// The request is now titled `title`: the header bar's title follows, and the window's too
+    /// unless you're `typing` in the URL. Which of them changed.
+    mutating func show(_ title: String, typing: Bool) -> (header: Bool, window: Bool) {
+        let headerChanged = header != title
+        header = title
+        let windowChanged = typing ? false : settle()
+        return (headerChanged, windowChanged)
+    }
+
+    /// You've stopped typing: the window's title follows the header bar's. Whether it changed.
+    mutating func settle() -> Bool {
+        guard window != header else { return false }
+        window = header
+        return true
+    }
 }

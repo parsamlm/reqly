@@ -171,3 +171,25 @@ enum WelcomeWords {
         return facts.hostsOn == 1 ? "1 host" : "\(facts.hostsOn.formatted(.number.locale(locale))) hosts"
     }
 }
+
+/// Where the keys that go up and down a list go among Welcome's steps, as GtkListBox's would go
+/// among rows: each step is one stop, its button or, with none, its row.
+enum WelcomeKeys {
+    enum Move: Equatable, Sendable {
+        /// Up, and Down.
+        case previous, next
+        /// Home and Page Up, and End and Page Down: the list is shorter than a page.
+        case first, last
+    }
+
+    /// The step `move` goes to from step `step` of `count`, counted from 0. It's `step` itself
+    /// past the first or last, where GtkListBox stays too.
+    static func step(_ move: Move, from step: Int, of count: Int) -> Int {
+        switch move {
+        case .previous: max(step - 1, 0)
+        case .next: min(step + 1, count - 1)
+        case .first: 0
+        case .last: count - 1
+        }
+    }
+}

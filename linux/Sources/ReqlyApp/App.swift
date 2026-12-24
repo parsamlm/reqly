@@ -36,8 +36,11 @@ final class App {
     /// The windows of the files opened, in the order they opened.
     private(set) var fileWindows: [MainWindow] = []
     /// Windows that belong to the live window, such as Rules, Devices and composers, which close as
-    /// it hides: see ``addSecondary(_:over:)``.
+    /// it hides: see ``addSecondary(_:belongingTo:)``.
     private(set) var secondaries: [any SecondaryWindow] = []
+    /// The window each of them belongs to, by their windows: the live window, or the Rules window
+    /// for a script editor, which goes with it.
+    private(set) var owners: [Widget: Widget] = [:]
     /// Each file window's file, to find the window that shows a file again.
     private var fileWindowFiles: [ObjectIdentifier: OpaquePointer] = [:]
     private var selfCheck: SelfCheck?
@@ -51,7 +54,7 @@ final class App {
     private var closingFiles: [ObjectIdentifier: (session: SessionModel, close: Task<Void, Never>)] = [:]
     /// The session bus's shared connection, which GApplication uses too, kept for as long as
     /// Reqly runs, with its filter.
-    private var sessionBus: OpaquePointer?
+    private(set) var sessionBus: OpaquePointer?
     /// Reqly's client of your session manager, where there's one.
     private var sessionClient: SessionManagerClient?
     /// What `run` returns when GApplication itself has nothing to report: 1 once the self-check
@@ -61,6 +64,10 @@ final class App {
     /// notifications sent for it, or a test run's log lines in their place: see ``Attention``.
     var attended: Set<String> = []
     var notified: [Attention] = []
+    /// Who sends the notifications, chosen as the first is sent, and the desktop's server, where
+    /// Reqly sends to it itself: see ``NotificationServer``.
+    var notificationServer: NotificationServer?
+    var desktopNotifications: DesktopNotifications?
 
     init(options: Options) {
         self.options = options
@@ -384,9 +391,9 @@ final class App {
     /// launch without files, brings it back.
     private func hideLive() {
         guard let liveWindow, liveWindow.isShowing else { return }
-        // The newest first, reading the list again each time: a window destroyed with its parent,
-        // as the script editor is with the Rules window, is freed as its parent goes, and its
-        // "destroy" takes it out of the list.
+        // The newest first, reading the list again each time: a window that goes with the one it
+        // belongs to, as the script editor goes with the Rules window, is freed as that one goes,
+        // and its "destroy" takes it out of the list.
         while let window = secondaries.last?.window {
             gtk_window_destroy(cast(window))
             secondaries.removeAll { $0.window == window }
@@ -397,13 +404,58 @@ final class App {
         }
     }
 
-    /// Keeps `secondary` until its window goes, as it closes, or as the live window hides.
-    func keepSecondary(_ secondary: any SecondaryWindow) {
+    /// Keeps `secondary`, which belongs to `owner`'s window, until its window goes: as it closes,
+    /// as the live window hides, or as its owner goes, which takes it along, as the Rules window
+    /// takes its script editors. GTK destroys a window with another only when it's transient for
+    /// that one, which a secondary window never is.
+    func keepSecondary(_ secondary: any SecondaryWindow, owner: Widget?) {
         let window = secondary.window
         secondaries.append(secondary)
+        owners[window] = owner
         connect(window, "destroy") { [weak self] in
-            self?.secondaries.removeAll { $0.window == window }
+            guard let self else { return }
+            secondaries.removeAll { $0.window == window }
+            owners[window] = nil
+            // Each is looked up again first: one that went meanwhile, with another, is freed.
+            for owned in secondaries.map(\.window) where owners[owned] == window {
+                gtk_window_destroy(cast(owned))
+            }
         }
+    }
+
+    /// Brings `window`, one of Reqly's that shows, to the front, or shows it. Behind another
+    /// Reqly window, it gets a token first, as the live window does: see ``ActivationToken``. A
+    /// window that belongs to the live window isn't transient for it, so it doesn't come along as
+    /// the live window comes forward, and comes forward by itself. Chosen in a menu by a key, it
+    /// comes forward once the key is up: see ``ActivationToken/whenMenuKeyIsUp(_:)``.
+    func bringForward(_ window: Widget) {
+        let waits = Self.waitsToBringForward(
+            shows: gtk_widget_get_mapped(window) != 0,
+            activeIsAnother: activeReqlyWindow.map { $0 != window },
+            menuKeyIsDown: ActivationToken.isMenuKeyDown)
+        guard waits else {
+            gtk_window_present(cast(window))
+            return
+        }
+        // Held while it waits, as it may close meanwhile.
+        g_object_ref(raw(window))
+        ActivationToken.whenMenuKeyIsUp { [weak self] in
+            defer { g_object_unref(raw(window)) }
+            guard let self, gtk_widget_get_mapped(window) != 0 else { return }
+            if let active = self.activeReqlyWindow, active != window {
+                ActivationToken.handOver(to: window)
+            }
+            gtk_window_present(cast(window))
+        }
+    }
+
+    /// Whether ``bringForward(_:)`` brings a window that `shows` forward once a menu's key is up,
+    /// rather than at once: when another Reqly window is active, as `activeIsAnother` says, or
+    /// none is, as it's nil, while a menu's key is down. GTK 4.14 and 4.18 say for a moment, as a
+    /// menu opens or closes, that its window isn't active, and 4.22 as one opens, though the window
+    /// keeps the keyboard throughout; an entry chosen by a key may ask for a window in that moment.
+    nonisolated static func waitsToBringForward(shows: Bool, activeIsAnother: Bool?, menuKeyIsDown: Bool) -> Bool {
+        shows && (activeIsAnother ?? menuKeyIsDown)
     }
 
     /// The Reqly window in front, the live window or a file's, or the live window when none of
@@ -413,18 +465,19 @@ final class App {
         return ([liveWindow].compactMap { $0 } + fileWindows).first { $0.window == active } ?? liveWindow
     }
 
+    /// The Reqly window you were in last, or are in, whichever it is: the live window, a file's,
+    /// or one that belongs to the live window, such as Rules, a composer or the script editor; or
+    /// the window in front, when GTK knows of none.
+    var lastActiveWindow: Widget? {
+        gtk_application_get_active_window(cast(application)).map { cast($0) as Widget } ?? windowInFront?.window
+    }
+
     /// Whether a dialog shows over the window in front, while which shortcuts wait.
     var dialogShows: Bool {
         guard let active = gtk_application_get_active_window(cast(application)).map({ cast($0) as Widget }) else {
             return false
         }
-        if g_type_check_instance_is_a(cast(active), adw_application_window_get_type()) != 0 {
-            return visibleDialog(over: active) != nil
-        }
-        if g_type_check_instance_is_a(cast(active), adw_window_get_type()) != 0 {
-            return adw_window_get_visible_dialog(cast(active)) != nil
-        }
-        return false
+        return visibleDialog(over: active) != nil
     }
 
     /// Starts the self-check, once, as the first window shows, when the run asks for it.

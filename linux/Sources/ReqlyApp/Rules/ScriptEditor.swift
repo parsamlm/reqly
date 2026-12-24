@@ -7,10 +7,10 @@ import GtkBinding
 import Presentation
 import ReqlyModel
 
-/// The script editor (gnome-design §4.4): a window of its own, "New Script" or "Edit Script", over
-/// the Rules window but never blocking it, so the live window's requests stay in reach. It opens at
-/// 860×720, as the Mac's sheet, or smaller than the screen, and goes down to 360×294. One per rule:
-/// Edit… brings it forward, and deleting the rule closes it.
+/// The script editor (gnome-design §4.4): a window of its own, "New Script" or "Edit Script", that
+/// belongs to the Rules window and goes with it, but never blocks it, so the live window's requests
+/// stay in reach. It opens at 860×720, as the Mac's sheet, or smaller than the screen, and goes
+/// down to 360×294. One per rule: Edit… brings it forward, and deleting the rule closes it.
 ///
 /// The header bar has Cancel and Save, an Examples menu with the Mac's six, and the Script
 /// Reference in a popover. Under it, the requests the script matches: Name, whose placeholder is
@@ -23,6 +23,7 @@ import ReqlyModel
 /// with Try It and each part's result; last, the match count.
 ///
 /// Ctrl+F finds, with Ctrl+G and Shift+Ctrl+G; Escape closes the find bar, never the window.
+/// Behind a dialog, such as Keyboard Shortcuts, neither finding nor saving keys do anything.
 /// Cancel, the close button and Ctrl+W close it, dropping what you changed, as on the Mac. Enter in
 /// a match field, or Ctrl+Return anywhere, saves.
 @MainActor
@@ -65,6 +66,9 @@ final class ScriptEditor: SecondaryWindow {
     /// Up to 450 sp, the fields stacked too, the header bar's title goes, and Examples shows its
     /// icon alone.
     let narrowest: OpaquePointer
+    /// Whether the window is 600 sp wide or less, where the fields stack and the header bar has
+    /// no Minimize, Maximize or window icon.
+    private var isNarrow = false
     private let header: Widget
     /// One tag for each color, and one for punctuation, under them.
     private var tags: [CodeText.Color?: UnsafeMutablePointer<GtkTextTag>] = [:]
@@ -109,7 +113,6 @@ final class ScriptEditor: SecondaryWindow {
         let size = ScriptWords.openingSize(within: MainWindow.workArea())
         gtk_window_set_default_size(cast(window), Int32(size.width), Int32(size.height))
         gtk_widget_set_size_request(window, 360, 294)
-        gtk_window_set_destroy_with_parent(cast(window), 1)
 
         // The header bar: Cancel; Save, the Script Reference and the examples.
         header = adw_header_bar_new()
@@ -158,6 +161,7 @@ final class ScriptEditor: SecondaryWindow {
         searchBar = gtk_search_bar_new()
         gtk_search_bar_set_child(cast(searchBar), clamp)
         gtk_search_bar_connect_entry(cast(searchBar), cast(searchEntry))
+        SearchBar.heardFromTheFirst(searchEntry, in: searchBar, named: "Find in Script")
         gtk_search_bar_set_show_close_button(cast(searchBar), 1)
         // GTK 4.14 gives the bar's close button no name screen readers can say.
         if let close = Self.closeButton(under: searchBar) {
@@ -172,6 +176,7 @@ final class ScriptEditor: SecondaryWindow {
         pathEntry = Self.entry("Path", placeholder: ScriptWords.anyPath, isCode: true)
         methodChoice = withCStrings(methods) { gtk_drop_down_new_from_strings($0) }
         setAccessibleLabel(methodChoice, "Method")
+        sayChoice(of: methodChoice)
         let labels = gtk_size_group_new(GTK_SIZE_GROUP_HORIZONTAL)!
         let nameField = Self.field("Name", nameEntry, labels)
         let methodField = Self.field("Method", methodChoice, labels)
@@ -251,6 +256,7 @@ final class ScriptEditor: SecondaryWindow {
         gtk_widget_set_hexpand(tryChoice, 1)
         setAccessibleLabel(tryChoice, "Request to Try It On")
         setAccessibleRelation(tryChoice, GTK_ACCESSIBLE_RELATION_LABELLED_BY, [tryLabel])
+        sayChoice(of: tryChoice)
         tryButton = gtk_button_new_with_label(ScriptWords.tryIt)
         let choiceLine = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8)!
         gtk_box_append(cast(choiceLine), tryChoice)
@@ -369,7 +375,7 @@ final class ScriptEditor: SecondaryWindow {
     /// Shows the window, or brings it to the front.
     func present() {
         guard !isGone else { return }
-        gtk_window_present(cast(window))
+        app.bringForward(window)
     }
 
     /// Closes the window, dropping what you changed.
@@ -541,6 +547,9 @@ final class ScriptEditor: SecondaryWindow {
         connect(narrow, "unapply") { [weak self] in self?.narrow(false) }
         connect(narrowest, "apply") { [weak self] in self?.narrowHeader(true) }
         connect(narrowest, "unapply") { [weak self] in self?.narrowHeader(false) }
+        connect(raw(gtk_settings_get_default()), "notify::gtk-decoration-layout", whileAlive: raw(window)) {
+            [weak self] in self?.showWindowButtons()
+        }
         connect(searchEntry, "search-changed") { [weak self] in self?.searchChanged() }
         connect(searchEntry, "activate") { [weak self] in self?.find(forward: true) }
         connect(searchEntry, "next-match") { [weak self] in self?.find(forward: true) }
@@ -554,21 +563,26 @@ final class ScriptEditor: SecondaryWindow {
         connect(raw(manager), "notify::dark", whileAlive: raw(buffer)) { [weak self] in self?.restyle() }
         connect(raw(manager), "notify::high-contrast", whileAlive: raw(buffer)) { [weak self] in self?.restyle() }
         connect(window, "destroy") { [weak self] in self?.gone() }
-        // Its widgets may go before the window says so, as with its parent, the Rules window.
+        // Its widgets may go before the window says so, as when the Rules window takes it along.
         connect(searchEntry, "destroy") { [weak self] in self?.gone() }
     }
 
     private func addShortcuts() {
+        // Finding waits while a dialog shows over the editor, such as Keyboard Shortcuts, as the
+        // find bar would take the keyboard from it.
         addKeys("<Control>f", to: window) { [weak self] in
-            self?.openFind()
+            guard let self, !showsDialog(window) else { return false }
+            openFind()
             return true
         }
         addKeys("<Control>g", to: window) { [weak self] in
-            self?.find(forward: true)
+            guard let self, !showsDialog(window) else { return false }
+            find(forward: true)
             return true
         }
         addKeys("<Shift><Control>g", to: window) { [weak self] in
-            self?.find(forward: false)
+            guard let self, !showsDialog(window) else { return false }
+            find(forward: false)
             return true
         }
         addKeys("Escape", to: window) { [weak self] in
@@ -578,7 +592,8 @@ final class ScriptEditor: SecondaryWindow {
         }
         // Ctrl+Return saves, before the code or a field takes the Return. Enter in a field, which
         // saves too, says what to fix while there's something, as Save is off then; in the code
-        // it makes a new line, and in Find it finds.
+        // it makes a new line, and in Find it finds. Neither while a dialog shows over the editor,
+        // such as Keyboard Shortcuts, which has the keys then.
         let keys = gtk_event_controller_key_new()!
         gtk_event_controller_set_propagation_phase(cast(keys), GTK_PHASE_CAPTURE)
         connect(keys, "key-pressed") { [weak self] (arguments: Arguments) in
@@ -586,7 +601,7 @@ final class ScriptEditor: SecondaryWindow {
             let modifiers =
                 arguments.flags(3) & (GDK_CONTROL_MASK.rawValue | GDK_SHIFT_MASK.rawValue | GDK_ALT_MASK.rawValue)
             let isReturn = key == UInt32(GDK_KEY_Return) || key == UInt32(GDK_KEY_KP_Enter)
-            guard let self, isReturn else { return }
+            guard let self, isReturn, !showsDialog(window) else { return }
             if modifiers == 0 {
                 if blocksSaving, isInAField(window), !hasFocus(inside: searchBar) {
                     sayProblem()
@@ -606,11 +621,24 @@ final class ScriptEditor: SecondaryWindow {
             gtk_orientable_set_orientation(cast(row), orientation)
         }
         gtk_box_set_spacing(cast(tryRow), isNarrow ? 6 : 8)
+        self.isNarrow = isNarrow
+        showWindowButtons()
     }
 
-    /// The header bar in a narrow window: no title, which the window's list of windows still
-    /// has, and Examples as an icon.
-    /// libadwaita applies one breakpoint at a time, so this one stacks the fields too.
+    /// The desktop's window buttons, as it changes them, without Minimize, Maximize or the window's
+    /// icon in a narrow window: see ``ScriptWords/narrowLayout(_:)``.
+    private func showWindowButtons() {
+        guard isNarrow else {
+            adw_header_bar_set_decoration_layout(cast(header), nil)
+            return
+        }
+        let layout = stringProperty(raw(gtk_settings_get_default()), "gtk-decoration-layout") ?? ":close"
+        adw_header_bar_set_decoration_layout(cast(header), ScriptWords.narrowLayout(layout))
+    }
+
+    /// The header bar in the narrowest window: no title, which the window's list of windows still
+    /// has, and Examples as an icon. libadwaita applies one breakpoint at a time, so this one
+    /// stacks the fields too.
     private func narrowHeader(_ isNarrow: Bool) {
         narrow(isNarrow)
         adw_header_bar_set_show_title(cast(header), cBool(!isNarrow))

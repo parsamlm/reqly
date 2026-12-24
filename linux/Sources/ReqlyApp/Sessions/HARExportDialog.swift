@@ -11,9 +11,11 @@ import ReqlyModel
 /// with GTK's file dialog, then the dialog stays open with a bar and "120 of 400 requests" as the
 /// session says how far it's got, and closes once the file is whole. Cancel stops it.
 ///
-/// The file is written beside the one you chose, under a short hidden name, then renamed over it,
-/// with the old file's permissions: the old file stays whole until the new one is, and a failure
-/// or Cancel leaves it as it was. See ``BesideTheFile``.
+/// The file is written beside the one you chose, under a short hidden name, from the start with
+/// the old file's permissions, as far as the umask lets them and yours to write, and its group
+/// when it's one of yours, then renamed over it, with the old file's permissions whole: the old
+/// file stays whole until the new one is, and a failure or Cancel leaves it as it was. See
+/// ``BesideTheFile``.
 ///
 /// Each window keeps its own, made the first time and shown again each time: see ``KeptDialogs``.
 @MainActor
@@ -100,21 +102,12 @@ final class HARExportDialog {
         page = adw_preferences_page_new()
         let what = adw_preferences_group_new()!
         adw_preferences_group_set_description(cast(what), SessionWords.exportIntro)
-        func checkRow(_ title: String, joining group: Widget?) -> (row: Widget, check: Widget) {
-            let row = HTTPSWidgets.row(title)
-            let check = gtk_check_button_new()!
+        let choices = ChoiceRows.add([SessionWords.selectedRequest, SessionWords.allRequests(0)], to: what)
+        (selectedRow, selectedCheck) = choices[0]
+        (listRow, listCheck) = choices[1]
+        for (_, check) in choices {
             gtk_widget_set_valign(check, GTK_ALIGN_CENTER)
-            setAccessibleLabel(check, title)
-            if let group {
-                gtk_check_button_set_group(cast(check), cast(group))
-            }
-            adw_action_row_add_prefix(cast(row), check)
-            adw_action_row_set_activatable_widget(cast(row), check)
-            adw_preferences_group_add(cast(what), row)
-            return (row, check)
         }
-        (selectedRow, selectedCheck) = checkRow(SessionWords.selectedRequest, joining: nil)
-        (listRow, listCheck) = checkRow(SessionWords.allRequests(0), joining: selectedCheck)
         encryptedNote = DetailsBlocks.note(SessionWords.encryptedNote)
         gtk_widget_set_margin_top(encryptedNote, 12)
         adw_preferences_group_add(cast(what), encryptedNote)
@@ -195,8 +188,7 @@ final class HARExportDialog {
         readable = rows.readable
         encrypted = rows.encrypted
         self.selected = selected
-        adw_preferences_row_set_title(cast(listRow), SessionWords.allRequests(readable.count))
-        setAccessibleLabel(listCheck, SessionWords.allRequests(readable.count))
+        ChoiceRows.setTitle(SessionWords.allRequests(readable.count), of: listRow)
         gtk_widget_set_visible(selectedRow, cBool(selected != nil))
         // The request it was opened on, as on the Mac, or else the list.
         gtk_check_button_set_active(cast(selected != nil ? selectedCheck : listCheck), 1)
@@ -204,7 +196,7 @@ final class HARExportDialog {
             adw_switch_row_set_active(cast(bodiesRow), cBool(settings.harIncludesResponseBodies))
             adw_switch_row_set_active(cast(hidesRow), cBool(settings.hidesSecretsInHar))
         }
-        for widget in [selectedCheck, listCheck, bodiesRow, hidesRow] {
+        for widget in [selectedRow, listRow, bodiesRow, hidesRow] {
             gtk_widget_set_sensitive(widget, 1)
         }
         total = 0
@@ -313,7 +305,8 @@ final class HARExportDialog {
         showProgress(done: 0)
         gtk_widget_set_visible(progressBox, 1)
         gtk_widget_set_visible(below, 1)
-        for widget in [selectedCheck, listCheck, bodiesRow, hidesRow] {
+        // The rows, which screen readers and Tab reach, rather than their checks.
+        for widget in [selectedRow, listRow, bodiesRow, hidesRow] {
             gtk_widget_set_sensitive(widget, 0)
         }
         let model = window.model
@@ -326,9 +319,10 @@ final class HARExportDialog {
         export = Task { [weak self] in
             var failure: String?
             do {
+                try BesideTheFile.make(copy, for: target)
                 _ = try await session.exportHAR(
                     to: copy, ids: ids, includesResponseBodies: includesBodies, hidesSecrets: hidesSecrets,
-                    creatorVersion: App.version)
+                    creatorVersion: App.version, intoExistingFile: true)
                 // Cancelled as it finished, or the dialog, its window or Reqly closed meanwhile, the
                 // old file stays.
                 if Task.isCancelled || self?.mayReplace != true {
@@ -372,7 +366,7 @@ final class HARExportDialog {
         }
         if let failure {
             gtk_widget_set_visible(progressBox, 0)
-            for widget in [selectedCheck, listCheck, bodiesRow, hidesRow] {
+            for widget in [selectedRow, listRow, bodiesRow, hidesRow] {
                 gtk_widget_set_sensitive(widget, 1)
             }
             showChoice()
@@ -455,6 +449,7 @@ final class SaveSessionQuestion {
         alert = cast(adw_alert_dialog_new(SessionWords.saveTitle, SessionWords.saveBody))
         // Kept for as long as its window is: see KeptDialogs.
         g_object_ref_sink(raw(alert))
+        nameAlert(alert)
         let rows = gtk_list_box_new()!
         gtk_widget_add_css_class(rows, "boxed-list")
         gtk_list_box_set_selection_mode(cast(rows), GTK_SELECTION_NONE)
@@ -494,6 +489,7 @@ enum ReplaceQuestion {
         adw_alert_dialog_set_response_appearance(cast(alert), "replace", ADW_RESPONSE_DESTRUCTIVE)
         adw_alert_dialog_set_default_response(cast(alert), "replace")
         adw_alert_dialog_set_close_response(cast(alert), "cancel")
+        nameAlert(alert)
         let answer = Answer()
         return await withCheckedContinuation { done in
             answer.done = done
@@ -507,7 +503,7 @@ enum ReplaceQuestion {
                     return false
                 }
             }
-            adw_dialog_present(cast(alert), window)
+            presentHeard(alert, over: window)
         }
     }
 

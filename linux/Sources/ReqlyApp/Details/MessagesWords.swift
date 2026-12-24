@@ -111,6 +111,13 @@ enum MessagesWords {
         "\(direction(message.direction)) \(kind(message.kind).lowercased()), \(message.preview)"
     }
 
+    /// Where a row is among those the list shows, as screen readers hear it after the row:
+    /// "3 of 17", counted from 1. It's no "Message 3", as the line under the list numbers the
+    /// message among all of them, which a filter may not show.
+    static func place(_ place: Int, of count: Int, locale: Locale = .current) -> String {
+        "\(Format.count(place + 1, locale: locale)) of \(Format.count(count, locale: locale))"
+    }
+
     /// How long after the request started the message went: "+1.50 s".
     static func offset(_ message: WebSocketMessage, started: Date, locale: Locale = .current) -> String {
         "+" + Format.duration(max(0, message.time.timeIntervalSince(started)), locale: locale)

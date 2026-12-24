@@ -37,7 +37,8 @@ import Testing
         #expect(names.contains("add-breakpoints") && names.contains("add-scripts"))
     }
 
-    /// Keyboard Shortcuts lists every key once, the plan's among them, each with a name.
+    /// Keyboard Shortcuts lists every key once, the plan's among them, each with a name, in its
+    /// sections, in order.
     @Test func listsEachShortcutOnce() {
         let items = ShortcutList.sections.flatMap(\.items)
         let keys = items.flatMap { $0.keys.split(separator: " ").map(String.init) }
@@ -52,11 +53,11 @@ import Testing
             #expect(keys.contains(planned), "Keyboard Shortcuts has no \(planned)")
         }
         #expect(RuleKind.allCases.compactMap(\.accelerator) == ["<Shift><Control>b", "<Shift><Control>t"])
-        let pages = ShortcutList.pages(lines: 15)
-        #expect(pages.flatMap { $0 } == ShortcutList.sections)
+        // One key for each item, which its row shows after its name: a range is a key each.
+        #expect(items.allSatisfy { !$0.keys.contains(" ") })
         #expect(
-            pages.map { $0.map(\.title) } == [
-                ["General", "Sessions", "Traffic"], ["Requests", "Rules and Devices", "Editors"],
+            ShortcutList.sections.map(\.title) == [
+                "General", "Sessions", "Traffic", "Requests", "Rules and Devices", "Editors",
             ])
     }
 }

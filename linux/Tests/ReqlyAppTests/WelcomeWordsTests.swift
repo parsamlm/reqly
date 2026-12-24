@@ -116,4 +116,18 @@ import Testing
         #expect(WelcomeWords.step(.hosts, facts).action == .none)
         #expect(WelcomeWords.finish(facts) == "Skip for Now")
     }
+
+    /// Up and Down go to the step before or after, and Home, End, Page Up and Page Down to the
+    /// first or last, but no further than the first or last step, where GtkListBox stays.
+    @Test func movesAmongTheSteps() {
+        #expect(WelcomeKeys.step(.next, from: 0, of: 3) == 1)
+        #expect(WelcomeKeys.step(.next, from: 1, of: 3) == 2)
+        #expect(WelcomeKeys.step(.previous, from: 2, of: 3) == 1)
+        #expect(WelcomeKeys.step(.previous, from: 0, of: 3) == 0)
+        #expect(WelcomeKeys.step(.next, from: 2, of: 3) == 2)
+        #expect(WelcomeKeys.step(.first, from: 2, of: 3) == 0)
+        #expect(WelcomeKeys.step(.last, from: 0, of: 3) == 2)
+        #expect(WelcomeKeys.step(.first, from: 0, of: 3) == 0)
+        #expect(WelcomeKeys.step(.last, from: 2, of: 3) == 2)
+    }
 }

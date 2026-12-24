@@ -30,17 +30,33 @@ public actor ProxyServer {
     public enum ReverseProxyProblem: Error, Hashable, Sendable {
         /// Another app, or another reverse proxy, already listens on the port.
         case portInUse(Int)
+        /// The system doesn't let Reqly listen on the port, as Linux keeps the ones below
+        /// `ip_unprivileged_port_start` for administrators.
+        case notAllowed(Int)
         /// The port is the proxy's own.
         case proxyPort(Int)
         /// Its server isn't an http or https address.
         case invalidServer
 
-        public var message: String {
+        public var message: String { message(lowestPort: 1) }
+
+        /// What it says on a system that lets only administrators use ports below `lowestPort`,
+        /// which is why the system refuses one of those.
+        public func message(lowestPort: Int) -> String {
             switch self {
             case .portInUse(let port): "Port \(port) is in use by another app or reverse proxy."
+            case .notAllowed(let port) where port < lowestPort: Self.belowLowestPort(lowestPort)
+            case .notAllowed(let port): "Reqly isn't allowed to listen on port \(port)."
             case .proxyPort(let port): "Port \(port) is the port Reqly's proxy uses."
             case .invalidServer: "The server must be an address that starts with http:// or https://."
             }
+        }
+
+        /// Why a reverse proxy can't use a port below `lowestPort`, on Linux, where only
+        /// administrators may. The reverse proxy's editor says it as you type the port, too.
+        public static func belowLowestPort(_ lowestPort: Int) -> String {
+            let floor = String(lowestPort)
+            return "Linux lets only administrators use ports below \(floor). Choose \(floor) or above."
         }
     }
 
@@ -92,8 +108,9 @@ public actor ProxyServer {
     }
 
     /// Decides whether a device on the network may send its traffic through Reqly, once for
-    /// each connection. Nothing from the device is read until it's decided. Without a decider,
-    /// devices are turned away.
+    /// each connection, when the device starts a request on it. A connection that closes or
+    /// sends something else first asks nothing. Nothing from the device goes further until it's
+    /// decided. Without a decider, devices are turned away.
     public nonisolated func setDeviceAdmission(_ admit: (@Sendable (ClientAddress) async -> Bool)?) {
         engine.deviceAdmission = admit
     }
@@ -150,6 +167,9 @@ public actor ProxyServer {
             do {
                 // Only this Mac can reach it, so the firewall never asks about it.
                 reverseListeners.append(try await bootstrap.bind(host: "127.0.0.1", port: proxy.localPort).get())
+            } catch let error as IOError where Sockets.isPortRefused(error) {
+                problems[proxy.id] = .notAllowed(proxy.localPort)
+                continue
             } catch {
                 problems[proxy.id] = .portInUse(proxy.localPort)
                 continue

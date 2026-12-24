@@ -2,9 +2,15 @@ import CGtk
 import GtkBinding
 
 /// A window that belongs to the live window, such as Rules, Devices, a composer or the script
-/// editor: over it, never blocking it, and closed as it hides. ``App/addSecondary(_:over:)`` keeps
-/// it until then, or until it closes itself, so the self-check can reach it, by its type, through
-/// ``App/secondaries``.
+/// editor: beside it, never blocking it, and closed as it hides. ``App/addSecondary(_:belongingTo:)``
+/// keeps it until then, or until it closes itself, so the self-check can reach it, by its type,
+/// through ``App/secondaries``.
+///
+/// It isn't transient for the live window, nor the script editor for the Rules window: desktops
+/// keep a transient window above its parent, so the live window, brought forward by a toast's Show
+/// or a command for the live session, would stay under it, with the keyboard. So it opens where
+/// the desktop opens a new window, as a file's window does, has a place of its own in the
+/// desktop's list of windows, and comes forward by itself: see ``App/bringForward(_:)``.
 @MainActor
 protocol SecondaryWindow: AnyObject {
     /// Its GtkWindow, an AdwApplicationWindow or an AdwWindow.
@@ -12,20 +18,23 @@ protocol SecondaryWindow: AnyObject {
 }
 
 extension App {
-    /// Keeps `secondary` over `parent`, the live window unless it says another, such as the Rules
-    /// window for the script editor, without blocking it, until the live window hides, which closes
-    /// it, or it closes itself. Ctrl+W closes it, unless a dialog shows over it.
-    func addSecondary(_ secondary: any SecondaryWindow, over parent: Widget? = nil) {
+    /// Keeps `secondary`, which belongs to `owner`, the live window unless it says another, such as
+    /// the Rules window for the script editor, until the live window hides or its owner goes, which
+    /// close it, or it closes itself. Ctrl+W closes it, unless a dialog shows over it.
+    func addSecondary(_ secondary: any SecondaryWindow, belongingTo owner: Widget? = nil) {
         let window = secondary.window
-        if let parent = parent ?? liveWindow?.window {
-            gtk_window_set_transient_for(cast(window), cast(parent))
-        }
-        keepSecondary(secondary)
+        keepSecondary(secondary, owner: owner ?? liveWindow?.window)
         addKeys("<Control>w", to: window) {
             guard !showsDialog(window) else { return false }
             gtk_window_close(cast(window))
             return true
         }
+        // The key that chose an entry of one of its menus goes up here, once the menu has gone.
+        let keys = gtk_event_controller_key_new()!
+        connect(keys, "key-released") { (arguments: Arguments) in
+            ActivationToken.keyWentUp(arguments.uint(2))
+        }
+        gtk_widget_add_controller(window, keys)
     }
 }
 

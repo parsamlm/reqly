@@ -499,9 +499,12 @@ final class RequestList {
     /// followed new traffic meanwhile, and then screen readers say nothing of it; or it may not be
     /// the selected row, as when Reqly selected a request itself. Once GTK is done, the selected
     /// row has the focus, or the row GTK gave it to when none is, in view: one out of view comes
-    /// into view first, then takes the focus there. A click that brought it, or a touch, is left
-    /// alone: GTK gives the row under it the focus as the button goes down, then selects it as it
-    /// comes up, so the row clicked has both.
+    /// into view first, then takes the focus there. With none selected, a list at its end, which
+    /// follows new traffic, gives the focus to its newest row instead, and goes on following: GTK
+    /// gives a list no row had the focus in yet its first row, so a file's window, whose list has
+    /// the focus as it opens, would otherwise leave its newest requests for its oldest. A click
+    /// that brought it, or a touch, is left alone: GTK gives the row under it the focus as the
+    /// button goes down, then selects it as it comes up, so the row clicked has both.
     private func focusCameIn() {
         guard !isGivingFocus, !isPressed else { return }
         idle { [weak self] in
@@ -515,6 +518,14 @@ final class RequestList {
     private func bringTheFocusIntoView() {
         guard let focused = focusedRow, let focusedID = focusedExchange else { return }
         let selectedRow = gtk_single_selection_get_selected(selection)
+        // While the list goes to its end, where the focused row is now doesn't last, as a list
+        // that waits to be laid out shows its first rows for a frame: what counts is where it goes.
+        if selectedRow == UInt32.max, count > 0, let newest = exchange(at: count - 1),
+            ending.isGoing ? focusedID != newest : showsEnd() && !rowIsInView(focusedID)
+        {
+            focusNewest()
+            return
+        }
         let target = selectedRow != UInt32.max ? Int(selectedRow) : Int(gtk_column_view_row_get_position(cast(focused)))
         guard let targetID = exchange(at: target) else { return }
         if targetID == focusedID, rowIsInView(targetID) {
@@ -544,6 +555,19 @@ final class RequestList {
             isGivingFocus = false
             return false
         }
+    }
+
+    /// Gives the newest row the keyboard's focus, at the list's end, where it is. A list GTK
+    /// hasn't laid out yet has no size to place the row by, so the frame that finds it laid out
+    /// gives the row the focus as it asks GTK for it: see ``showNewest()``.
+    private func focusNewest() {
+        guard !ending.waitsForSize else { return }
+        if let id = exchange(at: count - 1), let bound = rows[id] {
+            describe(bound)
+        }
+        isGivingFocus = true
+        defer { isGivingFocus = false }
+        gtk_column_view_scroll_to(cast(view), UInt32(count - 1), nil, GTK_LIST_SCROLL_FOCUS, nil)
     }
 
     private func selectionChanged() {
@@ -786,7 +810,11 @@ final class RequestList {
     private func showNewest() {
         guard count > 0 else { return }
         reveals += 1
-        gtk_column_view_scroll_to(cast(view), UInt32(count - 1), nil, GTK_LIST_SCROLL_NONE, nil)
+        // A list GTK hasn't laid out yet, as a file's is while its window says the file is
+        // opening, has no size to place the row by, so it waits for a frame that finds it laid
+        // out: see `GoingToTheEnd`.
+        let isLaidOut = hasSize
+        let waitedForSize = ending.waitsForSize
         // GTK places rows it hasn't laid out yet by how tall it guesses they are, and may leave
         // the last one below the edge, so once a frame has laid them out, the list goes to its
         // very end, frame after frame, until a frame leaves it there with everything in, unless
@@ -794,7 +822,17 @@ final class RequestList {
         // touchscreen does. GTK goes to the row in the frame after it's asked to, which isn't you
         // scrolling, and may move the list then, as when the list first shows rows, or when it's
         // asked again before the list is done. Until then it's at its end, for whether it follows.
-        guard ending.ask(now: monotonicMicroseconds()) else { return }
+        let starts = ending.ask(now: monotonicMicroseconds(), hasSize: isLaidOut)
+        if isLaidOut {
+            // Asked with a size, it waits no longer, and the row the focus waited for gets it now,
+            // as the frame that found the size would have given it.
+            if waitedForSize, rowHasFocus, gtk_single_selection_get_selected(selection) == UInt32.max {
+                focusNewest()
+            } else {
+                gtk_column_view_scroll_to(cast(view), UInt32(count - 1), nil, GTK_LIST_SCROLL_NONE, nil)
+            }
+        }
+        guard starts else { return }
         let round = ending.round
         tick(view) { [weak self] in
             guard let self, ending.round == round else { return false }
@@ -803,12 +841,22 @@ final class RequestList {
                 return false
             }
             let value = gtk_adjustment_get_value(adjustment)
-            let end = gtk_adjustment_get_upper(adjustment) - gtk_adjustment_get_page_size(adjustment)
+            let page = gtk_adjustment_get_page_size(adjustment)
+            let end = gtk_adjustment_get_upper(adjustment) - page
             let step = ending.frame(
-                value: value, end: end, isFollowing: following.isFollowing, hasNewRows: following.hasUnrevealed,
-                isSettled: rowsAreIn, now: monotonicMicroseconds())
+                value: value, end: end, hasSize: page > 0, isFollowing: following.isFollowing,
+                hasNewRows: following.hasUnrevealed, isSettled: rowsAreIn, now: monotonicMicroseconds())
             switch step {
             case .wait:
+                return true
+            case .scroll:
+                // With the focus in the list and no row selected, the newest row takes the focus
+                // as it comes, as when the focus came in while the list waited for a size.
+                if count > 0, rowHasFocus, gtk_single_selection_get_selected(selection) == UInt32.max {
+                    focusNewest()
+                } else if count > 0 {
+                    gtk_column_view_scroll_to(cast(view), UInt32(count - 1), nil, GTK_LIST_SCROLL_NONE, nil)
+                }
                 return true
             case .move(let end):
                 gtk_adjustment_set_value(adjustment, end)
@@ -906,6 +954,12 @@ final class RequestList {
         }
         adw_status_page_set_title(cast(empty), title)
         adw_status_page_set_description(cast(empty), description)
+    }
+
+    /// Whether GTK has laid the list out at a size, which it places rows by: its page is the
+    /// height of the list's rows, and has none until then.
+    private var hasSize: Bool {
+        gtk_scrolled_window_get_vadjustment(cast(scroller)).map { gtk_adjustment_get_page_size($0) > 0 } ?? false
     }
 
     /// Whether the list shows its last row, or nearly: then it follows new traffic.

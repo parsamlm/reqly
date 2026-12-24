@@ -95,6 +95,58 @@ import Testing
         }
     }
 
+    /// A port the system keeps for administrators isn't one in use. Linux says so in the editor's
+    /// words; the Mac and Windows still call it in use.
+    @Test func saysWhenTheSystemKeepsThePortForAdministrators() async throws {
+        let port = 999
+        let probe: (any Channel)?
+        do {
+            probe = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                .bind(host: "127.0.0.1", port: port).get()
+        } catch {
+            probe = nil
+            #if os(Linux)
+                // Where anyone may use the port but something already listens on it, Linux doesn't
+                // refuse it either: it's in use.
+                guard let refusal = error as? IOError, Sockets.isPortRefused(refusal) else { return }
+            #endif
+        }
+        // Run by an administrator, or where anyone may use the port, nothing refuses it.
+        if let probe {
+            try await probe.close()
+            return
+        }
+        try await withHarness { harness in
+            let low = ReverseProxy(localPort: port, serverURL: harness.originURL)
+            let problems = await harness.proxy.setReverseProxies([low])
+            #if os(Linux)
+                #expect(problems[low.id] == .notAllowed(port))
+            #else
+                #expect(problems[low.id] == .portInUse(port))
+            #endif
+        }
+    }
+
+    @Test func tellsARefusedPortFromOneInUseOnLinux() {
+        #if os(Linux)
+            #expect(Sockets.isPortRefused(IOError(errnoCode: EACCES, reason: "bind")))
+            #expect(!Sockets.isPortRefused(IOError(errnoCode: EADDRINUSE, reason: "bind")))
+        #elseif !os(Windows)
+            #expect(!Sockets.isPortRefused(IOError(errnoCode: EACCES, reason: "bind")))
+        #endif
+        let refused = ProxyServer.ReverseProxyProblem.notAllowed(80)
+        #expect(
+            refused.message(lowestPort: 1024)
+                == "Linux lets only administrators use ports below 1024. Choose 1024 or above.")
+        // Refused for some other reason, it says only that.
+        #expect(refused.message(lowestPort: 80) == "Reqly isn't allowed to listen on port 80.")
+        #expect(refused.message == "Reqly isn't allowed to listen on port 80.")
+        // A port in use is in use wherever it is.
+        #expect(
+            ProxyServer.ReverseProxyProblem.portInUse(80).message(lowestPort: 1024)
+                == "Port 80 is in use by another app or reverse proxy.")
+    }
+
     @Test func stopsListeningWithTheProxy() async throws {
         let port = try await freePort()
         try await withHarness { harness in

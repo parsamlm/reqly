@@ -396,7 +396,7 @@ Reqly/
 
 **Phones and tablets on the Wi-Fi.** The engine listens on 127.0.0.1, which only the Mac can reach, until you turn on Allow Devices on This Network. Then it listens on every network the Mac is on.
 - The listener moves without dropping the Mac's own connections. Turning devices off again closes theirs.
-- A connection from the network waits, with nothing read from it, until it's allowed. A device you turn away leaves no trace in the traffic.
+- A connection from the network asks once it starts a request, with a method such as GET or CONNECT and a space, so a port probe that connects and closes, or sends something else, asks nothing and leaves nothing behind. What it sent waits, with nothing else reading it, until it's allowed. A device you turn away leaves no trace in the traffic.
 - Reqly asks once for each device, in a sheet, and the Dock shows how many are waiting. A device is told apart by its hardware address, from the Mac's ARP table, so it's still known when its IP address changes. It falls back to the IP address when that's all there is.
 - The devices you let in, and the names you give devices, are saved in `~/Library/Application Support/Reqly/Devices.json`. The ones you turn away are asked about again the next time Reqly opens.
 - A request for Reqly's own address gets its setup page instead of being forwarded, whether the device opens the address directly or already uses Reqly as its proxy. The page offers the root certificate in DER, which iOS and Android both install, and the steps for each. It's Reqly's own, so it isn't recorded, and it never repeats what the Host header said.

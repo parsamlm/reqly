@@ -89,16 +89,25 @@ struct AccessibilityTree {
     /// Listens for `seconds` to the events of `kinds` this copy of Reqly sends on the accessibility
     /// bus, such as `object:announcement`, while `meanwhile` runs, and gives each event's line:
     /// its kind, its element's role and name, and what it carried, such as an announcement's words.
-    /// The reader takes a moment to start, so `meanwhile` should keep at it, or wait first.
+    /// `meanwhile` runs once the reader listens, or after 15 s without, and the seconds count from
+    /// then.
     @MainActor
     static func events(
         _ kinds: [String], seconds: Double, meanwhile: @MainActor () async -> Void
     ) async throws -> [Event] {
         let script = try SelfCheck.checkoutFile("linux/scripts/accessibility-tree.py")
+        // The reader says once it listens, which takes it a while to start, a longer while on a
+        // busy computer, and what comes before is lost.
+        let ready = FileManager.default.temporaryDirectory.appending(path: "reqly-listening-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: ready) }
         let listening = Task { @MainActor in
             try await Program.run(
-                ["python3", script.path, "--pid", String(getpid()), "--events", String(seconds)] + kinds,
+                ["python3", script.path, "--pid", String(getpid()), "--events", String(seconds), "--ready", ready.path]
+                    + kinds,
                 seconds: Int(seconds.rounded(.up)) + 15)
+        }
+        for _ in 0..<300 where !FileManager.default.fileExists(atPath: ready.path) {
+            try? await Task.sleep(for: .milliseconds(50))
         }
         await meanwhile()
         let ended = try await listening.value
@@ -117,6 +126,8 @@ struct AccessibilityTree {
         var name: String
         /// What it carried, such as an announcement's words.
         var detail: String?
+        /// Its first number, such as 1 for a state that came on and 0 for one that went off.
+        var detail1: Int?
 
         /// Whether it says a toast of `words`: as Reqly does before libadwaita 1.7, or as
         /// libadwaita does from 1.7, "A toast appeared: Copied".

@@ -7,7 +7,7 @@ import Presentation
 import ReqlyModel
 
 extension SelfCheck {
-    /// The script editor, over the Rules window: an example, the check with its line, Try It,
+    /// The script editor, the Rules window's: an example, the check with its line, Try It,
     /// typing and undo, find, Escape, its keys and sizes; then scripts through Reqly, one that
     /// changes a request and a response, and one that fails.
     static let scriptsParts: [Part] = [
@@ -120,15 +120,14 @@ extension SelfCheck {
 
     // MARK: - The window
 
-    /// Add Rule on Scripts' page: "New Script", a window of its own over the Rules window, not
-    /// modal, at its size; the starter code, checked; the match's placeholders; the examples'
-    /// titles; the Script Reference, its icon in the theme; the names screen readers hear.
+    /// Add Rule on Scripts' page: "New Script", a window of its own that belongs to the Rules
+    /// window, not modal, at its size; the starter code, checked; the match's placeholders; the
+    /// examples' titles; the Script Reference, its icon in the theme; the names screen readers hear.
     private func checkScriptWindow() async throws {
         let (rules, editor) = try await newScriptEditor()
         let title = string(gtk_window_get_title(cast(editor.window))) ?? ""
         try require(title == "New Script", "the editor's title is “\(title)”")
-        try require(
-            gtk_window_get_transient_for(cast(editor.window)) == rules.window, "the editor isn't over the Rules window")
+        try require(belongs(editor.window, to: rules.window), "the editor doesn't belong to the Rules window")
         try require(gtk_window_get_modal(cast(editor.window)) == 0, "the editor is modal")
         try require(typeName(raw(editor.window)) == "AdwWindow", "the editor is a \(typeName(raw(editor.window)))")
         let wanted = ScriptWords.openingSize(within: MainWindow.workArea())
@@ -183,7 +182,7 @@ extension SelfCheck {
         }
         try await picturesInBothStyles("script-editor", of: editor.window, settling: editor.window)
         note(
-            "the editor: “\(title)”, an AdwWindow over the Rules window, not modal, \(width) × \(height); "
+            "the editor: “\(title)”, an AdwWindow of the Rules window's, not modal, \(width) × \(height); "
                 + "the starter, “No problems”; \(titles.count) examples; the reference; names for screen readers")
         editor.close()
         try await until("the editor to close") { editor.isGone }
@@ -408,7 +407,7 @@ extension SelfCheck {
                 + "\(height) px high; the longest time between frames \(longest) ms")
     }
 
-    /// Add Rule ▸ Script… on a live request: the editor over the Rules window, its match from the
+    /// Add Rule ▸ Script… on a live request: the Rules window's editor, its match from the
     /// request, Try It On on that request.
     private func checkScriptFromARequest(_ traffic: Traffic) async throws {
         let session = try await session()
@@ -423,15 +422,14 @@ extension SelfCheck {
         let editor = try present(found, "no script editor")
         defer { editor.close() }
         let rules = try present(app.rulesWindow, "no Rules window")
-        try require(
-            gtk_window_get_transient_for(cast(editor.window)) == rules.window, "the editor isn't over the Rules window")
+        try require(belongs(editor.window, to: rules.window), "the editor doesn't belong to the Rules window")
         try require(
             RulesCheckKit.text(editor.hostEntry) == "127.0.0.1:\(traffic.server.port)"
                 && RulesCheckKit.text(editor.pathEntry) == "/json",
             "the script's match isn't the request's")
         try await until("Try It On to offer the request", seconds: 10) { editor.trialRequest == summary.id }
         try require(rules.kind == .script, "the Rules window shows \(rules.kind)")
-        note("Add Rule ▸ Script…: over the Rules window on Scripts, its match the request's, Try It On on it")
+        note("Add Rule ▸ Script…: the Rules window's, on Scripts, its match the request's, Try It On on it")
     }
 
     /// While the editor is open, new requests join the match count and Try It On, newest first,
@@ -491,8 +489,9 @@ extension SelfCheck {
 
     // MARK: - Find
 
-    /// Ctrl+F opens the find bar; typing finds; Ctrl+G and Shift+Ctrl+G go on and back, round;
-    /// Escape closes only the find bar, then does nothing.
+    /// Ctrl+F opens the find bar, and screen readers hear its field take the focus from the first
+    /// time; typing finds; Ctrl+G and Shift+Ctrl+G go on and back, round; Escape closes only the
+    /// find bar, then does nothing.
     private func checkScriptFind() async throws {
         let (_, editor) = try await newScriptEditor()
         defer { editor.close() }
@@ -502,12 +501,28 @@ extension SelfCheck {
         gtk_text_buffer_place_cursor(editor.buffer, &start)
         gtk_widget_grab_focus(editor.view)
         await settle(editor.window)
-        try FakeInput.press("Control_L", "f", in: editor.window)
+        // GTK tells screen readers nothing of a widget it hasn't realized, and the bar gives its
+        // field the focus before the field first shows.
+        let text = gtk_editable_get_delegate(cast(editor.searchEntry)).map { cast($0) as Widget } ?? editor.searchEntry
+        try require(
+            gtk_search_bar_get_search_mode(cast(editor.searchBar)) == 0 && gtk_widget_get_realized(text) != 0,
+            "the find bar's field isn't realized before it first shows")
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 70, children: 200)
+        let focused = try await AccessibilityTree.events(Self.findFieldEvents, seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            try? FakeInput.press("Control_L", "f", in: editor.window)
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
         try await until("Ctrl+F to open the find bar") {
             gtk_search_bar_get_search_mode(cast(editor.searchBar)) != 0 && gtk_widget_has_focus(editor.searchEntry) != 0
                 || gtk_root_get_focus(cast(editor.window)).map { gtk_widget_is_ancestor($0, editor.searchEntry) != 0 }
                     ?? false
         }
+        try require(
+            Self.heardFindField("Find in Script", in: focused),
+            "the first Ctrl+F told screen readers \(Self.described(focused))")
         RulesCheckKit.type("headers", in: editor.searchEntry)
         let found = { string(gtk_label_get_text(cast(editor.foundLabel))) ?? "" }
         try await until("the first match", seconds: 5) { editor.selectedText == "headers" && found() == "1 of 2" }
@@ -822,11 +837,39 @@ extension SelfCheck {
 
     // MARK: - Keys and sizes
 
-    /// Ctrl+W closes the editor, Cancel too; the Rules window stays.
+    /// Keyboard Shortcuts, Ctrl+?, opens over the editor, an AdwWindow, not over the windows
+    /// behind it, and Escape and Ctrl+W close it, but not the editor; behind it, with Save on,
+    /// Ctrl+F doesn't open the find bar, which would take the keyboard from it, and Ctrl+Return
+    /// doesn't save. Ctrl+W closes the editor, Cancel too; the Rules window stays.
     private func checkScriptKeys() async throws {
         var (rules, editor) = try await newScriptEditor()
         let scripts = { self.model.rules?.set.rules.filter { $0.kind == .script }.count ?? 0 }
         let saved = scripts()
+        try await checkShortcuts(over: editor.window, "the script editor", closingWithControlW: false)
+        try await checkShortcuts(over: editor.window, "the script editor", closingWithControlW: true)
+        try require(!editor.isGone, "Ctrl+W, closing Keyboard Shortcuts, closed the script editor")
+        RulesCheckKit.type("Behind", in: editor.nameEntry)
+        RulesCheckKit.type("127.0.0.1", in: editor.hostEntry)
+        RulesCheckKit.type("/behind", in: editor.pathEntry)
+        try await waitForNoProblems(editor, "the starter code")
+        try await until("Save to be on") { gtk_widget_get_sensitive(editor.saveButton) != 0 }
+        try FakeInput.press("Control_L", "Shift_L", "slash", in: editor.window)
+        try await until("Ctrl+? to open Keyboard Shortcuts over the script editor") {
+            ShortcutsDialog.showing.map { hasFocus(inside: $0) } ?? false
+        }
+        try FakeInput.press("Control_L", "f", in: editor.window)
+        await settle(editor.window)
+        let shortcuts = try present(ShortcutsDialog.showing, "Ctrl+F closed Keyboard Shortcuts")
+        try require(
+            gtk_search_bar_get_search_mode(cast(editor.searchBar)) == 0, "Ctrl+F opened Find behind Keyboard Shortcuts")
+        try require(hasFocus(inside: shortcuts), "Ctrl+F took the keyboard from Keyboard Shortcuts")
+        try FakeInput.press("Control_L", "Return", in: editor.window)
+        await settle(editor.window)
+        try require(!editor.isGone && scripts() == saved, "Ctrl+Return saved the script behind Keyboard Shortcuts")
+        if let shortcuts = ShortcutsDialog.showing {
+            adw_dialog_close(cast(shortcuts))
+        }
+        try await until("Keyboard Shortcuts to close") { !ShortcutsDialog.isShowing }
         put("// Changed, then closed.\nfunction onRequest(request) {}\n", in: editor)
         try FakeInput.press("Control_L", "w", in: editor.window)
         try await until("Ctrl+W to close the editor") { editor.isGone }
@@ -839,7 +882,9 @@ extension SelfCheck {
         (rules, editor) = try await newScriptEditor()
         gtk_window_close(cast(rules.window))
         try await until("closing the Rules window to close the editor too") { editor.isGone }
-        note("keys: Ctrl+W and Cancel closed the editor, saving nothing; it went with the Rules window")
+        note(
+            "keys: Keyboard Shortcuts over the editor, which Escape and Ctrl+W closed, and Ctrl+F and Ctrl+Return "
+                + "waited behind; Ctrl+W and Cancel closed the editor, saving nothing; it went with the Rules window")
     }
 
     /// At 360, 700 and 1280 pixels wide, with the text at 1 and 1.25, everything fits: up to
@@ -853,7 +898,9 @@ extension SelfCheck {
         put(Self.throughReqly, in: editor)
         var pictures: [String] = []
         var widths: [String] = []
-        for width: Int32 in [360, 700, 1280] {
+        // Each side of the breakpoints, more than the 20 pixels GTK may take off away from them,
+        // the window's buttons as Docker's GTK has them, with Minimize and Maximize.
+        for width: Int32 in [360, 480, 590, 700, 1280] {
             for text in [1.0, 1.25] {
                 try await resizeWindow(editor.window, to: width, text: text)
                 let content = try present(adw_window_get_content(cast(editor.window)), "the editor has no content")
@@ -895,7 +942,23 @@ extension SelfCheck {
                 }
             }
         }
-        note("sizes: \(widths.joined(separator: ", ")); \(pictures.joined(separator: ", "))")
+        // As the desktop changes its window buttons, the narrow editor's follow, still without
+        // Minimize, Maximize or its icon.
+        try await resizeWindow(editor.window, to: 480)
+        let header = try present(
+            RulesCheckKit.descendants(of: editor.window).first { typeName(raw($0)) == "AdwHeaderBar" }, "no header bar")
+        let settings = gtk_settings_get_default()
+        let layout = { string(adw_header_bar_get_decoration_layout(cast(header))) ?? "" }
+        let desktops = stringProperty(raw(settings), "gtk-decoration-layout") ?? ""
+        try require(
+            layout() == ScriptWords.narrowLayout(desktops), "at 480 pixels, the window's buttons are “\(layout())”")
+        set(raw(settings), "gtk-decoration-layout", .string("close,minimize,maximize:icon"))
+        defer { gtk_settings_reset_property(settings, "gtk-decoration-layout") }
+        await settle(editor.window)
+        try require(layout() == "close:", "with the buttons on the left, the narrow editor's are “\(layout())”")
+        note(
+            "sizes: \(widths.joined(separator: ", ")); the narrow editor's buttons “\(ScriptWords.narrowLayout(desktops))”, "
+                + "then “close:”; \(pictures.joined(separator: ", "))")
     }
 }
 

@@ -16,7 +16,9 @@ import ReqlyModel
 /// The rows are slots, the first rule in the first, and so on: as the rules change, each row shows
 /// the rule now in its place, and rows are added or taken away only at the end, so a row is never
 /// put somewhere else, which GTK 4.14 warns of once screen readers have read it, and a switch keeps
-/// the keyboard's focus as its rule changes.
+/// the keyboard's focus as its rule changes. A row with the focus hands it to the row its rule
+/// moves to, as Move Up does, or to the row of the rule a drag or Undo gives it to, before it shows
+/// another rule.
 @MainActor
 final class RuleListPage {
     let kind: RuleKind
@@ -36,6 +38,11 @@ final class RuleListPage {
     /// menu's items.
     let actions: OpaquePointer
     private var menuTarget: UUID?
+    /// The place of the row the menu opened on, for when its rule has gone meanwhile.
+    private var menuPlace = 0
+    /// The rule whose row a change of the page's own, such as a drag, gives the focus, while the
+    /// change is made: a row with the focus hands it straight there as the rules show.
+    private var pendingFocus: UUID?
     /// Whether the switches are being set to the rules, rather than by you.
     private var isShowing = false
     /// The rules of the kind, as the page last showed them.
@@ -110,6 +117,8 @@ final class RuleListPage {
         popover = gtk_popover_menu_new_from_model(cast(menu))
         gtk_popover_set_has_arrow(cast(popover), 0)
         gtk_widget_set_halign(popover, GTK_ALIGN_START)
+        // Edit… brings a script's editor forward.
+        ActivationToken.followKeys(in: popover)
         // GtkBox lets go of every child as it goes, the menu with them.
         gtk_widget_set_parent(popover, holder)
         actions = cast(g_simple_action_group_new())
@@ -128,6 +137,11 @@ final class RuleListPage {
             g_object_unref(raw(action))
         }
         gtk_widget_insert_action_group(holder, "rule", cast(actions))
+        // As the menu goes, GTK gives the focus to the first of its parents that takes it, the
+        // page's scroll pane, as the list's box takes none, so the row the menu was on takes it
+        // back. GTK says the menu closed before it runs the item chosen, so an item that moves the
+        // focus does so after, and Edit's dialog gives it back to the row.
+        connect(popover, "closed") { [weak self] in self?.menuClosed() }
 
         connect(switchRow, "notify::active") { [weak self] in
             guard let self, !isShowing else { return }
@@ -157,18 +171,36 @@ final class RuleListPage {
         let mine = rules.set.rules.filter { $0.kind == kind }
         guard mine != shown || slots.count != mine.count else { return }
         shown = mine
+        // The row with the focus, and its rule, read before rows go, so the focus goes with its
+        // rule from a row that's taken away too, rather than out of the list. Screen readers say a
+        // new name of the element with the focus, so that row shows its new rule last, once the
+        // focus has gone with its rule, or to the rule a change of the page's own gives it to.
+        let focusedWidget = gtk_widget_get_root(list).flatMap { gtk_root_get_focus($0) }
+        let focusedRule = slots.first { $0.row == focusedWidget }?.rule.id
         while slots.count > mine.count, let last = slots.popLast() {
             gtk_list_box_remove(cast(list), last.row)
         }
+        let focused = slots.first { $0.row == focusedWidget }
         for (index, rule) in mine.enumerated() {
             if index < slots.count {
                 slots[index].rule = rule
-                fill(slots[index])
+                if slots[index] !== focused {
+                    fill(slots[index])
+                }
             } else {
                 let slot = makeSlot(rule)
                 slots.append(slot)
                 gtk_list_box_append(cast(list), slot.row)
                 fill(slot)
+            }
+        }
+        if let focusedRule {
+            let followed = pendingFocus ?? focusedRule
+            if let moved = slots.first(where: { $0.rule.id == followed }), moved !== focused {
+                gtk_widget_grab_focus(moved.row)
+            }
+            if let focused {
+                fill(focused)
             }
         }
         gtk_widget_set_visible(emptyRow, cBool(mine.isEmpty))
@@ -178,6 +210,7 @@ final class RuleListPage {
     private func fill(_ slot: Slot) {
         let rule = slot.rule
         adw_preferences_row_set_title(cast(slot.row), rule.name)
+        setAccessibleLabel(slot.row, rule.name)
         adw_action_row_set_subtitle(cast(slot.row), rule.match.description)
         gtk_label_set_text(cast(slot.tag), rule.tag)
         setAccessibleLabel(slot.tag, RuleWords.spokenTag(rule.tag, isOn: rule.isOn))
@@ -208,6 +241,10 @@ final class RuleListPage {
         gtk_list_box_row_set_activatable(cast(row), 1)
         adw_action_row_set_subtitle_lines(cast(row), 1)
         gtk_widget_add_css_class(row, "rule-row")
+        // libadwaita has the row labelled by its title, but GTK tells screen readers of no new
+        // name when the title shows another rule, so Orca said the rule the row showed before,
+        // then the new one. The row's own name is told, as `fill` sets it.
+        gtk_accessible_reset_relation(cast(row), GTK_ACCESSIBLE_RELATION_LABELLED_BY)
         let toggle = gtk_switch_new()!
         gtk_widget_set_valign(toggle, GTK_ALIGN_CENTER)
         gtk_widget_set_tooltip_text(toggle, "Use This Rule")
@@ -321,6 +358,7 @@ final class RuleListPage {
     private func openMenu(on slot: Slot, at rect: GdkRectangle) {
         menuTarget = slot.rule.id
         let index = slots.firstIndex { $0 === slot } ?? 0
+        menuPlace = index
         let enabled = [("move-up", index > 0), ("move-down", index < slots.count - 1)]
         for (name, isOn) in enabled {
             g_simple_action_set_enabled(g_action_map_lookup_action(cast(actions), name), cBool(isOn))
@@ -332,7 +370,33 @@ final class RuleListPage {
 
     var isMenuOpen: Bool { gtk_widget_get_visible(popover) != 0 }
 
+    /// The menu's gone: if the focus was in it, or nowhere, the row it was on takes it back, or
+    /// once its rule has gone, the row now in its place, the last, or the kind's switch.
+    private func menuClosed() {
+        guard let window, !window.isClosed, gtk_widget_get_mapped(list) != 0, let root = gtk_widget_get_root(list)
+        else { return }
+        if let focus = gtk_root_get_focus(root), focus != popover, gtk_widget_is_ancestor(focus, popover) == 0 {
+            return
+        }
+        let inItsPlace = slots.indices.contains(menuPlace) ? slots[menuPlace] : slots.last
+        let slot = slots.first { $0.rule.id == menuTarget } ?? inItsPlace
+        gtk_widget_grab_focus(slot?.row ?? switchRow)
+    }
+
     // MARK: - Changes
+
+    /// Makes `change` to the rules. Meanwhile a row with the keyboard's focus hands it straight to
+    /// the row of the rule `id` as they show, rather than first to its own rule's row and then to
+    /// `id`'s, as screen readers would say both.
+    private func changeRules(
+        focusing id: UUID, _ change: @escaping @Sendable (SessionHost) async -> RulesState
+    ) async {
+        pendingFocus = id
+        await window?.changeRules(change)
+        if pendingFocus == id {
+            pendingFocus = nil
+        }
+    }
 
     /// Duplicate: a copy of the rule, "<name> copy", last among its kind's.
     func duplicate(_ id: UUID) {
@@ -353,7 +417,7 @@ final class RuleListPage {
         guard shown.indices.contains(place) else { return }
         Task { [weak self] in
             guard let self else { return }
-            await window?.changeRules { await $0.moveRule(id, to: place) }
+            await changeRules(focusing: id) { await $0.moveRule(id, to: place) }
             // Said once the focus is on the rule's row, which says what it said before, so
             // screen readers hear where it went after the row.
             focus(id) { [weak self] place, count in
@@ -391,7 +455,7 @@ final class RuleListPage {
     func undo(_ rule: Rule, at place: RuleUndo.Place) {
         Task { [weak self] in
             guard let self else { return }
-            await window?.changeRules { session in
+            await changeRules(focusing: rule.id) { session in
                 let now = await session.rules().set
                 await session.setRules(RuleUndo.putBack(rule, at: place, into: now))
                 return await session.rules()
@@ -439,7 +503,7 @@ final class RuleListPage {
         let place = index + (after ? 1 : 0)
         Task { [weak self] in
             guard let self else { return }
-            await window?.changeRules { await $0.moveRule(id, to: place) }
+            await changeRules(focusing: id) { await $0.moveRule(id, to: place) }
             focus(id)
         }
         return true

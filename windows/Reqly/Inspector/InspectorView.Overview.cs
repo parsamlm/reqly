@@ -156,7 +156,7 @@ public sealed partial class InspectorView
     }
 
     /// <summary>What became of a tunnel's encryption: passed through, or a decryption the app refused.</summary>
-    private static string TunnelEncryption(WireDetails shown) => shown.Decryption == "certificateRejected"
+    private static string TunnelEncryption(WireDetails shown) => shown.Decryption is "certificateRejected" or "closedDuringHandshake"
         ? "Reqly tried to decrypt it, but the app's handshake failed"
         : "Encrypted, passed through untouched";
 
@@ -232,6 +232,12 @@ public sealed partial class InspectorView
         }
         var host = shown.Host;
         var isDecrypting = await https.DecryptsAsync(host);
+        if (shown.Decryption == "closedDuringHandshake" && isDecrypting)
+        {
+            // The failure says what happened. An app that hung up during the handshake may well
+            // accept the certificate on its other connections, so there's nothing to suggest.
+            return null;
+        }
         const string Lock = "\uE72E", Unlock = "\uE785", Warning = "\uE7BA";
         (string Text, string Glyph, bool Decrypts) note = (shown.Decryption, isDecrypting) switch
         {

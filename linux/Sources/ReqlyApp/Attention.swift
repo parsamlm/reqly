@@ -221,10 +221,16 @@ extension App {
 
     /// The notification for `attention`, whose default action shows it. A test run, which has no
     /// notification server, writes what it would notify to its log instead: GLib warns when it
-    /// can't send one, and the self-check fails on GLib's warnings.
+    /// can't send one, and the self-check fails on GLib's warnings. Where nobody serves GTK's
+    /// notifications, Reqly sends to the desktop's server itself: see ``NotificationServer``.
     func sendNotification(_ attention: Attention) {
         if options.isTestRun {
             AppLog.write("notification: \(attention.title). \(attention.body)")
+            notified.append(attention)
+            return
+        }
+        if let desktop = chooseNotificationServer() {
+            desktop.send(attention)
             notified.append(attention)
             return
         }
@@ -247,9 +253,41 @@ extension App {
     private func withdrawNotification(_ id: String) {
         guard notified.contains(where: { $0.id == id }) else { return }
         notified.removeAll { $0.id == id }
-        if !options.isTestRun {
+        if let desktopNotifications {
+            desktopNotifications.withdraw(id)
+        } else if !options.isTestRun {
             g_application_withdraw_notification(cast(application), id)
         }
+    }
+
+    /// Chooses who sends the notifications, as the first goes, as GLib chooses its way then: the
+    /// desktop's server, which Reqly sends to itself, where nobody serves GTK's notifications
+    /// outside a sandbox, or nil for GLib.
+    private func chooseNotificationServer() -> DesktopNotifications? {
+        if notificationServer == nil {
+            let environment = ProcessInfo.processInfo.environment
+            // With no session bus, GLib's, which can't send either, and GLib's too when the bus
+            // doesn't say whether GTK's server runs, as GLib then chooses its way as it always has.
+            let gtkServerRuns = sessionBus.flatMap {
+                DesktopNotifications.nameHasOwner("org.gtk.Notifications", on: $0)
+            }
+            let server = NotificationServer.choose(
+                gtkServerRuns: gtkServerRuns ?? true, environment: environment,
+                isSandboxed: NotificationServer.isSandboxed(environment: environment))
+            notificationServer = server
+            if server == .freedesktop, let sessionBus {
+                let appID = string(g_application_get_application_id(cast(application))) ?? Self.id
+                desktopNotifications = DesktopNotifications(connection: sessionBus, desktopEntry: appID) {
+                    [weak self] attention in self?.runNotificationAction(attention)
+                }
+            }
+        }
+        return desktopNotifications
+    }
+
+    /// Runs `attention`'s notification's default action, as GLib runs a GNotification's.
+    func runNotificationAction(_ attention: Attention) {
+        g_action_group_activate_action(cast(application), attention.action, attention.actionTarget())
     }
 
     /// Withdraws every notification still standing, as Reqly quits: the request held or the

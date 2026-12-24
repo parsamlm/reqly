@@ -101,8 +101,8 @@ import Testing
         let copy = BesideTheFile.copy(for: target)
         #expect(copy.deletingLastPathComponent() == target.deletingLastPathComponent())
         #expect(copy.lastPathComponent.hasPrefix(".reqly-save-") && copy.lastPathComponent.utf8.count == 48)
+        try BesideTheFile.make(copy, for: target)
         try Data("new".utf8).write(to: copy)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: copy.path)
         try BesideTheFile.replace(target, with: copy)
         #expect(try Data(contentsOf: target) == Data("new".utf8))
         #expect((try FileManager.default.attributesOfItem(atPath: target.path)[.posixPermissions] as? Int) == 0o640)
@@ -110,11 +110,70 @@ import Testing
 
         let fresh = folder.appending(path: "Fresh.har")
         let another = BesideTheFile.copy(for: fresh)
+        try BesideTheFile.make(another, for: fresh)
         try Data("fresh".utf8).write(to: another)
         try BesideTheFile.replace(fresh, with: another)
         #expect(try Data(contentsOf: fresh) == Data("fresh".utf8))
         #expect(throws: (any Error).self) { try BesideTheFile.replace(fresh, with: another) }
     }
+
+    /// The copy an export writes into starts empty, with the old file's mode, so it's never
+    /// readable by more people than the old file while it's written, yet always yours to write,
+    /// and with the old file's group when it's one you may give; a new file's copy gets the
+    /// umask's, as HARWriter's own file did. A copy that's there already isn't made again. The
+    /// umask may take more away, and other tests in this process change it for a moment as they
+    /// run, so a mode is checked for what it mustn't have and what it must.
+    @Test func makesTheCopyAsPrivateAsTheOldFile() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "reqly-beside-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        // No more than `most`, and yours to read and write.
+        func hasAtMost(_ most: mode_t, _ file: URL) -> Bool {
+            let mode = status(of: file).st_mode & 0o777
+            return mode & ~most == 0 && mode & 0o600 == 0o600
+        }
+        func status(of file: URL) -> stat {
+            var info = stat()
+            #expect(stat(file.path, &info) == 0)
+            return info
+        }
+        for (old, made) in [(0o640, 0o640), (0o600, 0o600), (0o444, 0o644), (0o604, 0o604)] as [(mode_t, mode_t)] {
+            let target = folder.appending(path: "Old \(String(old, radix: 8)).har")
+            try Data("an older HAR file".utf8).write(to: target)
+            #expect(chmod(target.path, old) == 0)
+            let copy = BesideTheFile.copy(for: target)
+            try BesideTheFile.make(copy, for: target)
+            #expect(hasAtMost(made, copy), "\(String(status(of: copy).st_mode & 0o777, radix: 8))")
+            #expect(try Data(contentsOf: copy).isEmpty)
+            #expect(throws: (any Error).self) { try BesideTheFile.make(copy, for: target) }
+        }
+        let fresh = folder.appending(path: "Fresh.har")
+        let copy = BesideTheFile.copy(for: fresh)
+        try BesideTheFile.make(copy, for: fresh)
+        #expect(hasAtMost(0o666, copy), "\(String(status(of: copy).st_mode & 0o777, radix: 8))")
+
+        if let group = Self.anotherGroup {
+            let shared = folder.appending(path: "Shared.har")
+            try Data("an older HAR file".utf8).write(to: shared)
+            #expect(chown(shared.path, uid_t(bitPattern: -1), group) == 0)
+            let copy = BesideTheFile.copy(for: shared)
+            try BesideTheFile.make(copy, for: shared)
+            #expect(status(of: copy).st_gid == group)
+        }
+    }
+
+    /// A group other than yours that you may give a file: any, as root, such as Debian's and
+    /// Ubuntu's nogroup, or another you're in.
+    private static let anotherGroup: gid_t? = {
+        if geteuid() == 0 {
+            return 65534
+        }
+        let count = getgroups(0, nil)
+        guard count > 0 else { return nil }
+        var groups = [gid_t](repeating: 0, count: Int(count))
+        let listed = getgroups(count, &groups)
+        return groups.prefix(Int(max(listed, 0))).first { $0 != getegid() }
+    }()
 
     /// An edited body takes the original's line ends throughout, a lone \r counting as one.
     @Test func keepsTheOriginalsLineEnds() {
@@ -143,6 +202,37 @@ import Testing
         #expect(ComposerWords.binaryBody(4, locale: english) == "This body isn't text: 4 bytes. It's sent as it was.")
         #expect(ComposerWords.binaryBody(1, locale: english) == "This body isn't text: 1 byte. It's sent as it was.")
         #expect(ComposerWords.binaryBody(12871, locale: english).contains("12,871 bytes"))
+    }
+
+    /// The composer's window title, which Orca says each time it changes, waits while you type in
+    /// the URL and follows once you stop; the header bar's follows each key; neither changes to
+    /// the words it has.
+    @Test func letsTheWindowsTitleWaitWhileYouType() {
+        var titles = ComposerTitles()
+        let opened = titles.show("New Request", typing: false)
+        #expect(opened.header && opened.window && titles.window == "New Request")
+        // Each key in the URL: the header bar's title follows, and the window's waits.
+        let typed = titles.show("GET /d", typing: true)
+        #expect(typed.header && !typed.window && titles.header == "GET /d" && titles.window == "New Request")
+        let more = titles.show("GET /data", typing: true)
+        #expect(more.header && !more.window)
+        // A key that leaves the title as it was, as "https://a" and "https://ab" are both New
+        // Request, changes neither.
+        let same = titles.show("GET /data", typing: true)
+        #expect(!same.header && !same.window)
+        // Once you stop, the window's follows, once.
+        let stopped = titles.settle()
+        #expect(stopped && titles.window == "GET /data")
+        let again = titles.settle()
+        #expect(!again)
+        // A change while you're not typing, such as the method's, shows in both at once.
+        let method = titles.show("POST /data", typing: false)
+        #expect(method.header && method.window && titles.window == "POST /data")
+        // Typed back to the window's own title, there's nothing to follow.
+        _ = titles.show("POST /dat", typing: true)
+        _ = titles.show("POST /data", typing: true)
+        let typedBack = titles.settle()
+        #expect(!typedBack && titles.window == "POST /data")
     }
 
     /// A body is text to edit when it's UTF-8 without a NUL, which a text buffer would end at: a

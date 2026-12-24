@@ -4,7 +4,7 @@ import GtkBinding
 /// A banner for a state that lasts, such as a request a breakpoint holds, a device that waits to be
 /// let in, or a rules file's or the connections' problem: an AdwBanner under a header bar. Screen
 /// readers hear its words once, as it shows or as they change, rather than each time it's drawn
-/// or laid out again.
+/// or laid out again, and only while its window is the one you're in.
 @MainActor
 final class Banner {
     let widget: Widget
@@ -23,7 +23,12 @@ final class Banner {
     var isShowing: Bool { title != nil }
 
     /// Shows `title`, with a button named `button`, such as Show or Review…, that runs `onButton`,
-    /// or none. Screen readers hear `title` as it shows, and again only once it has changed.
+    /// or none. Screen readers hear `title` as it shows, and again only once it has changed, while
+    /// its window is the active one. Behind the window you're in, it says nothing: what needs you
+    /// comes as a toast in that window, or as a notification, which the live window's banners
+    /// would only say again, a paused request twice more. Nor are its words said once you come to
+    /// its window, unless they change: you heard them from the toast, whose Show brings you there,
+    /// or you find them there, as a problem the Rules window shows while you're in another window.
     func show(_ title: String, button: String? = nil, onButton: (@MainActor () -> Void)? = nil) {
         self.onButton = onButton
         adw_banner_set_button_label(cast(widget), button)
@@ -32,7 +37,11 @@ final class Banner {
         adw_banner_set_title(cast(widget), title)
         adw_banner_set_revealed(cast(widget), 1)
         // From its window, as GTK says nothing from a widget that's only now coming into view.
-        announce(gtk_widget_get_root(widget).map { cast($0) as Widget } ?? widget, title)
+        if let window = gtk_widget_get_root(widget).map({ cast($0) as Widget }),
+            gtk_window_is_active(cast(window)) != 0
+        {
+            announce(window, title)
+        }
     }
 
     /// Hides it. Shown again, it's heard again.

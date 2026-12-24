@@ -6,8 +6,23 @@ import GtkBinding
 // device that waits asks, which the live window's banner, a toast or the notification opens with
 // Review….
 
+extension App {
+    /// Devices: the Devices window, brought to the front while it's open, which it is only while
+    /// the live window shows, or else made, with the live window shown first. Not both brought
+    /// forward, as Show Rules isn't: see ``showRules(on:)``. While Reqly quits, nothing.
+    func showDevices() {
+        guard !isQuitting else { return }
+        if let devices = devicesWindow {
+            devices.present()
+        } else {
+            presentLive()?.showDevices()
+        }
+    }
+}
+
 extension MainWindow {
-    /// Devices, with the live window shown: the Devices window, made the first time, over it.
+    /// Devices, with the live window shown: the Devices window, made the first time, which
+    /// belongs to it.
     func showDevices() {
         if let devices = app.devicesWindow {
             devices.present()
@@ -81,7 +96,7 @@ final class DeviceQuestion {
         }
         let question = DeviceQuestion(device: device, window: window)
         shown = question
-        adw_dialog_present(cast(question.alert), window.window)
+        presentHeard(question.alert, over: window.window)
     }
 
     private init(device: AppModel.WaitingDevice, window: MainWindow) {
@@ -114,6 +129,7 @@ final class DeviceQuestion {
         adw_alert_dialog_set_response_appearance(cast(alert), "allow", ADW_RESPONSE_SUGGESTED)
         adw_alert_dialog_set_default_response(cast(alert), "allow")
         adw_alert_dialog_set_close_response(cast(alert), "dont-allow")
+        nameAlert(alert)
         // The dialog keeps the question until it has closed and answered.
         let kept = Unmanaged.passRetained(self)
         connect(alert, "response") { [weak self] (arguments: Arguments) in

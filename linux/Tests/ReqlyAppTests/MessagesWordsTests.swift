@@ -54,6 +54,9 @@ import Testing
         #expect(MessagesWords.row(Self.messages[2]) == "Received binary, 00 01 fe ff")
         #expect(MessagesWords.row(Self.messages[3]) == "Sent ping, are you there")
         #expect(MessagesWords.row(Self.messages[4]) == "Received close, 1000 Normal · bye")
+        // Its place among the rows shown, counted from 1.
+        #expect(MessagesWords.place(0, of: 5, locale: english) == "1 of 5")
+        #expect(MessagesWords.place(2_499, of: 12_000, locale: english) == "2,500 of 12,000")
         #expect(MessagesWords.kind(.pong) == "Pong")
         #expect(MessagesWords.arrow(.sent) == "Sent by the app")
         #expect(MessagesWords.arrow(.received) == "Received from the server")

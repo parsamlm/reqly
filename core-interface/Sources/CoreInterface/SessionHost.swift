@@ -212,7 +212,7 @@ public actor SessionHost {
         do {
             let listening = try await capture.start(port: port)
             // Reverse proxies listen while Reqly captures, unless their ports are taken.
-            reverseProxyProblems = await capture.reverseProxyProblems.mapValues(\.message)
+            reverseProxyProblems = reverseProxyWords(await capture.reverseProxyProblems)
             return listening
         } catch CaptureError.portInUse(let port) {
             throw Problem(.portInUse, "Another app already uses port \(port).")
@@ -604,8 +604,9 @@ public actor SessionHost {
 
     /// The rows the list shows that a HAR file can hold, in order, and how many it shows that it
     /// can't: encrypted connections, whose requests can't be read. Export as HAR counts them, and
-    /// passes `readable` to ``exportHAR(to:ids:includesResponseBodies:hidesSecrets:creatorVersion:)``,
-    /// so its progress counts what it writes.
+    /// passes `readable` to
+    /// ``exportHAR(to:ids:includesResponseBodies:hidesSecrets:creatorVersion:intoExistingFile:)``, so
+    /// its progress counts what it writes.
     public func exportRows() -> (readable: [ExchangeID], encrypted: Int) {
         let readable = list.rows.filter { list.summary($0)?.kind == .http }
         return (readable, list.rows.count - readable.count)
@@ -614,10 +615,11 @@ public actor SessionHost {
     /// Writes exchanges to a HAR file, these or with none the list as it shows, in order, and
     /// says how many it wrote. It sends `exportProgress` events as it goes. Encrypted connections
     /// are left out, since their requests can't be read. Cancelling its task stops it, and the
-    /// half-written file is deleted, as it is when writing fails.
+    /// half-written file is deleted, as it is when writing fails. With `intoExistingFile`, it
+    /// writes into the file that's at `url`, as the Linux app makes it, rather than a new one.
     public func exportHAR(
         to url: URL, ids: [ExchangeID]? = nil, includesResponseBodies: Bool = true, hidesSecrets: Bool = true,
-        creatorVersion: String
+        creatorVersion: String, intoExistingFile: Bool = false
     ) async throws(Problem) -> Int {
         let ids = ids ?? list.rows
         let options = HARWriter.Options(includesResponseBodies: includesResponseBodies, hidesSecrets: hidesSecrets)
@@ -625,7 +627,8 @@ public actor SessionHost {
         await capture.flush()
         var exported = 0
         do {
-            let writer = try HARWriter(url: url, options: options, creatorVersion: creatorVersion)
+            let writer = try HARWriter(
+                url: url, options: options, creatorVersion: creatorVersion, intoExistingFile: intoExistingFile)
             for (done, id) in ids.enumerated() {
                 try Task.checkCancellation()
                 if let exchange = await capture.exchange(id), exchange.kind == .http {
@@ -878,7 +881,7 @@ public actor SessionHost {
 
     /// The connection settings, with why each reverse proxy that's on isn't listening.
     public func connections() async -> ConnectionsState {
-        reverseProxyProblems = await capture.reverseProxyProblems.mapValues(\.message)
+        reverseProxyProblems = reverseProxyWords(await capture.reverseProxyProblems)
         return connectionsState
     }
 
@@ -954,8 +957,7 @@ public actor SessionHost {
     ) -> String? {
         let lowest = system.lowestPort()
         if let number = Int(port.trimmingCharacters(in: .whitespaces)), number >= 1, number < lowest {
-            let floor = String(lowest)
-            return "Linux lets only administrators use ports below \(floor). Choose \(floor) or above."
+            return ProxyServer.ReverseProxyProblem.belowLowestPort(lowest)
         }
         return proxy.problem(port: port, proxyPort: proxyPort, among: proxies)
     }
@@ -1052,8 +1054,15 @@ public actor SessionHost {
 
     /// Gives the session the reverse proxies, which listen while it captures, and keeps why any can't.
     private func applyReverseProxies() async {
-        reverseProxyProblems = await capture.setReverseProxies(connectionsBook.contents.reverseProxies)
-            .mapValues(\.message)
+        let problems = await capture.setReverseProxies(connectionsBook.contents.reverseProxies)
+        reverseProxyProblems = reverseProxyWords(problems)
+    }
+
+    /// Why reverse proxies that are on aren't listening, in words: a port the system refused, as
+    /// it's below the lowest one it lets an app use, is told as the editor tells it.
+    private func reverseProxyWords(_ problems: [UUID: ProxyServer.ReverseProxyProblem]) -> [UUID: String] {
+        let lowest = system.lowestPort()
+        return problems.mapValues { $0.message(lowestPort: lowest) }
     }
 
     /// The hosts a certificate is for, as typed, or what's wrong with them.
@@ -1401,14 +1410,18 @@ public actor SessionHost {
         let list: TrafficList
         var scopes: [String: TrafficList.Scope] = ["all": .all, "pinned": .pinned]
 
-        mutating func row(_ scope: TrafficList.Scope, _ name: String, path: String? = nil) -> Sidebar.Row {
+        mutating func row(
+            _ scope: TrafficList.Scope, _ name: String, path: String? = nil, bundleID: String? = nil
+        ) -> Sidebar.Row {
             let key = SessionHost.key(scope)
             scopes[key] = scope
-            return Sidebar.Row(key: key, name: name, count: list.count(of: scope), path: path)
+            return Sidebar.Row(key: key, name: name, count: list.count(of: scope), path: path, bundleID: bundleID)
         }
 
         mutating func apps(on device: DeviceChoice) -> [Sidebar.Row] {
-            (list.appsByDevice[device] ?? []).map { row(.source($0, on: device), $0.name, path: $0.path) }
+            (list.appsByDevice[device] ?? []).map {
+                row(.source($0, on: device), $0.name, path: $0.path, bundleID: $0.bundleID)
+            }
         }
     }
 

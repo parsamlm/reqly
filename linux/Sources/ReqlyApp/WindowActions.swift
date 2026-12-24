@@ -12,7 +12,8 @@ extension MainWindow {
     /// copy the request shown's URL and a cURL command; Ctrl+W closes a file's window, but not the
     /// live one, which only its close button hides. F10 opens the main menu that shows, as its
     /// button is GTK's primary menu, and Escape goes back, in its own order: see ``escape()``.
-    /// While a dialog shows over the window, they wait.
+    /// While a dialog shows over the window, they wait, but for Ctrl+W, which closes Keyboard
+    /// Shortcuts.
     func addActions() {
         add("toggle-sidebar", accelerator: "F9") { [weak self] in self?.toggleSidebar() }
         add("search", accelerator: "<Control>f") { [weak self] in self?.openSearch() }
@@ -22,7 +23,10 @@ extension MainWindow {
         exportAction = add("export-har", accelerator: "<Shift><Control>e") { [weak self] in
             self?.exportHAR(selecting: self?.details.shown)
         }
-        let close = add("close", accelerator: "<Control>w") { [weak self] in
+        // Behind Keyboard Shortcuts, Ctrl+W closes it, as it does over the windows where the dialog
+        // gets the key itself.
+        let close = add("close", accelerator: "<Control>w", behindADialog: ShortcutsDialog.close(ifItIs:)) {
+            [weak self] in
             guard let self else { return }
             app.closeWindow(self)
         }
@@ -73,6 +77,10 @@ extension MainWindow {
             } else if held == GDK_ALT_MASK.rawValue, self.isBack(key) {
                 arguments.returns(self.goBack())
             }
+        }
+        // The key that chose an entry of the main menu goes up here, once the menu has gone.
+        connect(keys, "key-released") { (arguments: Arguments) in
+            ActivationToken.keyWentUp(arguments.uint(2))
         }
         gtk_widget_add_controller(window, keys)
     }
@@ -212,13 +220,22 @@ extension MainWindow {
     }
 
     /// Adds the action `win.<name>`, which runs `body`, with its keyboard shortcut, and gives it.
+    /// While a dialog shows over the window, it runs `behindADialog` with the dialog instead, if
+    /// it's given.
     @discardableResult
-    private func add(_ name: String, accelerator: String, _ body: @escaping @MainActor () -> Void) -> OpaquePointer {
+    private func add(
+        _ name: String, accelerator: String, behindADialog: (@MainActor (Widget) -> Void)? = nil,
+        _ body: @escaping @MainActor () -> Void
+    ) -> OpaquePointer {
         let action = g_simple_action_new(name, nil)!
         connect(action, "activate") { [weak self] in
+            guard let self else { return }
             // While a dialog shows over the window, its keys wait, as the others' do in their own
             // handlers.
-            guard let self, visibleDialog(over: window) == nil else { return }
+            if let dialog = visibleDialog(over: window) {
+                behindADialog?(dialog)
+                return
+            }
             body()
         }
         g_action_map_add_action(cast(window), cast(action))

@@ -30,6 +30,7 @@ extension SelfCheck {
                 ("the list of rules", { try await self.checkRuleList(traffic) }),
                 ("Overview's rules", { try await self.checkOverviewsRules(traffic) }),
                 ("a rule from a request", { try await self.checkRulesFromRequests(traffic) }),
+                ("a script chosen by keys", { try await self.checkScriptByKeys(traffic) }),
                 ("a rule asked for while editing", { try await self.checkRuleWhileEditing(traffic) }),
                 ("the rules file", { try await self.checkRulesFile() }),
                 ("a narrow Rules window", { try await self.checkNarrowRules() }),
@@ -74,9 +75,7 @@ extension SelfCheck {
         await settle(rules.window)
         let title = string(gtk_window_get_title(cast(rules.window))) ?? ""
         try require(title == "Rules", "the Rules window's title is “\(title)”")
-        try require(
-            gtk_window_get_transient_for(cast(rules.window)) == window.window,
-            "the Rules window isn't over the live window")
+        try require(belongs(rules.window, to: window.window), "the Rules window doesn't belong to the live window")
         let kinds = RulesCheckKit.words(in: rules.kindList)
         try require(kinds == RuleKind.allCases.map(\.title), "the Rules window's kinds are \(kinds)")
         try require(rules.kind == .breakpoint, "the Rules window opened on \(rules.kind)")
@@ -91,11 +90,12 @@ extension SelfCheck {
         rules.choose(.breakpoint, showingPage: true)
         await settle(rules.window)
         try await picturesInBothStyles("rules", of: rules.window, settling: rules.window)
-        note("the Rules window: “\(title)”, over the live window, \(kinds.joined(separator: ", "))")
+        note("the Rules window: “\(title)”, the live window's, \(kinds.joined(separator: ", "))")
     }
 
     /// Turning on a kind with no rules opens the Rules window on it, from the Rules menu's switch;
-    /// Slow Network doesn't, as it has no rules.
+    /// turned off there with the focus on its switch, screen readers hear only the switch say so;
+    /// Slow Network doesn't open it, as it has no rules.
     private func checkKindWithNoRules() async throws {
         if let rules = app.rulesWindow {
             gtk_window_close(cast(rules.window))
@@ -109,9 +109,27 @@ extension SelfCheck {
         await settle(rules.window)
         let page = try present(rules.pages[.mapLocal], "there's no Map Local page")
         try require(adw_switch_row_get_active(cast(page.switchRow)) != 0, "Map Local's switch is off on its page")
-        activate("map-local")
+        // With the keyboard's focus on the kind's switch, which says its own state as it turns, its
+        // entry in the Rules menu, or its shortcut, says nothing more.
+        try FakeInput.focus(rules.window)
+        gtk_widget_grab_focus(page.switchRow)
+        try await until("the focus on Map Local's switch, in the Rules window in front") {
+            rules.hasFocus(onSwitchOf: .mapLocal)
+        }
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 60, children: 60)
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            activate("map-local")
+            try? await until("Map Local to turn off") { self.model.rules?.set.kindsOn.contains(.mapLocal) == false }
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
         try await until("Map Local to turn off") { self.model.rules?.set.kindsOn.contains(.mapLocal) == false }
         try await until("its switch to say so") { adw_switch_row_get_active(cast(page.switchRow)) == 0 }
+        let off = RuleWords.switched(.mapLocal, isOn: false, network: model.rules?.set.network ?? NetworkConditions())
+        let said = heard.compactMap(\.detail)
+        try require(!said.contains(off), "with the focus on Map Local's switch, screen readers heard \(said)")
         gtk_window_close(cast(rules.window))
         try await until("the Rules window to close") { self.app.rulesWindow == nil }
         activate("slow-network")
@@ -122,7 +140,9 @@ extension SelfCheck {
         try await until("Slow Network to turn off") {
             self.model.rules?.set.kindsOn.contains(.slowNetwork) == false
         }
-        note("Map Local, turned on with no rules, opened the Rules window on it; Slow Network didn't")
+        note(
+            "Map Local, turned on with no rules, opened the Rules window on it, and off with the focus on its "
+                + "switch said nothing more; Slow Network didn't open it")
     }
 
     // MARK: - Each kind
@@ -206,6 +226,24 @@ extension SelfCheck {
         await settle(window)
     }
 
+    /// The rows of `titles`, which choose one of them, as screen readers have them once `chosen`
+    /// is chosen: radio buttons called by their titles, in order, the chosen one checked, with no
+    /// check box, and their `checks` no Tab stops of their own. Gives them in a line, for a note.
+    func requireChoiceRows(_ titles: [String], chosen: String, checks: [Widget]) async throws -> String {
+        try require(
+            checks.count == titles.count && checks.allSatisfy { gtk_widget_get_can_focus($0) == 0 },
+            "the checks of “\(titles.joined(separator: "”, “"))” are Tab stops of their own")
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 70, children: 200)
+        let rows = try await AccessibilityTree.read(depth: 70, children: 200).nodes.filter {
+            ["radio button", "check box"].contains($0.role) && titles.contains($0.name)
+        }
+        let said = rows.map { "\($0.role) “\($0.name)”" + ($0.has("checked") ? ", checked" : "") }
+        let expected = titles.map { "radio button “\($0)”" + ($0 == chosen ? ", checked" : "") }
+        try require(said == expected, "screen readers have the choices as \(said)")
+        return said.joined(separator: "; ")
+    }
+
     /// Map Local from a file, Block with a status and by closing, Map Remote and Rewrite, each made
     /// in its editor and fetched through Reqly; Breakpoint's choices; Scripts' editor.
     private func checkEachKind(_ traffic: Traffic) async throws {
@@ -270,6 +308,9 @@ extension SelfCheck {
         let status = try present(editor.kindRows["block-status"], "Block has no Status")
         gtk_check_button_set_active(cast(editor.kindRows["closing"]), 1)
         try await until("the status to turn off") { gtk_widget_get_sensitive(status) == 0 }
+        let ways = try await requireChoiceRows(
+            [RuleWords.withAStatus, RuleWords.byClosing], chosen: RuleWords.byClosing,
+            checks: [editor.kindRows["with-status"], editor.kindRows["closing"]].compactMap { $0 })
         try await picturesInBothStyles("rule-editor-block", of: rules.window, settling: rules.window)
         _ = try await save(editor, in: rules, kind: .block)
         do {
@@ -278,7 +319,7 @@ extension SelfCheck {
         } catch is Loopback.Failed {}
         note(
             "Block: “\(blocked.name)”, 451 typed, then Ctrl+Return, answered 451, and the closing one closed the "
-                + "connection")
+                + "connection; its ways, as screen readers have them: \(ways)")
 
         // Map Remote, to another of the server's paths, the query kept.
         (rules, editor) = try await newRuleEditor(.mapRemote)
@@ -333,7 +374,7 @@ extension SelfCheck {
         try require(
             model.rules?.set.rules.contains { $0.kind == .breakpoint } == false, "Escape saved the breakpoint")
 
-        // Scripts have an editor of their own, a window over the Rules window: the scripts part
+        // Scripts have an editor of their own, a window of the Rules window's: the scripts part
         // checks it.
         let scripts = try await openRules(on: .script)
         emit(raw(scripts.addButton), "clicked")
@@ -351,8 +392,9 @@ extension SelfCheck {
 
     // MARK: - The list
 
-    /// On Block's page: each rule's row; its switch; Duplicate; Move Up; a drag; Delete with Undo,
-    /// a change made before Undo kept; Enter edits; the rows as screen readers have them.
+    /// On Block's page: each rule's row; its switch; its menu, which gives the focus back to the
+    /// row as Escape closes it; Duplicate; Move Up; a drag; Delete with Undo, a change made before
+    /// Undo kept; Enter edits; the rows as screen readers have them.
     private func checkRuleList(_ traffic: Traffic) async throws {
         let rules = try await openRules(on: .block)
         let page = try present(rules.pages[.block], "there's no Block page")
@@ -394,6 +436,18 @@ extension SelfCheck {
         try await until("the first rule's menu items to be on, but Move Up") {
             self.menuItemsOn(page) == ["Edit…", "Duplicate", "Move Down", "Delete"]
         }
+        // Escape closes it, and the row has the focus again.
+        try FakeInput.press("Escape", in: rules.window)
+        try await until("Escape to close the row's menu") { !page.isMenuOpen }
+        await settle(rules.window)
+        try require(
+            gtk_root_get_focus(cast(rules.window)).map { $0 == page.slots[0].row } ?? false,
+            "once Escape closed the row's menu, its row doesn't have the focus")
+        try FakeInput.press("Shift_L", "F10", in: rules.window)
+        try await until("Shift+F10 to open the row's menu again") { page.isMenuOpen }
+        try await until("the first rule's menu items to be on again, but Move Up") {
+            self.menuItemsOn(page) == ["Edit…", "Duplicate", "Move Down", "Delete"]
+        }
         gtk_widget_activate(try menuItem("Duplicate", of: page))
         try await until("Duplicate to add a copy") { names() == [blocked, closed, "\(blocked) copy"] }
         try await until("the menu to close") { !page.isMenuOpen }
@@ -407,7 +461,8 @@ extension SelfCheck {
         // GTK tells screen readers of an element only once they've read it, as Orca has.
         _ = try await AccessibilityTree.read(depth: 60, children: 200)
         let moveUp = try menuItem("Move Up", of: page)
-        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 4) {
+        let kinds = ["object:announcement", "object:property-change:accessible-name"]
+        let heard = try await AccessibilityTree.events(kinds, seconds: 4) {
             // The reader takes a moment to start listening.
             try? await Task.sleep(for: .milliseconds(1500))
             gtk_widget_activate(moveUp)
@@ -417,17 +472,36 @@ extension SelfCheck {
         let moved = RuleWords.moved(place: 2, of: 3)
         try require(
             heard.contains { $0.detail == moved }, "Move Up didn't say “\(moved)”: \(heard.compactMap(\.detail))")
+        // The two rows that swapped rules tell screen readers their new names, as libadwaita's
+        // titles alone don't.
+        let renamed = heard.filter { $0.type == kinds[1] && $0.role == "list item" }.compactMap(\.detail)
+        try require(
+            renamed.contains("\(blocked) copy") && renamed.contains(closed),
+            "as Move Up swapped two rows' rules, screen readers heard them named \(renamed)")
         try await until("the menu to close") { !page.isMenuOpen }
         try await until("the copy's row to keep the focus") {
             gtk_root_get_focus(cast(rules.window)).map { $0 == page.slots[1].row } ?? false
         }
 
-        // A drag: the closing rule, onto the top half of the first row, goes first.
+        // A drag: the closing rule, onto the top half of the first row, goes first. The copy's row
+        // has the focus, which goes straight to the dragged rule's row, not first after the copy
+        // to the last row, which screen readers would say too.
         await settle(rules.window)
+        var focusMoves: [Widget?] = []
+        let watch = connect(rules.window, "notify::focus-widget") {
+            focusMoves.append(gtk_root_get_focus(cast(rules.window)))
+        }
         try FakeInput.drag(page.slots[2].row, to: page.slots[0].row, at: 0.25)
         try await until("the drag to move the closing rule first", seconds: 5) {
             names() == [closed, blocked, "\(blocked) copy"]
         }
+        try await until("the dragged rule's row to have the focus") {
+            gtk_root_get_focus(cast(rules.window)).map { $0 == page.slots[0].row } ?? false
+        }
+        g_signal_handler_disconnect(raw(rules.window), watch)
+        try require(
+            !focusMoves.contains { $0 == page.slots[2].row },
+            "as the drag moved the copy's rule, the focus went with it to the last row first")
         note("rows: the switch, Duplicate, Move Up and a drag: \(names())")
 
         // Delete, with the Delete key, then a change, then Undo, which puts it back where it was.
@@ -478,6 +552,12 @@ extension SelfCheck {
                 + rows.map { "“\($0.name)”, described by \($0.relations["described-by"] ?? [])" }.joined(
                     separator: "; "))
         try require(rows.count >= 3, "screen readers have \(rows.count) rule rows with what they match")
+        // Each row's name is its rule's, its own rather than its title's, which libadwaita labels
+        // it by.
+        try require(
+            Set(names()).isSubset(of: rows.map(\.name)) && rows.allSatisfy { $0.relations["labelled-by"] == nil },
+            "screen readers have the rule rows named \(rows.map(\.name)), labelled by "
+                + "\(rows.compactMap { $0.relations["labelled-by"] })")
         let heardOff = rows.filter { $0.relations["described-by"]?.last?.hasSuffix(". Off") == true }.map(\.name)
         try require(heardOff == [closed], "the rows screen readers hear as off are \(heardOff), not the closing rule's")
         let switches = tree.nodes.filter { $0.name == "Use This Rule" }
@@ -605,8 +685,8 @@ extension SelfCheck {
         try await until("the Rules window to close") { self.app.rulesWindow == nil }
         await settle()
         try FakeInput.press("Control_L", "Alt_L", "r", in: file.window)
-        try await until("Ctrl+Alt+R in a file's window to show Rules over the live window") {
-            self.app.rulesWindow.map { gtk_window_get_transient_for(cast($0.window)) == self.window.window } ?? false
+        try await until("Ctrl+Alt+R in a file's window to show the live window's Rules window") {
+            self.app.rulesWindow.map { self.belongs($0.window, to: self.window.window) } ?? false
         }
         await settle()
         let fileSession = try present(file.model.session, "the file has no session")
@@ -632,6 +712,106 @@ extension SelfCheck {
                 + "answer with, as ~/Responses/json.json, 200, application/json; Ctrl+Alt+R in a file's window showed "
                 + "Rules; on Mac 1.0.reqly's request, "
                 + "\(host)\(saved.path) in the live Rules window, with nothing to save")
+    }
+
+    /// Add Rule ▸ Script… chosen by Enter in a request's menu in the live window, with the Rules
+    /// window open behind it: nothing comes forward while Enter is down, though the menu has gone,
+    /// and once it's up, the Rules window does, and the new script editor over it, in front.
+    /// GNOME 46 takes a token that names a key's release there, but not its press, which went to
+    /// the menu.
+    private func checkScriptByKeys(_ traffic: Traffic) async throws {
+        let session = try await session()
+        let summary = try await newestRequest(session) { $0.path == "/json" && $0.port == traffic.server.port }
+        let rules = try await openRules(on: .mapLocal)
+        let window = window
+        let list = window.list
+        let editors = Set(app.scriptEditors.map { ObjectIdentifier($0) })
+        let newEditor = { self.app.scriptEditors.first { !editors.contains(ObjectIdentifier($0)) && !$0.isGone } }
+        // In front of the Rules window, after the file dialog of Add Rule ▸ Map Local….
+        try await bringToTheFront(window)
+        adw_navigation_split_view_set_show_content(window.inner, 0)
+        list.select(id: summary.id)
+        try await until("the request to be chosen", seconds: 3) { list.selected == summary.id }
+        _ = list.focusSelection()
+        try await until("its row to have the focus", seconds: 3) {
+            list.rowWidget(of: summary.id).map { row in self.focusWidget.map { window.isInside($0, row) } ?? false }
+                ?? false
+        }
+        try FakeInput.press("Menu", in: window.window)
+        try await until("the Menu key to open the request's menu", seconds: 3) { list.menu.isOpen }
+        await settle()
+        let entry = { (text: String) in
+            RulesCheckKit.descendants(of: list.menu.popover).first {
+                typeName(raw($0)) == "GtkModelButton" && stringProperty(raw($0), "text") == text
+                    && gtk_widget_get_mapped($0) != 0
+            }
+        }
+        let addRule = try present(entry("Add Rule"), "the request's menu has no Add Rule")
+        try require(gtk_widget_grab_focus(addRule) != 0, "Add Rule in the request's menu won't take the focus")
+        try FakeInput.press("Return", in: window.window)
+        var found: Widget?
+        try await until("Enter to show Add Rule's entries", seconds: 3) {
+            found = entry(RuleKind.script.addRuleTitle)
+            return found != nil
+        }
+        await settle()
+        let script = try present(found, "Add Rule has no \(RuleKind.script.addRuleTitle)")
+        try require(gtk_widget_grab_focus(script) != 0, "Add Rule ▸ Script… won't take the focus")
+        try FakeInput.hold("Return", in: window.window)
+        let held = monotonicMicroseconds()
+        do {
+            try await until("Enter to close the request's menu", seconds: 3) { !list.menu.isOpen }
+            // The Rules window, once the session has made the draft, waits for Enter.
+            try await until("Add Rule ▸ Script… to bring the Rules window forward", seconds: 3) {
+                ActivationToken.isWaitingForMenuKey || newEditor() != nil
+            }
+            // Less than half a second in all, as Reqly waits no longer for a key to go up, so on a
+            // computer too busy to get here in time, there's nothing to tell.
+            if ActivationToken.menuKeyWait(since: held, now: monotonicMicroseconds() + 100_000) != nil {
+                // The Rules window comes forward twice, as it shows and as it shows the draft, and
+                // the editor opens: each waits. A window that came forward at once doesn't.
+                let waiting = ActivationToken.waitingForMenuKeyCount
+                try require(
+                    waiting >= 3, "only \(waiting) of the Rules window's and the editor's 3 steps waited for Enter")
+                // Watched for a while, as a window that comes forward is active only once GDK
+                // has heard so, and for any other window being active rather than for the live
+                // window being: GTK says for a moment, as a menu closes, that its window isn't.
+                var forward: [Widget] = []
+                let watched = monotonicMicroseconds()
+                while monotonicMicroseconds() - watched < 60_000 {
+                    try require(newEditor() == nil, "the script editor opened while Enter was still down")
+                    for other in RulesCheckKit.toplevels()
+                    where other != window.window && gtk_window_is_active(cast(other)) != 0 && !forward.contains(other) {
+                        forward.append(other)
+                    }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                try require(
+                    forward.isEmpty,
+                    "a window came forward while Enter was still down: "
+                        + forward.map { string(gtk_window_get_title(cast($0))) ?? typeName(raw($0)) }
+                        .joined(separator: ", "))
+            } else {
+                note("the request's menu took too long to close to check what waits while Enter is down")
+            }
+        } catch {
+            try? FakeInput.letGo("Return")
+            throw error
+        }
+        try FakeInput.letGo("Return")
+        try await until("Enter, let go, to open the script editor", seconds: 5) {
+            newEditor() != nil && !ActivationToken.isWaitingForMenuKey
+        }
+        let editor = try present(newEditor(), "no script editor")
+        await settle(editor.window)
+        try require(
+            gtk_window_is_active(cast(editor.window)) != 0,
+            "the new script editor isn't in front"
+                + (gtk_window_is_active(cast(rules.window)) != 0 ? ": the Rules window is, over it" : ""))
+        editor.close()
+        try await until("the script editor to close", seconds: 5) { editor.isGone }
+        await settle()
+        note("Add Rule ▸ Script… chosen by Enter: nothing came forward until Enter was up, then the editor, in front")
     }
 
     // MARK: - While editing

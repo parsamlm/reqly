@@ -12,7 +12,7 @@ import ReqlyModel
 /// Up to 640 sp, the kinds and the page fold into one, the page pushed over the kinds as you choose
 /// one, as GNOME's narrow windows go.
 ///
-/// It belongs to the live window, over it, never blocking it, so you can add rules from requests
+/// It belongs to the live window, beside it, never blocking it, so you can add rules from requests
 /// while it's open, as on the Mac and Windows; it closes as the live window hides. Its rule editors
 /// are dialogs over it, one at a time. Every change goes to the live session at once, which saves
 /// the rules file, and the window shows the rules as the app's model has them.
@@ -187,7 +187,7 @@ final class RulesWindow: SecondaryWindow {
     /// Shows the window, or brings it to the front.
     func present() {
         guard !isClosed else { return }
-        gtk_window_present(cast(window))
+        app.bringForward(window)
     }
 
     /// The live session, once it's open.
@@ -256,6 +256,15 @@ final class RulesWindow: SecondaryWindow {
         }
     }
 
+    /// Whether the keyboard's focus is on `kind`'s switch, in the window you're in: screen
+    /// readers hear the switch say its own state as it turns.
+    func hasFocus(onSwitchOf kind: RuleKind) -> Bool {
+        let row = kind == .slowNetwork ? slowNetwork?.switchRow : pages[kind]?.switchRow
+        guard !isClosed, let row, gtk_window_is_active(cast(window)) != 0, let focus = gtk_root_get_focus(cast(window))
+        else { return false }
+        return focus == row || gtk_widget_is_ancestor(focus, row) != 0
+    }
+
     /// The kinds' dots, the banner and the pages, as the rules are now.
     private func update() {
         guard !isClosed, let rules else { return }
@@ -310,7 +319,12 @@ final class RulesWindow: SecondaryWindow {
         choose(draft.kind, showingPage: true)
         present()
         if draft.kind == .script {
-            app.editScript(draft, over: window)
+            // Over the Rules window, which may wait to come forward for the key that chose Add
+            // Rule ▸ Script… in a menu to go up.
+            ActivationToken.whenMenuKeyIsUp { [weak self] in
+                guard let self, !isClosed else { return }
+                app.editScript(draft, over: window)
+            }
             return
         }
         guard let session else { return }

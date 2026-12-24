@@ -389,16 +389,20 @@ extension SelfCheck {
         try require(
             cityRow?.has("expandable") == false && cityRow?.has("expanded") == false,
             "AT-SPI reads city, which holds nothing, as \(cityRow?.line ?? "")")
-        // Each is a tree item, which says how deep it is: in its description, as GTK 4.14 hands
-        // screen readers no item's level, and as a level where GTK does.
+        // Each is a tree item, which says how deep it is: as its level, which GTK hands screen
+        // readers from 4.15.1, or in its description before, as GTK 4.14 hands them none.
         let levels = [cityRow, daysRow].map { $0?.description ?? "" }
-        try require(
-            levels == ["Level 2", "Level 2"] && cityRow?.role == "tree item" && daysRow?.role == "tree item",
-            "AT-SPI reads city and days as \(cityRow?.line ?? "nothing") and \(daysRow?.line ?? "nothing")")
         let given = [cityRow, daysRow].map { $0?.attributes["level"] ?? "none" }
+        let described = TreeView.describesLevel ? ["Level 2", "Level 2"] : ["", ""]
+        try require(
+            levels == described && (TreeView.describesLevel || given == ["2", "2"]) && cityRow?.role == "tree item"
+                && daysRow?.role == "tree item",
+            "AT-SPI reads city and days as \(cityRow?.line ?? "nothing") and \(daysRow?.line ?? "nothing"), their "
+                + "level attributes \(given.joined(separator: " and "))")
         note(
-            "    AT-SPI: tree items, days “expandable, expanded”, city neither; both say “Level 2”, and their level "
-                + "attributes are \(given.joined(separator: " and "))")
+            "    AT-SPI: tree items, days “expandable, expanded”, city neither; their descriptions are "
+                + "\(levels.map { "“\($0)”" }.joined(separator: " and ")), and their level attributes "
+                + "\(given.joined(separator: " and "))")
         tree.setFilter("rain")
         try await until("the filter to keep 4 rows") { tree.kept != nil && tree.rowCount == 4 }
         let kept = (0..<tree.rowCount).compactMap { tree.node(at: $0) }.map { presented.tree?.node($0).label ?? "" }

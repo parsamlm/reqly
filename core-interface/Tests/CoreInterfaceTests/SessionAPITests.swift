@@ -547,7 +547,8 @@ final class SessionEvents: Sendable {
         sent.sentByReqly = true
         #expect(ExchangeDetails(sent).decryption == .plain)
 
-        // An encrypted connection passing through, and one whose app refused Reqly's certificate.
+        // An encrypted connection passing through, one whose app refused Reqly's certificate, and
+        // one whose app hung up during the handshake.
         var tunnel = Exchange(
             id: ExchangeID(rawValue: 5), connectionID: ConnectionID(rawValue: 2), kind: .tunnel,
             request: RequestHead(
@@ -560,6 +561,10 @@ final class SessionEvents: Sendable {
         #expect(open.responseCookies.isEmpty && open.grpc == nil && open.deviceName == nil && open.phases.isEmpty)
         tunnel.state = .failed(.certificateRejected)
         #expect(ExchangeDetails(tunnel).decryption == .certificateRejected)
+        tunnel.state = .failed(.appClosed(duringHandshake: true))
+        let hungUp = ExchangeDetails(tunnel)
+        #expect(hungUp.decryption == .closedDuringHandshake)
+        #expect(hungUp.failure == "The app closed the connection during its secure handshake with Reqly.")
     }
 
     @Test func givesDetailsThroughSwift() async throws {

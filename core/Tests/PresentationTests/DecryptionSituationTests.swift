@@ -28,5 +28,9 @@ import Testing
         #expect(DecryptionSituation(exchange(.tunnel, state: .failed(handshake))) == .certificateRejected)
         let unreachable = ExchangeFailure.cannotConnect("The name didn't resolve.")
         #expect(DecryptionSituation(exchange(.tunnel, state: .failed(unreachable))) == .plain)
+        // An app that hung up during the handshake said nothing about the certificate.
+        let hangUp = ExchangeFailure.appClosed(duringHandshake: true)
+        #expect(DecryptionSituation(exchange(.tunnel, state: .failed(hangUp))) == .closedDuringHandshake)
+        #expect(DecryptionSituation(exchange(.tunnel, state: .failed(.appClosed()))) == .plain)
     }
 }

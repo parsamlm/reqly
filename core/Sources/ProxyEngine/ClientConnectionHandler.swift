@@ -72,8 +72,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             open()
             return
         }
-        // A device on the network: nothing is read from it until it's allowed, and a device
-        // that isn't leaves no trace in the traffic.
+        // A device on the network: nothing it sends goes further until it's allowed, which it's
+        // asked about once it starts a request, and a device that isn't leaves no trace in the
+        // traffic.
         try channel.syncOptions?.setOption(ChannelOptions.autoRead, value: false)
         guard let admit = engine.deviceAdmission else {
             channel.close(promise: nil)
@@ -228,7 +229,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        let failure: ExchangeFailure = engine.isStopping ? .captureStopped : .appClosed
+        let failure: ExchangeFailure = engine.isStopping ? .captureStopped : .appClosed()
         switch state {
         case .forwarding(let forwarding):
             if forwarding.isPaused {
