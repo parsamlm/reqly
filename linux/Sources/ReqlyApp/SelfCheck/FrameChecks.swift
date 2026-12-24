@@ -733,9 +733,14 @@ extension SelfCheck {
     }
 
     /// The live window's banners say their words to screen readers once, as they show, and again
-    /// only once they change, or show again.
+    /// only once they change, or show again, while it's the window you're in; and nothing behind
+    /// another of Reqly's windows, where what needs you comes as a toast.
     private func checkBanners(_ window: MainWindow) async throws {
         let banner = window.pausedBanner
+        gtk_window_present(cast(window.window))
+        try FakeInput.focus(window.window)
+        try await until("the live window in front") { gtk_window_is_active(cast(window.window)) != 0 }
+        await settle()
         let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 4) {
             // The reader takes a moment to start listening.
             try? await Task.sleep(for: .milliseconds(1500))
@@ -754,7 +759,36 @@ extension SelfCheck {
         ]
         try require(said == expected, "the banner was heard saying \(said)")
         note("a banner: heard once as it shows, again as its words change, and as it shows again")
+
+        // Behind a window of the live window's, which you're in.
+        let front = FrameTestWindow(app: app)
+        app.addSecondary(front)
+        gtk_window_present(cast(front.window))
+        try await until("the window to show") { gtk_widget_get_mapped(front.window) != 0 }
+        try FakeInput.focus(front.window)
+        try await until("the window in front of the live window") {
+            gtk_window_is_active(cast(front.window)) != 0 && gtk_window_is_active(cast(window.window)) == 0
+        }
+        await settle(front.window)
+        let behind = "Request paused by breakpoint “Behind”"
+        let heardBehind = try await AccessibilityTree.events(["object:announcement"], seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            banner.show(behind, button: "Show")
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
+        let shown = banner.title
+        banner.hide()
+        gtk_window_destroy(cast(front.window))
+        try await until("the window to close") { self.secondaries(FrameTestWindow.self).isEmpty }
+        gtk_window_present(cast(window.window))
+        try FakeInput.focus(window.window)
+        try await until("the live window in front again") { gtk_window_is_active(cast(window.window)) != 0 }
         await settle()
+        let saidBehind = heardBehind.compactMap(\.detail)
+        try require(shown == behind, "the banner behind the window showed “\(shown ?? "")”")
+        try require(!saidBehind.contains(behind), "the banner behind another window was heard saying \(saidBehind)")
+        note("behind a window of the live window's, the banner shows and says nothing")
     }
 
     /// The details' Messages page, in Mac 1.0.reqly's window: its tab shows for the WebSocket only,
