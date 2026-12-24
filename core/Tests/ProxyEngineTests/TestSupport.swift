@@ -67,8 +67,31 @@ private let handedOutPorts = Mutex<Set<Int>>([])
 /// Listens on `port` of `host`, as another app would, waiting for it if a program that's starting
 /// holds the socket that just had it, as one of the tests' own may.
 func holdPort(_ port: Int, on host: String = "127.0.0.1") async throws -> any Channel {
-    try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-        .bindAllowingAMoment(host: host, port: port, waiting: .seconds(10))
+    #if os(Linux)
+        // As freePort's probe lets others use the address, and a port another run's connection
+        // has just closed on doesn't keep it for a minute. Linux still lets no two listen at it.
+        let bootstrap = ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
+    #else
+        let bootstrap = ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+    #endif
+    return try await bootstrap.bindAllowingAMoment(host: host, port: port, waiting: .seconds(10))
+}
+
+/// What a listener has, once it's made in a test's hook: see `ProxyServer.whenGoingBack(_:)`.
+final class HeldPort: Sendable {
+    private let held = Mutex<(any Channel)?>(nil)
+
+    var channel: (any Channel)? { held.withLock { $0 } }
+
+    func hold(_ port: Int, on host: String = "127.0.0.1") async {
+        let channel = try? await holdPort(port, on: host)
+        held.withLock { $0 = channel }
+    }
+
+    func close() {
+        channel?.close(promise: nil)
+    }
 }
 
 /// The ports a server's listeners find in use, as it waits for each: see

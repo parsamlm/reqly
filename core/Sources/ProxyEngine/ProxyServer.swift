@@ -85,6 +85,8 @@ public actor ProxyServer {
     private var momentInUse = Sockets.momentInUse
     /// For tests: told each time a listener finds its port in use and waits.
     private var portRefused: (@Sendable (Int) -> Void)?
+    /// For tests: awaited as a move that couldn't listen where it was to go goes back.
+    private var goingBack: (@Sendable () async -> Void)?
     /// Why reverse proxies that are on aren't listening.
     public private(set) var reverseProxyProblems: [ReverseProxy.ID: ReverseProxyProblem] = [:]
 
@@ -261,6 +263,11 @@ public actor ProxyServer {
         portRefused = refused
     }
 
+    /// For tests: what a move that couldn't listen where it was to go awaits before it goes back.
+    func whenGoingBack(_ body: (@Sendable () async -> Void)?) {
+        goingBack = body
+    }
+
     private func refused(_ port: Int) -> (@Sendable () -> Void)? {
         guard let told = portRefused else { return nil }
         return { told(port) }
@@ -321,6 +328,7 @@ public actor ProxyServer {
             listeningHost = host
         } catch {
             // Back where it was, so capturing goes on.
+            await goingBack?()
             listener = try? await bind(host: listeningHost, port: port)
             if listener == nil {
                 // Listening nowhere, it has stopped, so what stop() would close closes now.

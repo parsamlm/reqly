@@ -426,14 +426,15 @@ private final class GreetingHandler: ChannelInboundHandler {
             #expect(await harness.proxy.setReverseProxies([reverse]).isEmpty)
             let there = try await holdPort(port, on: Self.elsewhere)
             defer { there.close(promise: nil) }
-            let refused = PortsRefused()
-            await harness.proxy.waitForPortsInUse(.seconds(1), telling: refused.tell)
-            let moved = Task { try await harness.proxy.listen(on: Self.elsewhere) }
-            try await refused.wait(for: port)
-            // Where it was, let go of as it moved, another app takes it.
-            let back = try await holdPort(port)
-            defer { back.close(promise: nil) }
-            await #expect(throws: ProxyServer.ServerError.portInUse(port)) { try await moved.value }
+            // Where it was, let go of as it moved, another app takes as it goes back.
+            let back = HeldPort()
+            defer { back.close() }
+            await harness.proxy.waitForPortsInUse(.milliseconds(100))
+            await harness.proxy.whenGoingBack { await back.hold(port) }
+            await #expect(throws: ProxyServer.ServerError.portInUse(port)) {
+                try await harness.proxy.listen(on: Self.elsewhere)
+            }
+            #expect(back.channel != nil)
             #expect(await !harness.proxy.isRunning)
             #expect(await harness.proxy.reverseProxyProblems.isEmpty)
             await #expect(throws: (any Error).self) {

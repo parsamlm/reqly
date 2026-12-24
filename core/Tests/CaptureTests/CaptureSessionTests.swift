@@ -67,14 +67,23 @@ final class FakeSystemProxy: SystemProxySwitch {
     #if os(Linux)
         /// Devices turned on as capturing starts, while the proxy waits for its port, can connect
         /// once it has. Only on Linux, whose loopback has another address to reach the network's
-        /// listener at, so nothing listens on the network.
+        /// listener at, as the Mac's firewall would ask about one.
         @Test func letsDevicesInWhenTurnedOnAsItStarts() async throws {
             let store = try temporaryStore()
             defer { store.discard() }
             let session = CaptureSession(store: store)
-            // Another app has the port for a moment.
+            // Another app has the port for a moment: one below the ports the system picks from,
+            // so no other test's connection takes it as the other app lets go.
             let other = ProxyServer()
-            let port = try await other.start(ProxyServer.Configuration(port: 0))
+            await other.waitForPortsInUse(.zero)
+            var found: Int?
+            for candidate in (20_000..<30_000).shuffled().prefix(100) {
+                if (try? await other.start(ProxyServer.Configuration(port: candidate))) != nil {
+                    found = candidate
+                    break
+                }
+            }
+            let port = try #require(found, "no free port")
             let refusals = Refusals()
             await session.server.waitForPortsInUse(.seconds(10), telling: refusals.tell)
             async let started = session.start(port: port)
