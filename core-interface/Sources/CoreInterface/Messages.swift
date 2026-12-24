@@ -720,8 +720,8 @@ public struct WireDetails: Codable, Sendable, Equatable {
     public var reverseProxy: String?
     public var clientCertificate: String?
     public var sentByReqly: Bool
-    /// `plain`, `encryptedTunnel`, `decrypted` or `certificateRejected`: what the details say
-    /// about decryption, and the action that fits.
+    /// `plain`, `encryptedTunnel`, `decrypted`, `certificateRejected` or `closedDuringHandshake`:
+    /// what the details say about decryption, and the action that fits.
     public var decryption: String
     public var app: String?
     public var device: String?
@@ -787,6 +787,7 @@ public struct WireDetails: Codable, Sendable, Equatable {
             case .encryptedTunnel: "encryptedTunnel"
             case .decrypted: "decrypted"
             case .certificateRejected: "certificateRejected"
+            case .closedDuringHandshake: "closedDuringHandshake"
             }
         app = exchange.source?.name
         device = exchange.device?.name

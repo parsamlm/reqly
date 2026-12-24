@@ -14,7 +14,8 @@ struct PendingConnect {
 
 /// Sits behind the TLS handler of a decrypted tunnel. When the app accepts Reqly's certificate,
 /// it sets up HTTP/2 or HTTP/1.1, whichever the app chose, and steps aside. When the app refuses
-/// the certificate, it records the `CONNECT` as a failed exchange that says why.
+/// the certificate, or the handshake fails or ends early, it records the `CONNECT` as a failed
+/// exchange that says why.
 final class DecryptedTunnelHandler: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = NIOAny
 
@@ -67,8 +68,9 @@ final class DecryptedTunnelHandler: ChannelInboundHandler, RemovableChannelHandl
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        // The app hung up during the handshake: it didn't accept the certificate.
-        report(.certificateRejected)
+        // The app hung up during the handshake without saying why. The TLS handler says so
+        // first, as an error, so this is only in case it doesn't.
+        report(Self.hangUp)
         context.fireChannelInactive()
     }
 
@@ -83,10 +85,18 @@ final class DecryptedTunnelHandler: ChannelInboundHandler, RemovableChannelHandl
     /// Alerts an app sends when it doesn't accept the server's certificate.
     private static let rejections = [
         "ALERT_UNKNOWN_CA", "ALERT_CERTIFICATE_UNKNOWN", "ALERT_BAD_CERTIFICATE", "ALERT_CERTIFICATE_EXPIRED",
-        "ALERT_UNSUPPORTED_CERTIFICATE", "ALERT_ACCESS_DENIED", "uncleanShutdown",
+        "ALERT_UNSUPPORTED_CERTIFICATE", "ALERT_ACCESS_DENIED",
     ]
 
+    /// The app closed the connection, or reset it, before the handshake finished, with no alert.
+    /// Apps do that with spare connections they no longer need, in the same second others to the
+    /// same host are decrypted, so it says nothing about Reqly's certificate.
+    static let hangUp = ExchangeFailure.appClosed(duringHandshake: true)
+
     static func failure(for error: any Error) -> ExchangeFailure {
+        if isHangUp(error) {
+            return hangUp
+        }
         let text = String(describing: error)
         if rejections.contains(where: text.contains) {
             return .certificateRejected
@@ -95,6 +105,21 @@ final class DecryptedTunnelHandler: ChannelInboundHandler, RemovableChannelHandl
         return .secureConnectionFailed(
             "The app's secure handshake with Reqly failed\(reason). Its \(ThisComputer.name) or device may not trust Reqly's current certificate, or the app may accept only its own."
         )
+    }
+
+    /// Whether the TLS handler's error is the app's hang-up: the end of the connection before the
+    /// handshake finished, which the handler reports as a failed handshake with nothing from
+    /// BoringSSL but its own "EOF during handshake", or as an unclean shutdown, as it once did;
+    /// or a reset.
+    private static func isHangUp(_ error: any Error) -> Bool {
+        switch error {
+        case let error as NIOSSLError:
+            error == .handshakeFailed(.sslError([.eofDuringHandshake])) || error == .uncleanShutdown
+        case let error as IOError:
+            Sockets.isConnectionReset(error)
+        default:
+            false
+        }
     }
 
     /// What BoringSSL called the problem, in words, such as "handshake failure" for

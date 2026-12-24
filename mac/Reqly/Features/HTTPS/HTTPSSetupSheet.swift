@@ -63,7 +63,9 @@ struct DecryptionCallout: View {
         let host = summary.host
         // Says what happens to the host from now on, which may differ from what happened to this request.
         switch (summary.situation, https.isDecrypting(host)) {
-        case (.plain, _):
+        case (.plain, _), (.closedDuringHandshake, true):
+            // The failure says what happened. An app that hung up during the handshake may well
+            // accept the certificate on its other connections, so there's nothing to suggest.
             EmptyView()
         case (.encryptedTunnel, false):
             callout("This connection is encrypted, so Reqly can't show what's inside.", symbol: "lock") {
@@ -98,7 +100,7 @@ struct DecryptionCallout: View {
                     Button("Stop Decrypting \(host)") { https.stopDecrypting(host) }
                 }
             }
-        case (.decrypted, false), (.certificateRejected, false):
+        case (.decrypted, false), (.certificateRejected, false), (.closedDuringHandshake, false):
             callout("Reqly no longer decrypts \(host). Its connections pass through encrypted.", symbol: "lock") {
                 Button("Decrypt \(host)") { https.decrypt(host) }
             }

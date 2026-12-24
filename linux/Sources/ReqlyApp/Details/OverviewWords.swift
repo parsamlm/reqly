@@ -185,8 +185,9 @@ struct DecryptionNote: Hashable {
     init?(_ situation: DecryptionSituation, host: String, isDecrypting: Bool?, device: String? = nil) {
         self.host = host
         switch (situation, isDecrypting) {
-        case (.plain, _), (.certificateRejected, nil):
-            // The failure says what happened.
+        case (.plain, _), (.certificateRejected, nil), (.closedDuringHandshake, true), (.closedDuringHandshake, nil):
+            // The failure says what happened. An app that hung up during the handshake may well
+            // accept the certificate on its other connections, so there's nothing to suggest.
             return nil
         case (.encryptedTunnel, false):
             text = "This connection is encrypted, so Reqly can't show what's inside."
@@ -216,7 +217,7 @@ struct DecryptionNote: Hashable {
                 } ?? "Stopping decryption for \(host) lets its traffic through again, encrypted."
             look = .warning
             action = .stopDecrypting
-        case (.decrypted, false), (.certificateRejected, false):
+        case (.decrypted, false), (.certificateRejected, false), (.closedDuringHandshake, false):
             text = "Reqly no longer decrypts \(host). Its connections pass through encrypted."
             look = .locked
             action = .decrypt

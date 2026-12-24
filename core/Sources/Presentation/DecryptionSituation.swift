@@ -10,9 +10,14 @@ public enum DecryptionSituation: Sendable, Hashable {
     case decrypted
     /// The app didn't accept Reqly's certificate on a host Reqly decrypts.
     case certificateRejected
+    /// The app closed the connection during its handshake with Reqly on a host Reqly decrypts,
+    /// without an alert to say why, as apps do with spare connections. It says nothing about the
+    /// certificate, which the app may well accept on its other connections.
+    case closedDuringHandshake
 
     public init(_ exchange: Exchange) {
         switch (exchange.kind, exchange.state) {
+        case (.tunnel, .failed(.appClosed(duringHandshake: true?))): self = .closedDuringHandshake
         case (.tunnel, .failed(let failure)) where failure.isDecryptionFailure: self = .certificateRejected
         case (.tunnel, .failed): self = .plain
         case (.tunnel, _): self = .encryptedTunnel

@@ -236,6 +236,10 @@ import Testing
         var refused = Self.tunnel()
         refused.state = .failed(.certificateRejected)
         #expect(OverviewWords.tunnelEncryption(refused) == "Reqly tried to decrypt it, but the app's handshake failed")
+        // One the app hung up during the handshake wasn't passed through either.
+        var hungUp = Self.tunnel()
+        hungUp.state = .failed(.appClosed(duringHandshake: true))
+        #expect(OverviewWords.tunnelEncryption(hungUp) == "Reqly tried to decrypt it, but the app's handshake failed")
     }
 
     @Test func cutsWhatScriptsLoggedShort() {
@@ -276,6 +280,12 @@ import Testing
         #expect(rejected?.look == .warning)
         let device = DecryptionNote(.certificateRejected, host: host, isDecrypting: true, device: "Pixel 9")
         #expect(device?.text.hasPrefix("Pixel 9 may trust an earlier Reqly certificate.") == true)
+        // An app that hung up during the handshake gets no advice about the certificate.
+        #expect(DecryptionNote(.closedDuringHandshake, host: host, isDecrypting: true, device: "Pixel 9") == nil)
+        let hungUp = DecryptionNote(.closedDuringHandshake, host: host, isDecrypting: false)
+        #expect(hungUp?.text == "Reqly no longer decrypts api.weatherly.dev. Its connections pass through encrypted.")
+        #expect(hungUp?.action == .decrypt && hungUp?.setsUpDevice == false)
+        #expect(DecryptionNote(.closedDuringHandshake, host: host, isDecrypting: nil) == nil)
         // A saved session decrypts nothing, so its notes have no button.
         #expect(DecryptionNote(.decrypted, host: host, isDecrypting: nil)?.action == nil)
         #expect(DecryptionNote(.encryptedTunnel, host: host, isDecrypting: nil)?.actionTitle == nil)

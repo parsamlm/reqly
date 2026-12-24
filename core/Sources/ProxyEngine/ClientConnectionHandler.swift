@@ -228,7 +228,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        let failure: ExchangeFailure = engine.isStopping ? .captureStopped : .appClosed
+        let failure: ExchangeFailure = engine.isStopping ? .captureStopped : .appClosed()
         switch state {
         case .forwarding(let forwarding):
             if forwarding.isPaused {

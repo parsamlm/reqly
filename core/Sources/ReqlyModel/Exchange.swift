@@ -57,8 +57,11 @@ public enum ExchangeFailure: Sendable, Hashable, Codable {
     case cannotConnect(String)
     /// The server closed the connection before the response finished.
     case serverClosed
-    /// The app closed the connection before the exchange finished.
-    case appClosed
+    /// The app closed the connection before the exchange finished. On a tunnel to a host Reqly
+    /// decrypts, `duringHandshake` is true when the app closed it during its secure handshake
+    /// with Reqly without an alert to say why, as apps do with spare connections they no longer
+    /// need. Sessions saved before Reqly told the two apart have none.
+    case appClosed(duringHandshake: Bool? = nil)
     /// The app sent something that isn't valid HTTP.
     case invalidRequest(String)
     /// The request was addressed to Reqly's own port, which would loop forever.
@@ -92,6 +95,7 @@ public enum ExchangeFailure: Sendable, Hashable, Codable {
         switch self {
         case .cannotConnect(let reason): "Couldn't connect to the server: \(reason)"
         case .serverClosed: "The server closed the connection before the response finished."
+        case .appClosed(duringHandshake: true?): "The app closed the connection during its secure handshake with Reqly."
         case .appClosed: "The app closed the connection before the response finished."
         case .invalidRequest(let reason): "The app sent a request Reqly couldn't read: \(reason)"
         case .loopDetected: "The request was sent to Reqly itself, so Reqly stopped it."
@@ -112,10 +116,11 @@ public enum ExchangeFailure: Sendable, Hashable, Codable {
         }
     }
 
-    /// On a tunnel, whether the app's handshake with Reqly failed on a host Reqly decrypts.
+    /// On a tunnel, whether the app's handshake with Reqly failed on a host Reqly decrypts,
+    /// because of an alert or an error, or because the app closed the connection.
     public var isDecryptionFailure: Bool {
         switch self {
-        case .certificateRejected, .secureConnectionFailed: true
+        case .certificateRejected, .secureConnectionFailed, .appClosed(duringHandshake: true?): true
         default: false
         }
     }

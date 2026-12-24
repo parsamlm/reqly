@@ -54,7 +54,7 @@ public sealed class WireDetails
     public string? ReverseProxy { get; init; }
     public string? ClientCertificate { get; init; }
     public bool SentByReqly { get; init; }
-    /// <summary>plain, encryptedTunnel, decrypted or certificateRejected.</summary>
+    /// <summary>plain, encryptedTunnel, decrypted, certificateRejected or closedDuringHandshake.</summary>
     public string Decryption { get; init; } = "plain";
     public string? App { get; init; }
     public string? Device { get; init; }

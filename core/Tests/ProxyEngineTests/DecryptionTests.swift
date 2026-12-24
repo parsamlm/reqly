@@ -117,6 +117,36 @@ import Testing
         }
     }
 
+    /// An app that hangs up during the handshake without an alert, as Chrome does with spare
+    /// connections while others to the same host are decrypted, didn't refuse the certificate.
+    @Test func recordsAnAppThatHangsUpDuringTheHandshake() async throws {
+        try await withDecryptingHarness { harness in
+            // It starts its handshake, then closes the connection.
+            try await withRawConnection(port: harness.proxyPort) { app in
+                try await app.send("CONNECT \(harness.origin.authority) HTTP/1.1\r\n\r\n")
+                _ = try await app.read(through: "\r\n\r\n")
+                try await app.send("\u{16}\u{03}\u{01}")
+            }
+            let events = try await harness.log.wait { $0.contains { $0.failure != nil } }
+            #expect(events.compactMap(\.failure) == [.appClosed(duringHandshake: true)])
+            #expect(events.compactMap(\.requestHead).first?.method == "CONNECT")
+
+            #if !os(Windows)
+                // An app that closes with bytes it hasn't read resets the connection instead, as
+                // a zero linger does here, and that's no refusal either.
+                try await withCollectingConnection(port: harness.proxyPort) { app in
+                    try await (app.channel as! any SocketOptionProvider)
+                        .setSoLinger(linger(l_onoff: 1, l_linger: 0)).get()
+                    try await app.send("CONNECT \(harness.origin.authority) HTTP/1.1\r\n\r\n")
+                    await app.received.wait { $0.afterHead != nil }
+                    try await app.send("\u{16}\u{03}\u{01}")
+                }
+                let both = try await harness.log.wait { $0.filter { $0.failure != nil }.count == 2 }
+                #expect(both.compactMap(\.failure) == Array(repeating: .appClosed(duringHandshake: true), count: 2))
+            #endif
+        }
+    }
+
     @Test func refusesServersWhoseCertificateTheMacDoesNotTrust() async throws {
         // This time Reqly doesn't trust the website's root.
         try await withDecryptingHarness(trustTheWebsite: false) { harness in
@@ -217,6 +247,19 @@ import Testing
         #expect(DecryptedTunnelHandler.failure(for: rejection) == .certificateRejected)
         #expect(ExchangeFailure.certificateRejected.isDecryptionFailure)
         #expect(!ExchangeFailure.timedOut.isDecryptionFailure)
+
+        // A hang-up has no alert, so it's no rejection, nor a handshake that went wrong.
+        let hangUp = ExchangeFailure.appClosed(duringHandshake: true)
+        let ended = NIOSSLError.handshakeFailed(.sslError([.eofDuringHandshake]))
+        #expect(DecryptedTunnelHandler.failure(for: ended) == hangUp)
+        #expect(DecryptedTunnelHandler.failure(for: NIOSSLError.uncleanShutdown) == hangUp)
+        #if !os(Windows)
+            #expect(DecryptedTunnelHandler.failure(for: IOError(errnoCode: ECONNRESET, reason: "read")) == hangUp)
+        #endif
+        #expect(hangUp.isDecryptionFailure)
+        #expect(hangUp.message == "The app closed the connection during its secure handshake with Reqly.")
+        #expect(!ExchangeFailure.appClosed().isDecryptionFailure)
+        #expect(ExchangeFailure.appClosed().message == "The app closed the connection before the response finished.")
     }
 
     @Test func tunnelsHostsItDoesNotDecrypt() async throws {
