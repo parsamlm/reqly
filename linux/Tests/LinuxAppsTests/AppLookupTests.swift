@@ -132,6 +132,45 @@ import Testing
         #expect(AppLookup.mayHold([700], uid: 1000, in: fixture.path("proc")).isEmpty)
     }
 
+    /// The only process in a cgroup that hides its open files is credited with a socket no other
+    /// has while the socket is still open, as an ssh login's sshd-session that forwards a port to
+    /// Reqly has it then. Once the socket has closed, the process that had it has ended, as a
+    /// quick curl in that login may have by the time Reqly looks, and no hidden process is
+    /// credited, nor one of two. The socket is asked about again only when it counts.
+    @Test func creditsALoneHiddenProcessOnlyWhileTheSocketIsOpen() {
+        #expect(AppLookup.creditedProcess(holder: nil, hidden: [601], isOpen: { true }) == 601)
+        #expect(AppLookup.creditedProcess(holder: nil, hidden: [601], isOpen: { false }) == nil)
+        #expect(AppLookup.creditedProcess(holder: nil, hidden: [601, 700], isOpen: { true }) == nil)
+        #expect(AppLookup.creditedProcess(holder: nil, hidden: [], isOpen: { true }) == nil)
+        // The process found with it is, whether or not it's still open.
+        var asked = 0
+        let isOpen = { () -> Bool in
+            asked += 1
+            return false
+        }
+        #expect(AppLookup.creditedProcess(holder: 602, hidden: [601], isOpen: isOpen) == 602)
+        #expect(AppLookup.creditedProcess(holder: nil, hidden: [601, 700], isOpen: isOpen) == nil)
+        #expect(asked == 0)
+    }
+
+    /// In an ssh login's scope, the command found with the socket is credited, as in a terminal's;
+    /// once it has ended, nothing is, though the login's sshd-session is still there. The tests
+    /// run as root, who can read every process's open files, so an sshd-session that hides its
+    /// own is only made up, in the test above.
+    @Test func creditsAnSSHLoginsCommand() throws {
+        let fixture = try Fixture()
+        let lookup = try lookup(fixture)
+        let login = try fixture.cgroup("/user.slice/user-1000.slice/session-7.scope", processes: [600, 601, 602])
+        try fixture.process(600, program: nil, arguments: ["sshd-session: reqly@notty"], comm: "sshd-session")
+        try fixture.process(601, program: "/usr/bin/bash", arguments: ["bash"])
+        try fixture.process(
+            602, program: "/usr/bin/curl", arguments: ["curl", "http://127.0.0.1:8765/data.json"], sockets: [9201])
+        let curl = Origin(source: Source(name: "curl", path: "/usr/bin/curl"))
+        #expect(lookup.origin(of: owner(9201, cgroup: login), isOpen: { false }) == curl)
+        // A socket no process has: curl has ended.
+        #expect(lookup.origin(of: owner(9202, cgroup: login), isOpen: { false }) == nil)
+    }
+
     @Test func walksCgroups() throws {
         let fixture = try Fixture()
         let index = CgroupIndex(root: fixture.path("cgroup"), interval: .seconds(60))
