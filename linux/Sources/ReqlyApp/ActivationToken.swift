@@ -104,12 +104,17 @@ enum ActivationToken {
         let keys = gtk_event_controller_key_new()!
         gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE)
         connect(keys, "key-pressed") { (arguments: Arguments) in
-            Self.menuKey = (arguments.uint(2), monotonicMicroseconds())
+            Self.keyWentDown(arguments.uint(2))
         }
         connect(keys, "key-released") { (arguments: Arguments) in
             Self.keyWentUp(arguments.uint(2))
         }
         gtk_widget_add_controller(cast(popover), keys)
+    }
+
+    /// A key went down, `code`, in a menu.
+    static func keyWentDown(_ code: UInt32) {
+        menuKey = (code, monotonicMicroseconds())
     }
 
     /// A key went up, `code`, in a menu or in a Reqly window, where the key that chose an entry
@@ -162,7 +167,8 @@ enum ActivationToken {
         return left > 0 ? left : nil
     }
 
-    private static func runWaitingForMenuKey() {
+    /// Runs what waits, as the key's going up does, next, or the time it's given running out.
+    static func runWaitingForMenuKey() {
         if menuKeyTimeout != 0 {
             g_source_remove(menuKeyTimeout)
             menuKeyTimeout = 0
