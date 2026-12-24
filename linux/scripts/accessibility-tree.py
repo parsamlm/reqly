@@ -9,7 +9,8 @@
 # (default 40), and --children lists at most that many children of each element (default 100),
 # though each says how many it has. The second prints each event of those kinds the app sends
 # within the seconds, such as object:announcement, one JSON object a line, with its first number,
-# such as 1 for a state that came on. Exits with 1 when the app isn't on the bus.
+# such as 1 for a state that came on, and with --ready makes that file once it listens. Exits
+# with 1 when the app isn't on the bus.
 import argparse
 import json
 import sys
@@ -73,7 +74,7 @@ def app_with(pid):
     return None
 
 
-def listen(pid, seconds, kinds):
+def listen(pid, seconds, kinds, ready):
     def heard(event):
         source = event.source
         if source is None or source.get_process_id() != pid:
@@ -96,6 +97,9 @@ def listen(pid, seconds, kinds):
 
     for kind in kinds:
         pyatspi.Registry.registerEventListener(heard, kind)
+    # The bus keeps what comes from here on until the loop below reads it.
+    if ready is not None:
+        open(ready, "w").close()
     GLib.timeout_add(int(seconds * 1000), lambda: pyatspi.Registry.stop() or False)
     pyatspi.Registry.start()
 
@@ -107,6 +111,7 @@ def main():
     parser.add_argument("--children", type=int, default=100)
     parser.add_argument("--text", action="store_true")
     parser.add_argument("--events", type=float)
+    parser.add_argument("--ready")
     parser.add_argument("kinds", nargs="*")
     options = parser.parse_args()
     app = app_with(options.pid)
@@ -114,7 +119,7 @@ def main():
         print(f"No app with process {options.pid} is on the accessibility bus.", file=sys.stderr)
         return 1
     if options.events is not None:
-        listen(options.pid, options.events, options.kinds)
+        listen(options.pid, options.events, options.kinds, options.ready)
     else:
         walk(app, 0, options)
     return 0
