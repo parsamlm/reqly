@@ -821,15 +821,38 @@ extension SelfCheck {
     // MARK: - Keys and sizes
 
     /// Keyboard Shortcuts, Ctrl+?, opens over the editor, an AdwWindow, not over the windows
-    /// behind it, and Escape and Ctrl+W close it, but not the editor. Ctrl+W closes the editor,
-    /// Cancel too; the Rules window stays.
+    /// behind it, and Escape and Ctrl+W close it, but not the editor; behind it, with Save on,
+    /// Ctrl+F doesn't open the find bar, which would take the keyboard from it, and Ctrl+Return
+    /// doesn't save. Ctrl+W closes the editor, Cancel too; the Rules window stays.
     private func checkScriptKeys() async throws {
         var (rules, editor) = try await newScriptEditor()
+        let scripts = { self.model.rules?.set.rules.filter { $0.kind == .script }.count ?? 0 }
+        let saved = scripts()
         try await checkShortcuts(over: editor.window, "the script editor", closingWithControlW: false)
         try await checkShortcuts(over: editor.window, "the script editor", closingWithControlW: true)
         try require(!editor.isGone, "Ctrl+W, closing Keyboard Shortcuts, closed the script editor")
-        let scripts = { self.model.rules?.set.rules.filter { $0.kind == .script }.count ?? 0 }
-        let saved = scripts()
+        RulesCheckKit.type("Behind", in: editor.nameEntry)
+        RulesCheckKit.type("127.0.0.1", in: editor.hostEntry)
+        RulesCheckKit.type("/behind", in: editor.pathEntry)
+        try await waitForNoProblems(editor, "the starter code")
+        try await until("Save to be on") { gtk_widget_get_sensitive(editor.saveButton) != 0 }
+        try FakeInput.press("Control_L", "Shift_L", "slash", in: editor.window)
+        try await until("Ctrl+? to open Keyboard Shortcuts over the script editor") {
+            ShortcutsDialog.showing.map { hasFocus(inside: $0) } ?? false
+        }
+        try FakeInput.press("Control_L", "f", in: editor.window)
+        await settle(editor.window)
+        let shortcuts = try present(ShortcutsDialog.showing, "Ctrl+F closed Keyboard Shortcuts")
+        try require(
+            gtk_search_bar_get_search_mode(cast(editor.searchBar)) == 0, "Ctrl+F opened Find behind Keyboard Shortcuts")
+        try require(hasFocus(inside: shortcuts), "Ctrl+F took the keyboard from Keyboard Shortcuts")
+        try FakeInput.press("Control_L", "Return", in: editor.window)
+        await settle(editor.window)
+        try require(!editor.isGone && scripts() == saved, "Ctrl+Return saved the script behind Keyboard Shortcuts")
+        if let shortcuts = ShortcutsDialog.showing {
+            adw_dialog_close(cast(shortcuts))
+        }
+        try await until("Keyboard Shortcuts to close") { !ShortcutsDialog.isShowing }
         put("// Changed, then closed.\nfunction onRequest(request) {}\n", in: editor)
         try FakeInput.press("Control_L", "w", in: editor.window)
         try await until("Ctrl+W to close the editor") { editor.isGone }
@@ -843,8 +866,8 @@ extension SelfCheck {
         gtk_window_close(cast(rules.window))
         try await until("closing the Rules window to close the editor too") { editor.isGone }
         note(
-            "keys: Keyboard Shortcuts over the editor, which Escape and Ctrl+W closed; Ctrl+W and Cancel closed the "
-                + "editor, saving nothing; it went with the Rules window")
+            "keys: Keyboard Shortcuts over the editor, which Escape and Ctrl+W closed, and Ctrl+F and Ctrl+Return "
+                + "waited behind; Ctrl+W and Cancel closed the editor, saving nothing; it went with the Rules window")
     }
 
     /// At 360, 700 and 1280 pixels wide, with the text at 1 and 1.25, everything fits: up to

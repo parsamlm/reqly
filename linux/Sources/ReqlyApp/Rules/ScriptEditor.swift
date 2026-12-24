@@ -23,6 +23,7 @@ import ReqlyModel
 /// with Try It and each part's result; last, the match count.
 ///
 /// Ctrl+F finds, with Ctrl+G and Shift+Ctrl+G; Escape closes the find bar, never the window.
+/// Behind a dialog, such as Keyboard Shortcuts, neither finding nor saving keys do anything.
 /// Cancel, the close button and Ctrl+W close it, dropping what you changed, as on the Mac. Enter in
 /// a match field, or Ctrl+Return anywhere, saves.
 @MainActor
@@ -558,16 +559,21 @@ final class ScriptEditor: SecondaryWindow {
     }
 
     private func addShortcuts() {
+        // Finding waits while a dialog shows over the editor, such as Keyboard Shortcuts, as the
+        // find bar would take the keyboard from it.
         addKeys("<Control>f", to: window) { [weak self] in
-            self?.openFind()
+            guard let self, !showsDialog(window) else { return false }
+            openFind()
             return true
         }
         addKeys("<Control>g", to: window) { [weak self] in
-            self?.find(forward: true)
+            guard let self, !showsDialog(window) else { return false }
+            find(forward: true)
             return true
         }
         addKeys("<Shift><Control>g", to: window) { [weak self] in
-            self?.find(forward: false)
+            guard let self, !showsDialog(window) else { return false }
+            find(forward: false)
             return true
         }
         addKeys("Escape", to: window) { [weak self] in
@@ -577,7 +583,8 @@ final class ScriptEditor: SecondaryWindow {
         }
         // Ctrl+Return saves, before the code or a field takes the Return. Enter in a field, which
         // saves too, says what to fix while there's something, as Save is off then; in the code
-        // it makes a new line, and in Find it finds.
+        // it makes a new line, and in Find it finds. Neither while a dialog shows over the editor,
+        // such as Keyboard Shortcuts, which has the keys then.
         let keys = gtk_event_controller_key_new()!
         gtk_event_controller_set_propagation_phase(cast(keys), GTK_PHASE_CAPTURE)
         connect(keys, "key-pressed") { [weak self] (arguments: Arguments) in
@@ -585,7 +592,7 @@ final class ScriptEditor: SecondaryWindow {
             let modifiers =
                 arguments.flags(3) & (GDK_CONTROL_MASK.rawValue | GDK_SHIFT_MASK.rawValue | GDK_ALT_MASK.rawValue)
             let isReturn = key == UInt32(GDK_KEY_Return) || key == UInt32(GDK_KEY_KP_Enter)
-            guard let self, isReturn else { return }
+            guard let self, isReturn, !showsDialog(window) else { return }
             if modifiers == 0 {
                 if blocksSaving, isInAField(window), !hasFocus(inside: searchBar) {
                     sayProblem()
