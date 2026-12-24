@@ -516,14 +516,20 @@ extension SelfCheck {
             }, "the file's main menu has no Show Live Traffic to choose by keys")
         try require(gtk_widget_grab_focus(entry) != 0, "Show Live Traffic in the file's main menu won't take the focus")
         try FakeInput.hold("Return", in: file.window)
+        let held = monotonicMicroseconds()
         do {
             try await until("Enter to close the main menu", seconds: 3) { gtk_widget_get_mapped(menu) == 0 }
-            // Less than half a second in all, as Reqly waits no longer for a key to go up.
             try? await Task.sleep(for: .milliseconds(150))
-            try require(ActivationToken.asked == asked, "a token was asked for while Enter was still down")
-            try require(
-                gtk_window_is_active(cast(window.window)) == 0,
-                "the live window came forward while Enter was still down")
+            // Less than half a second in all, as Reqly waits no longer for a key to go up, so on a
+            // computer too busy to get here in time, there's nothing to tell.
+            if ActivationToken.menuKeyWait(since: held, now: monotonicMicroseconds() + 100_000) != nil {
+                try require(ActivationToken.asked == asked, "a token was asked for while Enter was still down")
+                try require(
+                    gtk_window_is_active(cast(window.window)) == 0,
+                    "the live window came forward while Enter was still down")
+            } else {
+                note("the main menu took too long to close to check what waits while Enter is down")
+            }
         } catch {
             try? FakeInput.letGo("Return")
             throw error
