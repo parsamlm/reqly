@@ -212,7 +212,7 @@ public actor SessionHost {
         do {
             let listening = try await capture.start(port: port)
             // Reverse proxies listen while Reqly captures, unless their ports are taken.
-            reverseProxyProblems = await capture.reverseProxyProblems.mapValues(\.message)
+            reverseProxyProblems = reverseProxyWords(await capture.reverseProxyProblems)
             return listening
         } catch CaptureError.portInUse(let port) {
             throw Problem(.portInUse, "Another app already uses port \(port).")
@@ -881,7 +881,7 @@ public actor SessionHost {
 
     /// The connection settings, with why each reverse proxy that's on isn't listening.
     public func connections() async -> ConnectionsState {
-        reverseProxyProblems = await capture.reverseProxyProblems.mapValues(\.message)
+        reverseProxyProblems = reverseProxyWords(await capture.reverseProxyProblems)
         return connectionsState
     }
 
@@ -957,8 +957,7 @@ public actor SessionHost {
     ) -> String? {
         let lowest = system.lowestPort()
         if let number = Int(port.trimmingCharacters(in: .whitespaces)), number >= 1, number < lowest {
-            let floor = String(lowest)
-            return "Linux lets only administrators use ports below \(floor). Choose \(floor) or above."
+            return ProxyServer.ReverseProxyProblem.belowLowestPort(lowest)
         }
         return proxy.problem(port: port, proxyPort: proxyPort, among: proxies)
     }
@@ -1055,8 +1054,15 @@ public actor SessionHost {
 
     /// Gives the session the reverse proxies, which listen while it captures, and keeps why any can't.
     private func applyReverseProxies() async {
-        reverseProxyProblems = await capture.setReverseProxies(connectionsBook.contents.reverseProxies)
-            .mapValues(\.message)
+        let problems = await capture.setReverseProxies(connectionsBook.contents.reverseProxies)
+        reverseProxyProblems = reverseProxyWords(problems)
+    }
+
+    /// Why reverse proxies that are on aren't listening, in words: a port the system refused, as
+    /// it's below the lowest one it lets an app use, is told as the editor tells it.
+    private func reverseProxyWords(_ problems: [UUID: ProxyServer.ReverseProxyProblem]) -> [UUID: String] {
+        let lowest = system.lowestPort()
+        return problems.mapValues { $0.message(lowestPort: lowest) }
     }
 
     /// The hosts a certificate is for, as typed, or what's wrong with them.

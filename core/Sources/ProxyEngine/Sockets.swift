@@ -17,6 +17,18 @@ enum Sockets {
         #endif
     }
 
+    /// Whether a listener failed because the system doesn't let Reqly use its port, as Linux keeps
+    /// the ports below `ip_unprivileged_port_start` for administrators. Only Linux's refusal is
+    /// told apart: Windows refuses a port that another program keeps to itself with the same
+    /// error, and that's a port in use.
+    static func isPortRefused(_ error: IOError) -> Bool {
+        #if os(Linux)
+            error.number == EACCES
+        #else
+            false
+        #endif
+    }
+
     /// Whether a connection failed because nothing listens at its address.
     static func isConnectionRefused(_ error: IOError) -> Bool {
         #if os(Windows)
