@@ -48,6 +48,8 @@ extension SelfCheck {
             "Received close, 1000 Normal · bye",
         ]
         try require(page.shownRows == expected, "the rows say \(page.shownRows)")
+        let places = ["1 of 3", "2 of 3", "3 of 3"]
+        try require(page.shownPlaces == places, "the rows' places are \(page.shownPlaces)")
         let count = string(gtk_label_get_text(cast(page.count))) ?? ""
         try require(
             count == "3" && gtk_widget_get_visible(page.tools) != 0 && page.reads == [0],
@@ -63,13 +65,21 @@ extension SelfCheck {
         try require(missing.isEmpty, "AT-SPI doesn't read \(missing) on the Messages page")
         let list = own.first { $0.name == "Messages" && $0.role == "list" }
         try require(list?.children == 3, "AT-SPI reads the list as \(list?.line ?? "nothing")")
-        note("AT-SPI: “Messages, 3”, the filter, the Direction group and its buttons, the list's 3 rows by their words")
+        // Each row says its place, as GTK hands screen readers only the rows it has made: OK-8.
+        let described = own.filter { $0.role == "list item" && expected.contains($0.name) }.map(\.description)
+        try require(described == places, "AT-SPI reads the rows' places as \(described)")
+        note(
+            "AT-SPI: “Messages, 3”, the filter, the Direction group and its buttons, the list's 3 rows by their words, "
+                + "each with its place, “1 of 3”")
 
         // The direction and the filter.
         page.show(direction: .sent)
         try require(page.shown == [0], "Sent shows messages \(page.shown)")
         page.show(direction: .received)
         try require(page.shown == [1, 2], "Received shows messages \(page.shown)")
+        try await until("the received rows to say their places among the 2", seconds: 5) {
+            page.shownPlaces == ["1 of 2", "2 of 2"]
+        }
         page.show(direction: .all)
         // The field says it changed a moment after the typing stops, as GTK's search fields do.
         page.setFilter("SKY")
@@ -210,6 +220,7 @@ extension SelfCheck {
         let onlyNew = zip(reads, reads.dropFirst()).allSatisfy { $0 < $1 || ($0 == 0 && $1 == 0) }
         try require(onlyNew && reads.last ?? 0 >= 2, "the page read from \(reads)")
         note("live: “No messages yet.”, then each message as it came, read from \(reads)")
+        try await checkLivePlaces(page, quiet)
         try await checkToolsOverABigMessage(page, quiet)
         let late = try await checkMessageDuringARead(in: session, traffic: traffic, after: [first])
 
@@ -302,6 +313,32 @@ extension SelfCheck {
         note("360 px, text 1.25: no kind, offsets whole (\(said.joined(separator: "; "))); pictures: \(pictures)")
         try await resizeWindow(window.window, to: 360)
         await settle(window.window)
+    }
+
+    /// The live rows' places, as messages come: the rows there before say theirs among more, but
+    /// the row with the keyboard's focus, which keeps its own until the focus leaves it, as Orca
+    /// would say the row again at each change.
+    private func checkLivePlaces(_ page: MessagesPage, _ socket: OpenWebSocket) async throws {
+        try await until("the 4 rows to say their places among 4", seconds: 5) {
+            page.shownPlaces == ["1 of 4", "2 of 4", "3 of 4", "4 of 4"]
+        }
+        let before = focusWidget
+        try await focusRow(0, of: page)
+        _ = try await socket.send("Calm?")
+        try await until("the six messages", seconds: 10) { page.messages.count == 6 }
+        let others = (2...6).map { "\($0) of 6" }
+        try await until("the other rows to say their places among 6", seconds: 5) {
+            Array(page.shownPlaces.dropFirst()) == others
+        }
+        try require(
+            page.shownPlaces.first == "1 of 4", "the focused row's place became \(page.shownPlaces.first ?? "")")
+        gtk_widget_grab_focus(page.filterEntry)
+        try await until("the row the focus left to say its place among 6", seconds: 5) {
+            page.shownPlaces == ["1 of 6"] + others
+        }
+        // The focus back where it was, for the parts after.
+        gtk_root_set_focus(cast(window.window), before)
+        note("live places: “4 of 4”, then “6 of 6” as messages came, the focused row's “1 of 4” until the focus left")
     }
 
     /// A 64 KiB binary message chosen in the live window at 1280 pixels, where the details are

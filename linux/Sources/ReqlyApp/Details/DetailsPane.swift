@@ -645,8 +645,9 @@ final class DetailsPane {
     }
 
     /// The keyboard's focus moved, as the window hears: a page that waited for it to leave is built
-    /// now.
+    /// now, and a message's row it left says its place.
     func focusMoved() {
+        messagesPage?.focusMoved()
         guard let page = waiting else { return }
         guard page == visiblePage, let box = contents[page] else {
             // Another page shows, which is built as it shows.
