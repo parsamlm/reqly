@@ -71,12 +71,16 @@ public actor ProxyServer {
     private var reverseProxies: [ReverseProxy] = []
     /// The reverse proxies' listeners, on this Mac's IPv4 and IPv6 loopback addresses.
     private var reverseListeners: [any Channel] = []
-    /// The addresses the reverse proxies have listened on. One Reqly let go of may be in use for a
-    /// moment, so a listener waits for it, but not for one another app has had all along: each
-    /// change opens every reverse proxy again, and would wait for it each time.
+    /// The addresses the reverse proxies have listened on, until one is found in use for longer
+    /// than a moment. One Reqly let go of may be in use for a moment, so a listener waits for it,
+    /// but not for one another app has: each change opens every reverse proxy again, and would
+    /// wait for it each time.
     private var reverseAddressesHeld: Set<String> = []
     /// The latest change to what the server listens on: see ``inTurn(_:)``.
     private var lastChange: Task<Void, Never>?
+    /// For tests: how many changes to what the server listens on have been asked for, so a test
+    /// knows when one waits its turn.
+    private(set) var changesAsked = 0
     /// How long a listener waits for a port in use, as it may be only for a moment.
     private var momentInUse = Sockets.momentInUse
     /// For tests: told each time a listener finds its port in use and waits.
@@ -155,10 +159,12 @@ public actor ProxyServer {
     /// Runs `change`, to what the server listens on, once the changes before it are done: one at a
     /// time, as a port in use keeps a change waiting for a moment, and another in that moment
     /// would find the server half changed, and mix its listeners and problems with this one's,
-    /// stop it before it listens, or be lost.
+    /// stop it before it listens, or be lost. A change runs to its end whatever becomes of its
+    /// caller, cancelled or not, so it never leaves the server half changed.
     private func inTurn<Value: Sendable>(_ change: @escaping @Sendable () async throws -> Value) async throws
         -> Value
     {
+        changesAsked += 1
         let previous = lastChange
         let turn = Task {
             await previous?.value
@@ -203,9 +209,11 @@ public actor ProxyServer {
                         waiting: momentInUse(at: "127.0.0.1", proxy.localPort), refused: refused(proxy.localPort)))
                 reverseAddressesHeld.insert("127.0.0.1 \(proxy.localPort)")
             } catch let error as IOError where Sockets.isPortRefused(error) {
+                reverseAddressesHeld.remove("127.0.0.1 \(proxy.localPort)")
                 problems[proxy.id] = .notAllowed(proxy.localPort)
                 continue
             } catch {
+                reverseAddressesHeld.remove("127.0.0.1 \(proxy.localPort)")
                 problems[proxy.id] = .portInUse(proxy.localPort)
                 continue
             }
@@ -217,6 +225,8 @@ public actor ProxyServer {
             {
                 reverseListeners.append(ipv6)
                 reverseAddressesHeld.insert("::1 \(proxy.localPort)")
+            } else {
+                reverseAddressesHeld.remove("::1 \(proxy.localPort)")
             }
         }
         engine.setReversePorts(ports)
@@ -312,6 +322,10 @@ public actor ProxyServer {
         } catch {
             // Back where it was, so capturing goes on.
             listener = try? await bind(host: listeningHost, port: port)
+            if listener == nil {
+                // Listening nowhere, it has stopped, so what stop() would close closes now.
+                await closeEverything()
+            }
             throw error
         }
         if host == "127.0.0.1" {
@@ -351,6 +365,12 @@ public actor ProxyServer {
         self.listener = nil
         engine.isStopping = true
         try? await listener.close()
+        await closeEverything()
+    }
+
+    /// Closes the reverse proxies and every open connection, once the server listens no more.
+    private func closeEverything() async {
+        engine.isStopping = true
         await closeReverseProxies()
         reverseProxyProblems = [:]
         await engine.closeAllConnections()

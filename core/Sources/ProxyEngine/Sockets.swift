@@ -102,7 +102,8 @@ extension ServerBootstrap {
     /// it stops or moves its listener, can be in use for that moment: as when Reqly for Linux
     /// starts adb, or the tests start copies of themselves.
     ///
-    /// `refused` is told each time the port is in use and it waits.
+    /// `refused` is told each time the port is in use and it waits. Cancelled, it waits no more;
+    /// the server's own changes aren't, as each runs to its end: see `ProxyServer.inTurn(_:)`.
     func bindAllowingAMoment(
         host: String, port: Int, waiting moment: Duration = Sockets.momentInUse,
         refused: (@Sendable () -> Void)? = nil

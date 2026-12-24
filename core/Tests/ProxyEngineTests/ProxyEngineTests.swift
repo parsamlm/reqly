@@ -357,36 +357,88 @@ private final class GreetingHandler: ChannelInboundHandler {
         // Long enough for this test to let go of the port, however busy the computer is.
         await server.waitForPortsInUse(.seconds(10), telling: refused.tell)
         async let started = server.start(ProxyServer.Configuration(port: port))
-        await refused.wait(for: port)
+        try await refused.wait(for: port)
         try await holder.close()
         #expect(try await started == port)
         await server.stop()
     }
 
+    /// A move asked for while the proxy waits for its port to start comes once it has started,
+    /// as turning devices on as capturing starts does.
+    @Test func movesOnceItHasStarted() async throws {
+        let server = ProxyServer()
+        let refused = PortsRefused()
+        await server.waitForPortsInUse(.seconds(10), telling: refused.tell)
+        let port = try await freePort()
+        let holder = try await holdPort(port)
+        async let started = server.start(ProxyServer.Configuration(port: port))
+        try await refused.wait(for: port)
+        let moved = Task { try await server.listen(on: Self.elsewhere) }
+        try await waitUntil { await server.changesAsked == 2 }
+        try await holder.close()
+        #expect(try await started == port)
+        try await moved.value
+        // Moved: nothing listens where it started.
+        await #expect(throws: (any Error).self) {
+            try await withProxyConnection(port: port) { app in try await app.send(.GET, "/") }
+        }
+        await server.stop()
+    }
+
+    /// Another address on this computer's loopback, to move to without listening on the network.
+    #if os(Linux)
+        static let elsewhere = "127.0.0.2"
+    #else
+        // The Mac's loopback has no other IPv4 address.
+        static let elsewhere = "::1"
+    #endif
+
     /// Stopping while the proxy moves to another address, and waits for its port there, stops it
     /// once it's moved, or gone back, so it doesn't go on listening.
     @Test func stopsAfterAMove() async throws {
-        #if os(Linux)
-            let elsewhere = "127.0.0.2"
-        #else
-            // The Mac's loopback has no other IPv4 address.
-            let elsewhere = "::1"
-        #endif
         let server = ProxyServer()
-        let refused = PortsRefused()
-        // Long enough for stop() to come while the move waits, however busy the computer is.
-        await server.waitForPortsInUse(.seconds(1), telling: refused.tell)
         let port = try await server.start(ProxyServer.Configuration(port: try await freePort()))
-        let holder = try await holdPort(port, on: elsewhere)
+        let holder = try await holdPort(port, on: Self.elsewhere)
         defer { holder.close(promise: nil) }
-        let moved = Task { try await server.listen(on: elsewhere) }
-        await refused.wait(for: port)
+        // Long enough for stop() to come while the move waits, however busy the computer is, and
+        // only once it has started, so only the move is heard of.
+        let refused = PortsRefused()
+        await server.waitForPortsInUse(.seconds(1), telling: refused.tell)
+        let moved = Task { try await server.listen(on: Self.elsewhere) }
+        try await refused.wait(for: port)
+        // Still running as it moves.
+        #expect(await server.isRunning)
         await server.stop()
         // The port stayed in use there, so it went back first.
         await #expect(throws: ProxyServer.ServerError.portInUse(port)) { try await moved.value }
         #expect(await !server.isRunning)
         await #expect(throws: (any Error).self) {
             try await withProxyConnection(port: port) { app in try await app.send(.GET, "/") }
+        }
+    }
+
+    /// A move that can listen neither where it was to go nor back where it was has stopped the
+    /// proxy, so it closes all that stop() closes: its reverse proxies and its connections.
+    @Test func stopsWhenAMoveCantListenAnywhere() async throws {
+        try await withHarness { harness in
+            let port = harness.proxyPort
+            let reverse = ReverseProxy(localPort: try await freePort(), serverURL: harness.originURL)
+            #expect(await harness.proxy.setReverseProxies([reverse]).isEmpty)
+            let there = try await holdPort(port, on: Self.elsewhere)
+            defer { there.close(promise: nil) }
+            let refused = PortsRefused()
+            await harness.proxy.waitForPortsInUse(.seconds(1), telling: refused.tell)
+            let moved = Task { try await harness.proxy.listen(on: Self.elsewhere) }
+            try await refused.wait(for: port)
+            // Where it was, let go of as it moved, another app takes it.
+            let back = try await holdPort(port)
+            defer { back.close(promise: nil) }
+            await #expect(throws: ProxyServer.ServerError.portInUse(port)) { try await moved.value }
+            #expect(await !harness.proxy.isRunning)
+            #expect(await harness.proxy.reverseProxyProblems.isEmpty)
+            await #expect(throws: (any Error).self) {
+                try await withProxyConnection(port: reverse.localPort) { app in try await app.send(.GET, "/hello") }
+            }
         }
     }
 }

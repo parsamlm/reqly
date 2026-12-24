@@ -1,11 +1,11 @@
 import Foundation
-import ProxyEngine
 import ReqlyModel
 import Synchronization
 import Testing
 import TrafficStore
 
 @testable import Capture
+@testable import ProxyEngine
 
 /// A store in a temporary folder, for one test.
 func temporaryStore(_ limits: TrafficStore.Limits = TrafficStore.Limits()) throws -> TrafficStore {
@@ -63,6 +63,52 @@ final class FakeSystemProxy: SystemProxySwitch {
         #expect(await !session.isCapturing)
         #expect(systemProxy.calls == ["enable \(port)", "disable"])
     }
+
+    #if os(Linux)
+        /// Devices turned on as capturing starts, while the proxy waits for its port, can connect
+        /// once it has. Only on Linux, whose loopback has another address to reach the network's
+        /// listener at, so nothing listens on the network.
+        @Test func letsDevicesInWhenTurnedOnAsItStarts() async throws {
+            let store = try temporaryStore()
+            defer { store.discard() }
+            let session = CaptureSession(store: store)
+            // Another app has the port for a moment.
+            let other = ProxyServer()
+            let port = try await other.start(ProxyServer.Configuration(port: 0))
+            let refusals = Refusals()
+            await session.server.waitForPortsInUse(.seconds(10), telling: refusals.tell)
+            async let started = session.start(port: port)
+            try await waitUntil("the port to be found in use") { refusals.count > 0 }
+            let turnedOn = Task { try await session.setListensOnNetwork(true) }
+            try await waitUntil("devices to be turned on as it starts") { await session.server.changesAsked == 2 }
+            await other.stop()
+            #expect(try await started == port)
+            try await turnedOn.value
+            // Listening on every address, so on 127.0.0.2's too.
+            let probe = ProxyServer()
+            await probe.waitForPortsInUse(.zero)
+            await #expect(throws: ProxyServer.ServerError.portInUse(port)) {
+                try await probe.start(ProxyServer.Configuration(host: "127.0.0.2", port: port))
+            }
+            try await session.stop()
+        }
+
+        /// How many times a server's listeners have found a port in use.
+        final class Refusals: Sendable {
+            private let found = Mutex(0)
+            var count: Int { found.withLock { $0 } }
+            var tell: @Sendable (Int) -> Void { { _ in self.found.withLock { $0 += 1 } } }
+        }
+
+        /// Waits until `condition` holds, for no longer than 10 seconds.
+        private func waitUntil(_ what: Comment, _ condition: () async -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(10)
+            while await !condition() {
+                try #require(ContinuousClock.now < deadline, what)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+    #endif
 
     @Test func doesNotCaptureUntilTheHelperIsAllowed() async throws {
         let systemProxy = FakeSystemProxy()

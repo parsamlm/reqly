@@ -64,10 +64,6 @@ func waitUntil(timeout: Duration = waitLimit, _ condition: () -> Bool) async thr
 /// The ports `freePort()` has handed out, so no two tests get the same one.
 private let handedOutPorts = Mutex<Set<Int>>([])
 
-/// A port that's free to listen on, for a test's own listener. It comes from 20000–29999, below
-/// the ranges the system picks from for port 0 and for outgoing connections (32768 and up on
-/// Linux, 49152 and up on the Mac), so no other test's listener or connection takes it before
-/// the test listens on it.
 /// Listens on `port` of `host`, as another app would, waiting for it if a program that's starting
 /// holds the socket that just had it, as one of the tests' own may.
 func holdPort(_ port: Int, on host: String = "127.0.0.1") async throws -> any Channel {
@@ -76,37 +72,84 @@ func holdPort(_ port: Int, on host: String = "127.0.0.1") async throws -> any Ch
 }
 
 /// The ports a server's listeners find in use, as it waits for each: see
-/// `ProxyServer.waitForPortsInUse(_:telling:)`.
-struct PortsRefused: Sendable {
-    let ports: AsyncStream<Int>
-    let tell: @Sendable (Int) -> Void
+/// `ProxyServer.waitForPortsInUse(_:telling:)`. Made before the change it's to hear of is asked
+/// for, and after any other, so it hears of that change alone.
+final class PortsRefused: Sendable {
+    private let counts = Mutex<[Int: Int]>([:])
 
-    init() {
-        let (ports, continuation) = AsyncStream.makeStream(of: Int.self)
-        self.ports = ports
-        tell = { continuation.yield($0) }
+    var tell: @Sendable (Int) -> Void {
+        { port in self.counts.withLock { $0[port, default: 0] += 1 } }
     }
 
-    /// Waits for a listener to find `port` in use.
-    func wait(for port: Int) async {
-        for await refused in ports where refused == port { return }
+    /// How many times a listener has found `port` in use.
+    func count(of port: Int) -> Int {
+        counts.withLock { $0[port, default: 0] }
+    }
+
+    /// Waits for a listener to find `port` in use, for no longer than `waitLimit`.
+    func wait(for port: Int) async throws {
+        try await waitUntil { counts.withLock { $0[port, default: 0] > 0 } }
     }
 }
 
+/// Waits until `condition` holds, asking every 10 ms.
+func waitUntil(timeout: Duration = waitLimit, asking condition: () async -> Bool) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while await !condition() {
+        guard ContinuousClock.now < deadline else { throw TestError.timedOut }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+}
+
+/// A port that's free to listen on, for a test's own listener. It comes from 20000–29999, below
+/// the ranges the system picks from for port 0 and for outgoing connections (32768 and up on
+/// Linux, 49152 and up on the Mac), so no other test's listener or connection takes it before
+/// the test listens on it.
 func freePort() async throws -> Int {
     for _ in 0..<200 {
         let port = Int.random(in: 20_000..<30_000)
         guard handedOutPorts.withLock({ $0.insert(port).inserted }) else { continue }
-        if let channel = try? await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .bind(host: "127.0.0.1", port: port)
-            .get()
-        {
-            try await channel.close()
+        if try await isFree(port) {
             return port
         }
     }
     throw TestError.noFreePort
 }
+
+#if os(Linux)
+    /// Whether nothing listens on `port`, asked by binding to it without listening. A program that's
+    /// starting holds a copy of every socket for a moment: a copy of a listener would keep the port
+    /// from the test's own listener for that moment, but one that only bound, as both let others
+    /// use the address, doesn't.
+    private func isFree(_ port: Int) async throws -> Bool {
+        let probe = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        guard probe >= 0 else { return false }
+        defer { close(probe) }
+        var one: Int32 = 1
+        setsockopt(probe, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_port = in_port_t(UInt16(port).bigEndian)
+        address.sin_addr.s_addr = in_addr_t(UInt32(0x7f00_0001).bigEndian)
+        return withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(probe, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0
+            }
+        }
+    }
+#else
+    /// Whether nothing listens on `port`. Here a program that's starting gets its copies of the
+    /// sockets it keeps as it starts, and of no others.
+    private func isFree(_ port: Int) async throws -> Bool {
+        guard
+            let channel = try? await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                .bind(host: "127.0.0.1", port: port)
+                .get()
+        else { return false }
+        try await channel.close()
+        return true
+    }
+#endif
 
 // MARK: - The test website
 
