@@ -418,4 +418,13 @@ import Testing
                 "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Gray",
             ])
     }
+
+    /// GTK 4.14's screen readers hear a row's value by a name that has both, the row's name first,
+    /// as its own words aren't said there.
+    @Test func namesAValueWithItsRowsName() {
+        #expect(
+            DetailsBlocks.spokenValue("BaseHTTP/0.6 Python/3.12.3", named: "Server")
+                == "Server, BaseHTTP/0.6 Python/3.12.3")
+        #expect(DetailsBlocks.spokenValue("GET", named: "Method") == "Method, GET")
+    }
 }

@@ -5,7 +5,8 @@ import GtkBinding
 /// rows, each a name and its value, and the lines and buttons between them.
 ///
 /// Each row is one Tab stop: its value, which you can select and copy, and which screen readers
-/// name by the row's name, as GTK has the name's label say it; or for a secret, its Show button.
+/// name by the row's name, as GTK has the name's label say it, or by both, before GTK 4.16; or for
+/// a secret, its Show button.
 @MainActor
 enum DetailsBlocks {
     /// The toast ``toast(_:from:button:isUrgent:onButton:)`` added last, held, and its words.
@@ -97,9 +98,28 @@ enum DetailsBlocks {
             gtk_grid_attach(cast(row), widget, Int32(index + 1), 0, 1, 1)
         }
         if let labelling {
-            setAccessibleRelation(labelling, GTK_ACCESSIBLE_RELATION_LABELLED_BY, [title])
+            nameValue(labelling, by: title)
         }
         return row
+    }
+
+    /// Has screen readers say `value`, a label that's a Tab stop, after `name`, the label of what
+    /// it is, such as "Server" and "BaseHTTP/0.6": named by it. Orca 46, GTK 4.14's, says such a
+    /// label's name in place of its words, "Server Server", so before GTK 4.16 its name is both
+    /// instead, as the words are set once.
+    static func nameValue(_ value: Widget, by name: Widget) {
+        guard gtk_get_minor_version() < 16 else {
+            setAccessibleRelation(value, GTK_ACCESSIBLE_RELATION_LABELLED_BY, [name])
+            return
+        }
+        let words = { (label: Widget) in string(gtk_label_get_text(cast(label))) ?? "" }
+        setAccessibleLabel(value, spokenValue(words(value), named: words(name)))
+    }
+
+    /// A value's name as GTK 4.14's screen readers hear it, the name of what it is first:
+    /// "Server, BaseHTTP/0.6".
+    nonisolated static func spokenValue(_ value: String, named name: String) -> String {
+        "\(name), \(value)"
     }
 
     /// A label for text that wraps, from the leading edge, with no markup.

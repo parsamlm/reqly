@@ -948,15 +948,22 @@ extension SelfCheck {
     // MARK: - Screen readers and the keyboard
 
     /// The Request page as screen readers have it: its scroller named, each header's value
-    /// named by its header, and the secret's Show button and its dots.
+    /// named by its header, or by both before GTK 4.16, and the secret's Show button and its dots.
     private func checkTheTreeOfRequest() async throws {
         await settle()
         let tree = try await AccessibilityTree.read(depth: 60, children: 60)
         let scroller = tree.nodes.first { $0.role == "scroll pane" && $0.name == "Request" }
         let panes = tree.nodes.filter { $0.role == "scroll pane" }.map { $0.line.trimmingCharacters(in: .whitespaces) }
         try require(scroller != nil, "no scroller is named Request: \(panes)")
-        let host = tree.nodes.first { $0.relations["labelled-by"] == ["Host"] }
-        try require(host?.name == "Host", "the Host header's value isn't named by its header: \(host?.line ?? "none")")
+        // GTK 4.14's Orca says a label's name in place of its words: see DetailsBlocks.nameValue(_:by:).
+        let isNamedByBoth = gtk_get_minor_version() < 16
+        let host = tree.nodes.first {
+            isNamedByBoth
+                ? $0.role == "label" && $0.name.hasPrefix("Host, 127.0.0.1:") : $0.relations["labelled-by"] == ["Host"]
+        }
+        try require(
+            host.map { isNamedByBoth || $0.name == "Host" } ?? false,
+            "the Host header's value isn't named by its header: \(host?.line ?? "none")")
         let show = tree.nodes.first { $0.name == "Show Authorization" }
         try require(show != nil, "no button is named Show Authorization")
         try require(tree.nodes.contains { $0.role == "label" && $0.name == "Hidden" }, "no secret is called Hidden")

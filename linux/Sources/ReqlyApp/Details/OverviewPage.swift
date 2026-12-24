@@ -57,7 +57,7 @@ extension DetailsPane {
                 gtk_widget_add_css_class(output, "details-row")
                 gtk_box_append(cast(output), name)
                 gtk_box_append(cast(output), lines)
-                setAccessibleRelation(lines, GTK_ACCESSIBLE_RELATION_LABELLED_BY, [name])
+                DetailsBlocks.nameValue(lines, by: name)
                 return output
             }
             gtk_box_append(cast(box), DetailsBlocks.section("Script output", content: [DetailsBlocks.card(rows)]))
