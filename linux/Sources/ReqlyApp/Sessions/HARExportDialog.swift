@@ -100,21 +100,12 @@ final class HARExportDialog {
         page = adw_preferences_page_new()
         let what = adw_preferences_group_new()!
         adw_preferences_group_set_description(cast(what), SessionWords.exportIntro)
-        func checkRow(_ title: String, joining group: Widget?) -> (row: Widget, check: Widget) {
-            let row = HTTPSWidgets.row(title)
-            let check = gtk_check_button_new()!
+        let choices = ChoiceRows.add([SessionWords.selectedRequest, SessionWords.allRequests(0)], to: what)
+        (selectedRow, selectedCheck) = choices[0]
+        (listRow, listCheck) = choices[1]
+        for (_, check) in choices {
             gtk_widget_set_valign(check, GTK_ALIGN_CENTER)
-            setAccessibleLabel(check, title)
-            if let group {
-                gtk_check_button_set_group(cast(check), cast(group))
-            }
-            adw_action_row_add_prefix(cast(row), check)
-            adw_action_row_set_activatable_widget(cast(row), check)
-            adw_preferences_group_add(cast(what), row)
-            return (row, check)
         }
-        (selectedRow, selectedCheck) = checkRow(SessionWords.selectedRequest, joining: nil)
-        (listRow, listCheck) = checkRow(SessionWords.allRequests(0), joining: selectedCheck)
         encryptedNote = DetailsBlocks.note(SessionWords.encryptedNote)
         gtk_widget_set_margin_top(encryptedNote, 12)
         adw_preferences_group_add(cast(what), encryptedNote)
@@ -195,8 +186,7 @@ final class HARExportDialog {
         readable = rows.readable
         encrypted = rows.encrypted
         self.selected = selected
-        adw_preferences_row_set_title(cast(listRow), SessionWords.allRequests(readable.count))
-        setAccessibleLabel(listCheck, SessionWords.allRequests(readable.count))
+        ChoiceRows.setTitle(SessionWords.allRequests(readable.count), of: listRow)
         gtk_widget_set_visible(selectedRow, cBool(selected != nil))
         // The request it was opened on, as on the Mac, or else the list.
         gtk_check_button_set_active(cast(selected != nil ? selectedCheck : listCheck), 1)
@@ -204,7 +194,7 @@ final class HARExportDialog {
             adw_switch_row_set_active(cast(bodiesRow), cBool(settings.harIncludesResponseBodies))
             adw_switch_row_set_active(cast(hidesRow), cBool(settings.hidesSecretsInHar))
         }
-        for widget in [selectedCheck, listCheck, bodiesRow, hidesRow] {
+        for widget in [selectedRow, listRow, bodiesRow, hidesRow] {
             gtk_widget_set_sensitive(widget, 1)
         }
         total = 0
@@ -313,7 +303,8 @@ final class HARExportDialog {
         showProgress(done: 0)
         gtk_widget_set_visible(progressBox, 1)
         gtk_widget_set_visible(below, 1)
-        for widget in [selectedCheck, listCheck, bodiesRow, hidesRow] {
+        // The rows, which screen readers and Tab reach, rather than their checks.
+        for widget in [selectedRow, listRow, bodiesRow, hidesRow] {
             gtk_widget_set_sensitive(widget, 0)
         }
         let model = window.model
@@ -373,7 +364,7 @@ final class HARExportDialog {
         }
         if let failure {
             gtk_widget_set_visible(progressBox, 0)
-            for widget in [selectedCheck, listCheck, bodiesRow, hidesRow] {
+            for widget in [selectedRow, listRow, bodiesRow, hidesRow] {
                 gtk_widget_set_sensitive(widget, 1)
             }
             showChoice()

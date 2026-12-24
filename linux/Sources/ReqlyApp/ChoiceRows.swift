@@ -1,0 +1,54 @@
+import CGtk
+import GtkBinding
+
+/// Rows that choose one of a few, such as Export as HAR's "Selected request" and "All requests in
+/// this list", as screen readers have them: each row a radio button, one Tab stop, which says
+/// whether it's chosen. A check at its start shows the choice, which the row's own click and keys
+/// make, as an action row's activatable widget; screen readers skip the check, which GTK 4.14 calls
+/// a check box, and Tab skips it, as it would be a second stop on the chosen row.
+@MainActor
+enum ChoiceRows {
+    /// A row of each of `titles` in `group`, a preferences group, and its check, in one group,
+    /// none of them chosen until one's check is turned on.
+    static func add(_ titles: [String], to group: Widget) -> [(row: Widget, check: Widget)] {
+        var rows: [(row: Widget, check: Widget)] = []
+        for title in titles {
+            // GTK sets a widget's role only as it's made.
+            let row = makeWidget(adw_action_row_get_type(), role: GTK_ACCESSIBLE_ROLE_RADIO)
+            adw_preferences_row_set_use_markup(cast(row), 0)
+            setTitle(title, of: row)
+            let check = gtk_check_button_new()!
+            // It can't take the focus, rather than only not being focusable: as Tab reaches it, a
+            // check in a group grabs the focus either way, and says it took it, so Tab would stop
+            // on the row.
+            gtk_widget_set_can_focus(check, 0)
+            setAccessibleHidden(check, true)
+            if let first = rows.first {
+                gtk_check_button_set_group(cast(check), cast(first.check))
+            }
+            adw_action_row_add_prefix(cast(row), check)
+            adw_action_row_set_activatable_widget(cast(row), check)
+            adw_preferences_group_add(cast(group), row)
+            // Each check in the group says when it's turned on or off.
+            connect(check, "toggled") { showChecked(row, check) }
+            rows.append((row, check))
+        }
+        for (row, check) in rows {
+            showChecked(row, check)
+        }
+        return rows
+    }
+
+    /// Shows `title` in `row`, which screen readers call by it.
+    static func setTitle(_ title: String, of row: Widget) {
+        adw_preferences_row_set_title(cast(row), title)
+        setAccessibleLabel(row, title)
+    }
+
+    /// Whether `row` is chosen, as screen readers have it, as its check shows.
+    private static func showChecked(_ row: Widget, _ check: Widget) {
+        let isChecked = gtk_check_button_get_active(cast(check)) != 0
+        let state = isChecked ? GTK_ACCESSIBLE_TRISTATE_TRUE : GTK_ACCESSIBLE_TRISTATE_FALSE
+        setAccessibleState(row, GTK_ACCESSIBLE_STATE_CHECKED, .int(Int32(state.rawValue)))
+    }
+}

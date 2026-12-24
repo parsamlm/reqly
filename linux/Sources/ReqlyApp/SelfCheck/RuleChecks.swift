@@ -204,6 +204,24 @@ extension SelfCheck {
         await settle(window)
     }
 
+    /// The rows of `titles`, which choose one of them, as screen readers have them once `chosen`
+    /// is chosen: radio buttons called by their titles, in order, the chosen one checked, with no
+    /// check box, and their `checks` no Tab stops of their own. Gives them in a line, for a note.
+    func requireChoiceRows(_ titles: [String], chosen: String, checks: [Widget]) async throws -> String {
+        try require(
+            checks.count == titles.count && checks.allSatisfy { gtk_widget_get_can_focus($0) == 0 },
+            "the checks of “\(titles.joined(separator: "”, “"))” are Tab stops of their own")
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 70, children: 200)
+        let rows = try await AccessibilityTree.read(depth: 70, children: 200).nodes.filter {
+            ["radio button", "check box"].contains($0.role) && titles.contains($0.name)
+        }
+        let said = rows.map { "\($0.role) “\($0.name)”" + ($0.has("checked") ? ", checked" : "") }
+        let expected = titles.map { "radio button “\($0)”" + ($0 == chosen ? ", checked" : "") }
+        try require(said == expected, "screen readers have the choices as \(said)")
+        return said.joined(separator: "; ")
+    }
+
     /// Map Local from a file, Block with a status and by closing, Map Remote and Rewrite, each made
     /// in its editor and fetched through Reqly; Breakpoint's choices; Scripts' editor.
     private func checkEachKind(_ traffic: Traffic) async throws {
@@ -268,6 +286,9 @@ extension SelfCheck {
         let status = try present(editor.kindRows["block-status"], "Block has no Status")
         gtk_check_button_set_active(cast(editor.kindRows["closing"]), 1)
         try await until("the status to turn off") { gtk_widget_get_sensitive(status) == 0 }
+        let ways = try await requireChoiceRows(
+            [RuleWords.withAStatus, RuleWords.byClosing], chosen: RuleWords.byClosing,
+            checks: [editor.kindRows["with-status"], editor.kindRows["closing"]].compactMap { $0 })
         try await picturesInBothStyles("rule-editor-block", of: rules.window, settling: rules.window)
         _ = try await save(editor, in: rules, kind: .block)
         do {
@@ -276,7 +297,7 @@ extension SelfCheck {
         } catch is Loopback.Failed {}
         note(
             "Block: “\(blocked.name)”, 451 typed, then Ctrl+Return, answered 451, and the closing one closed the "
-                + "connection")
+                + "connection; its ways, as screen readers have them: \(ways)")
 
         // Map Remote, to another of the server's paths, the query kept.
         (rules, editor) = try await newRuleEditor(.mapRemote)

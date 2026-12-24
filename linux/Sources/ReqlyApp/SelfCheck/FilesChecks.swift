@@ -410,6 +410,9 @@ extension SelfCheck {
         try require(
             rows.prefix(2) == [SessionWords.selectedRequest, SessionWords.allRequests(62)], "the dialog offers \(rows)")
         try require(dialog.choice == .selected, "the selected request isn't chosen")
+        let choices = try await requireChoiceRows(
+            [SessionWords.selectedRequest, SessionWords.allRequests(62)], chosen: SessionWords.selectedRequest,
+            checks: [dialog.selectedCheck, dialog.listCheck])
         try require(!labels.contains(SessionWords.encryptedNote), "the dialog notes encrypted connections there aren't")
         let switches = [dialog.bodiesRow, dialog.hidesRow].map { adw_switch_row_get_active(cast($0)) != 0 }
         try require(switches == [true, true], "the switches are \(switches)")
@@ -440,6 +443,7 @@ extension SelfCheck {
         note(
             "Export as HAR… of a request: “\(rows.joined(separator: "”, “"))”, the selected one chosen, Export… heard "
                 + "with the focus; \(pictures)")
+        note("    as screen readers have them: \(choices)")
         note("    then GTK's “\(chooserTitle)” from “\(name)”: one request, “\(SessionWords.exported)”")
     }
 
