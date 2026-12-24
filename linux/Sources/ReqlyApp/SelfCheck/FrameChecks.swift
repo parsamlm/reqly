@@ -340,6 +340,7 @@ extension SelfCheck {
         gtk_window_present(cast(file.window))
         try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
         await settle()
+        try await checkLiveTrafficInFrontByKeys(window, from: file)
 
         // A paused request's notification, clicked once its request has gone on.
         let beforeNotification = ActivationToken.asked
@@ -350,6 +351,51 @@ extension SelfCheck {
         let asks = ActivationToken.asked - beforeNotification
         try require(asks == 0, "the notification's action asked for \(asks) tokens, not the desktop's")
         note("a notification's action, the file's window in front: the live window came to the front, no token asked")
+        gtk_window_present(cast(file.window))
+        try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
+        await settle()
+    }
+
+    /// Show Live Traffic chosen by Enter in the file window's main menu: nothing's asked for, and
+    /// the live window stays behind, while Enter is down, though the menu has gone, and once it's
+    /// let go, in the file's window, the live window comes to the front, with a token. GNOME 46
+    /// takes a token that names a key's release there, but not its press, which went to the menu.
+    private func checkLiveTrafficInFrontByKeys(_ window: MainWindow, from file: MainWindow) async throws {
+        let asked = ActivationToken.asked
+        try FakeInput.press("F10", in: file.window)
+        var found: Widget?
+        try await until("F10 to open the file's main menu again", seconds: 3) {
+            found = allWidgets(under: file.window).first {
+                g_type_check_instance_is_a(cast($0), gtk_popover_menu_get_type()) != 0 && gtk_widget_get_mapped($0) != 0
+            }
+            return found != nil
+        }
+        let menu = try present(found, "no main menu")
+        await settle(file.window)
+        let entry = try present(
+            allWidgets(under: menu).first {
+                typeName(raw($0)) == "GtkModelButton" && shownLabels(under: $0).contains("Show Live Traffic")
+            }, "the file's main menu has no Show Live Traffic to choose by keys")
+        try require(gtk_widget_grab_focus(entry) != 0, "Show Live Traffic in the file's main menu won't take the focus")
+        try FakeInput.hold("Return", in: file.window)
+        do {
+            try await until("Enter to close the main menu", seconds: 3) { gtk_widget_get_mapped(menu) == 0 }
+            // Less than half a second in all, as Reqly waits no longer for a key to go up.
+            try? await Task.sleep(for: .milliseconds(150))
+            try require(ActivationToken.asked == asked, "a token was asked for while Enter was still down")
+            try require(
+                gtk_window_is_active(cast(window.window)) == 0,
+                "the live window came forward while Enter was still down")
+        } catch {
+            try? FakeInput.letGo("Return")
+            throw error
+        }
+        try FakeInput.letGo("Return")
+        try await until("Enter, let go, to bring the live window to the front") {
+            gtk_window_is_active(cast(window.window)) != 0
+        }
+        try require(ActivationToken.asked == asked + 1, "\(ActivationToken.asked - asked) tokens were asked for, not 1")
+        note("Show Live Traffic chosen by Enter: the live window came to the front once Enter was up, with a token")
         gtk_window_present(cast(file.window))
         try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
         await settle()

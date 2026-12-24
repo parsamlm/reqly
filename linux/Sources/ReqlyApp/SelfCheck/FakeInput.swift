@@ -12,11 +12,7 @@ enum FakeInput {
     /// which gets X's focus first: X's names for keys, such as `"Control_L", "1"` or `"Escape"`.
     static func press(_ keys: String..., in window: Widget) throws {
         let x = try X.shared()
-        let codes = try keys.map { name in
-            let code = name.withCString { x.keycode(x.display, x.keysym($0)) }
-            guard code != 0 else { throw SelfCheck.Failure("X has no key called \(name)") }
-            return UInt32(code)
-        }
+        let codes = try keys.map { try code(of: $0, x) }
         _ = x.setFocus(x.display, try x.window(of: window), 2, 0)
         for code in codes {
             _ = x.fakeKey(x.display, code, 1, 0)
@@ -25,6 +21,30 @@ enum FakeInput {
             _ = x.fakeKey(x.display, code, 0, 0)
         }
         _ = x.flush(x.display)
+    }
+
+    /// Holds `key` down in `window`, which gets X's focus first, until ``letGo(_:)``, as a finger
+    /// that hasn't lifted yet: X's name for it, such as `"Return"`.
+    static func hold(_ key: String, in window: Widget) throws {
+        let x = try X.shared()
+        let code = try code(of: key, x)
+        _ = x.setFocus(x.display, try x.window(of: window), 2, 0)
+        _ = x.fakeKey(x.display, code, 1, 0)
+        _ = x.flush(x.display)
+    }
+
+    /// Lets go of `key`, which ``hold(_:in:)`` holds down, wherever X's focus is now, as it goes
+    /// where the keyboard has gone since.
+    static func letGo(_ key: String) throws {
+        let x = try X.shared()
+        _ = x.fakeKey(x.display, try code(of: key, x), 0, 0)
+        _ = x.flush(x.display)
+    }
+
+    private static func code(of name: String, _ x: X) throws -> UInt32 {
+        let code = name.withCString { x.keycode(x.display, x.keysym($0)) }
+        guard code != 0 else { throw SelfCheck.Failure("X has no key called \(name)") }
+        return UInt32(code)
     }
 
     /// Clicks the left button in the middle of `widget`, which shows, or `button`, such as 3 for

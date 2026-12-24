@@ -13,6 +13,11 @@ import GtkBinding
 /// the token a launch from the desktop brings: GtkApplication keeps those the same way, in GTK
 /// 4.14, 4.18 and 4.22. X11 needs none: GTK presents a window there with the time of your last
 /// click or key, and its launch context would tell the desktop that an app is starting.
+///
+/// The token names your last click or key. GNOME 46 forgets a key once the keyboard has moved to
+/// another surface, and the key that chose a menu's entry went down in the menu, so an entry
+/// chosen by a key waits for it to go up, in the window, which has the keyboard back by then:
+/// see ``whenMenuKeyIsUp(_:)``. GNOME 48 and 50 keep a key while the keyboard stays in one app.
 @MainActor
 enum ActivationToken {
     /// Whether a token is asked for on any display, as the self-check does on its X screen, to
@@ -45,6 +50,84 @@ enum ActivationToken {
         typealias Keep = @convention(c) (OpaquePointer?, UnsafePointer<CChar>?) -> Void
         if isWayland, let keep = Newer.lookup("gdk_wayland_display_set_startup_notification_id", as: Keep.self) {
             keep(display, token)
+        }
+    }
+
+    // MARK: - A main menu's entry chosen by a key
+
+    /// The key that went down last in a main menu, by its keycode, while it's down, and when it
+    /// went down, in monotonic microseconds.
+    private static var menuKey: (code: UInt32, since: Int)?
+    /// What waits for it to go up.
+    private static var waitingForMenuKey: [@MainActor () -> Void] = []
+    /// The timeout that runs what waits, if the key doesn't go up first.
+    private static var menuKeyTimeout: UInt32 = 0
+
+    /// Follows the keys that go down and up in `button`'s menu, a main menu, before its entries
+    /// take them: see ``whenMenuKeyIsUp(_:)``.
+    static func followKeys(inMenuOf button: Widget) {
+        guard let popover = gtk_menu_button_get_popover(cast(button)) else { return }
+        let keys = gtk_event_controller_key_new()!
+        gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE)
+        connect(keys, "key-pressed") { (arguments: Arguments) in
+            Self.menuKey = (arguments.uint(2), monotonicMicroseconds())
+        }
+        connect(keys, "key-released") { (arguments: Arguments) in
+            Self.keyWentUp(arguments.uint(2))
+        }
+        gtk_widget_add_controller(cast(popover), keys)
+    }
+
+    /// A key went up, `code`, in a main menu or in the window it's in, where the key that chose an
+    /// entry goes up once the menu has gone and the window has the keyboard back: what waits for
+    /// it runs next.
+    static func keyWentUp(_ code: UInt32) {
+        guard menuKey?.code == code else { return }
+        menuKey = nil
+        guard !waitingForMenuKey.isEmpty else { return }
+        idle {
+            Self.runWaitingForMenuKey()
+            return false
+        }
+    }
+
+    /// Runs `body` once the key that chose a main menu's entry has gone up, if a key chose it, or
+    /// at most half a second after it went down, and otherwise at once: GNOME 46 brings a window to
+    /// the front with a token that names the key's release, but not its press, which went to the
+    /// menu.
+    static func whenMenuKeyIsUp(_ body: @escaping @MainActor () -> Void) {
+        guard let key = menuKey, let left = menuKeyWait(since: key.since, now: monotonicMicroseconds()) else {
+            menuKey = nil
+            body()
+            return
+        }
+        waitingForMenuKey.append(body)
+        guard menuKeyTimeout == 0 else { return }
+        menuKeyTimeout = timeout(UInt32(left / 1000) + 1) {
+            Self.menuKeyTimeout = 0
+            Self.menuKey = nil
+            Self.runWaitingForMenuKey()
+            return false
+        }
+    }
+
+    /// How long is left, in microseconds, at `now`, to wait for a key that went down at `since` to
+    /// go up, or nil once it's over: half a second from when it went down, longer than a key's
+    /// press lasts, and no longer than GNOME waits before a key held down repeats.
+    nonisolated static func menuKeyWait(since: Int, now: Int) -> Int? {
+        let left = since + 500_000 - now
+        return left > 0 ? left : nil
+    }
+
+    private static func runWaitingForMenuKey() {
+        if menuKeyTimeout != 0 {
+            g_source_remove(menuKeyTimeout)
+            menuKeyTimeout = 0
+        }
+        let waiting = waitingForMenuKey
+        waitingForMenuKey = []
+        for body in waiting {
+            body()
         }
     }
 }

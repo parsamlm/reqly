@@ -78,6 +78,10 @@ extension MainWindow {
                 arguments.returns(self.goBack())
             }
         }
+        // The key that chose an entry of the main menu goes up here, once the menu has gone.
+        connect(keys, "key-released") { (arguments: Arguments) in
+            ActivationToken.keyWentUp(arguments.uint(2))
+        }
         gtk_widget_add_controller(window, keys)
     }
 

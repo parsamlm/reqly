@@ -83,10 +83,11 @@ extension App {
     /// Runs `body` once the main menu, whose entry may have run the action, has closed and given
     /// the keyboard's focus back to its button. A dialog opened from the entry itself would give
     /// the focus back to the entry as it closes, in the hidden menu, as libadwaita 1.5 does, which
-    /// leaves the window's shortcuts and Tab doing nothing.
+    /// leaves the window's shortcuts and Tab doing nothing. An entry chosen by a key waits for the
+    /// key to go up too, so a window it brings to the front can come: see ``ActivationToken``.
     private func afterMenu(_ body: @escaping @MainActor () -> Void) {
         idle {
-            body()
+            ActivationToken.whenMenuKeyIsUp(body)
             return false
         }
     }
