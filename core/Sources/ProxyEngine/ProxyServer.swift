@@ -108,8 +108,9 @@ public actor ProxyServer {
     }
 
     /// Decides whether a device on the network may send its traffic through Reqly, once for
-    /// each connection. Nothing from the device is read until it's decided. Without a decider,
-    /// devices are turned away.
+    /// each connection, when the device starts a request on it. A connection that closes or
+    /// sends something else first asks nothing. Nothing from the device goes further until it's
+    /// decided. Without a decider, devices are turned away.
     public nonisolated func setDeviceAdmission(_ admit: (@Sendable (ClientAddress) async -> Bool)?) {
         engine.deviceAdmission = admit
     }

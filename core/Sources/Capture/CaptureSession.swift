@@ -144,8 +144,9 @@ public actor CaptureSession {
         }
     }
 
-    /// Decides whether a device on the network may send its traffic through Reqly. Until it's
-    /// decided, nothing from the device is read. Without a decider, devices are turned away.
+    /// Decides whether a device on the network may send its traffic through Reqly, once it
+    /// starts a request, so a port probe asks nothing. Until it's decided, nothing from the
+    /// device goes further. Without a decider, devices are turned away.
     public nonisolated func setDeviceAdmission(_ admit: (@Sendable (ClientAddress) async -> Bool)?) {
         server.setDeviceAdmission(admit)
     }

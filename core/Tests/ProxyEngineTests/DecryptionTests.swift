@@ -53,6 +53,19 @@ import Testing
         }
     }
 
+    /// A device that's let in has what it sent while it waited handed on as it came, so the
+    /// handshake behind its `CONNECT` still reaches Reqly's TLS.
+    @Test func readsADevicesRequestsWhenTheHandshakeComesWithTheConnect() async throws {
+        try await withDecryptingHarness { harness in
+            harness.proxy.treatLoopbackAsDevices(true)
+            harness.proxy.setDeviceAdmission { _ in true }
+            let response = try await harness.withSecureConnection(inside: .http1, handshakeWithConnect: true) { app in
+                try await app.send(.GET, "/hello", headers: ["Host": harness.origin.authority])
+            }
+            #expect(response.body == "hello")
+        }
+    }
+
     @Test func readsHTTP2Streams() async throws {
         try await withDecryptingHarness { harness in
             let multiplexer = try await harness.openSecureConnection(inside: .http2)

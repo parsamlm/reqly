@@ -55,6 +55,60 @@ import Testing
         }
     }
 
+    /// A connection alone asks nothing, as any computer on the network may probe the port: one
+    /// that closes without a word, as `nc -z` does, or sends something that isn't HTTP, leaves
+    /// nothing behind.
+    @Test func asksOnlyOnceADeviceStartsARequest() async throws {
+        try await withHarness { harness in
+            harness.proxy.treatLoopbackAsDevices(true)
+            let asked = Mutex<[ClientAddress]>([])
+            harness.proxy.setDeviceAdmission { client in
+                asked.withLock { $0.append(client) }
+                return true
+            }
+            try await withRawConnection(port: harness.proxyPort) { _ in }
+            // Such as TLS, straight to the port. Reqly closes it.
+            let answer = try await withRawConnection(port: harness.proxyPort) { app in
+                try await app.send("\u{16}\u{03}\u{01}\u{02}\u{00}")
+                return try await app.readToEnd()
+            }
+            #expect(answer.isEmpty)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(asked.withLock { $0.isEmpty })
+            #expect(harness.log.events.isEmpty)
+
+            // A request asks, even one that comes a few bytes at a time, and goes on as it came.
+            let response = try await withRawConnection(port: harness.proxyPort) { app in
+                try await app.send("GE")
+                try await Task.sleep(for: .milliseconds(100))
+                #expect(asked.withLock { $0.isEmpty })
+                try await app.send(
+                    "T \(harness.originURL)/hello HTTP/1.1\r\nHost: 127.0.0.1:\(harness.origin.port)\r\n\r\n")
+                return try await app.read(through: "hello")
+            }
+            #expect(response.hasPrefix("HTTP/1.1 200"))
+            #expect(asked.withLock { $0.map(\.ip) } == ["127.0.0.1"])
+            let events = try await harness.log.wait { $0.contains(where: \.isResponseEnd) }
+            #expect(events.first?.name == "connectionOpened")
+            #expect(events.compactMap(\.requestHead).first?.url?.absoluteString == "\(harness.originURL)/hello")
+        }
+    }
+
+    @Test func tellsARequestFromAProbe() {
+        func starts(_ text: String) -> Bool? {
+            DeviceAdmissionHandler.startsRequest(ByteBuffer(string: text).readableBytesView)
+        }
+        #expect(starts("CONNECT reqly.net:443 HTTP/1.1\r\n") == true)
+        #expect(starts("GET ") == true)
+        // Too little to tell yet.
+        #expect(starts("") == nil)
+        #expect(starts("GE") == nil)
+        #expect(starts(" GET /") == false)
+        #expect(starts("\u{16}\u{03}\u{01}") == false)
+        #expect(starts("SSH-2.0-OpenSSH_9.6\r\n") == false)
+        #expect(starts(String(repeating: "A", count: 33)) == false)
+    }
+
     /// A device that's let in at once gets in, even though NIO sets its connection up on one
     /// event loop and makes it active from another, and busy loops hold that up. Asked any
     /// sooner, the answer would find the connection not yet active.
