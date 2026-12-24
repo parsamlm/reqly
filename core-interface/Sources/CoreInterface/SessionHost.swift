@@ -1410,14 +1410,18 @@ public actor SessionHost {
         let list: TrafficList
         var scopes: [String: TrafficList.Scope] = ["all": .all, "pinned": .pinned]
 
-        mutating func row(_ scope: TrafficList.Scope, _ name: String, path: String? = nil) -> Sidebar.Row {
+        mutating func row(
+            _ scope: TrafficList.Scope, _ name: String, path: String? = nil, bundleID: String? = nil
+        ) -> Sidebar.Row {
             let key = SessionHost.key(scope)
             scopes[key] = scope
-            return Sidebar.Row(key: key, name: name, count: list.count(of: scope), path: path)
+            return Sidebar.Row(key: key, name: name, count: list.count(of: scope), path: path, bundleID: bundleID)
         }
 
         mutating func apps(on device: DeviceChoice) -> [Sidebar.Row] {
-            (list.appsByDevice[device] ?? []).map { row(.source($0, on: device), $0.name, path: $0.path) }
+            (list.appsByDevice[device] ?? []).map {
+                row(.source($0, on: device), $0.name, path: $0.path, bundleID: $0.bundleID)
+            }
         }
     }
 
