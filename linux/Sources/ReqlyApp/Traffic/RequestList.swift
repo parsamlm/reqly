@@ -814,9 +814,7 @@ final class RequestList {
         // opening, has no size to place the row by, so it waits for a frame that finds it laid
         // out: see `GoingToTheEnd`.
         let isLaidOut = hasSize
-        if isLaidOut {
-            gtk_column_view_scroll_to(cast(view), UInt32(count - 1), nil, GTK_LIST_SCROLL_NONE, nil)
-        }
+        let waitedForSize = ending.waitsForSize
         // GTK places rows it hasn't laid out yet by how tall it guesses they are, and may leave
         // the last one below the edge, so once a frame has laid them out, the list goes to its
         // very end, frame after frame, until a frame leaves it there with everything in, unless
@@ -824,7 +822,17 @@ final class RequestList {
         // touchscreen does. GTK goes to the row in the frame after it's asked to, which isn't you
         // scrolling, and may move the list then, as when the list first shows rows, or when it's
         // asked again before the list is done. Until then it's at its end, for whether it follows.
-        guard ending.ask(now: monotonicMicroseconds(), hasSize: isLaidOut) else { return }
+        let starts = ending.ask(now: monotonicMicroseconds(), hasSize: isLaidOut)
+        if isLaidOut {
+            // Asked with a size, it waits no longer, and the row the focus waited for gets it now,
+            // as the frame that found the size would have given it.
+            if waitedForSize, rowHasFocus, gtk_single_selection_get_selected(selection) == UInt32.max {
+                focusNewest()
+            } else {
+                gtk_column_view_scroll_to(cast(view), UInt32(count - 1), nil, GTK_LIST_SCROLL_NONE, nil)
+            }
+        }
+        guard starts else { return }
         let round = ending.round
         tick(view) { [weak self] in
             guard let self, ending.round == round else { return false }
