@@ -68,9 +68,15 @@ extension SelfCheck {
         // Each row says its place, as GTK hands screen readers only the rows it has made: OK-8.
         let described = own.filter { $0.role == "list item" && expected.contains($0.name) }.map(\.description)
         try require(described == places, "AT-SPI reads the rows' places as \(described)")
+        // The list says how many rows it has, rather than Orca counting those GTK has made, from
+        // GTK 4.22, which hands screen readers the count: OK-8.
+        let size = list?.attributes["setsize"]
+        try require(
+            page.setSize == 3 && (LibraryVersion.gtk < LibraryVersion(major: 4, minor: 22) || size == "3"),
+            "the list says it has \(page.setSize.map(String.init) ?? "no") rows, AT-SPI \(size ?? "none")")
         note(
             "AT-SPI: “Messages, 3”, the filter, the Direction group and its buttons, the list's 3 rows by their words, "
-                + "each with its place, “1 of 3”")
+                + "each with its place, “1 of 3”, the list's set size \(size ?? "none")")
 
         // The direction and the filter.
         page.show(direction: .sent)
@@ -80,6 +86,7 @@ extension SelfCheck {
         try await until("the received rows to say their places among the 2", seconds: 5) {
             page.shownPlaces == ["1 of 2", "2 of 2"]
         }
+        try require(page.setSize == 2, "with Received chosen, the list says it has \(page.setSize ?? 0) rows")
         page.show(direction: .all)
         // The field says it changed a moment after the typing stops, as GTK's search fields do.
         page.setFilter("SKY")
@@ -332,6 +339,7 @@ extension SelfCheck {
         }
         try require(
             page.shownPlaces.first == "1 of 4", "the focused row's place became \(page.shownPlaces.first ?? "")")
+        try require(page.setSize == 6, "with six messages, the list says it has \(page.setSize ?? 0) rows")
         gtk_widget_grab_focus(page.filterEntry)
         try await until("the row the focus left to say its place among 6", seconds: 5) {
             page.shownPlaces == ["1 of 6"] + others

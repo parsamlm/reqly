@@ -105,6 +105,8 @@ final class MessagesPage {
     private var bound: [OpaquePointer: Int] = [:]
     /// Each bound row's description, its place, as it was last set.
     private var described: [OpaquePointer: String] = [:]
+    /// How many rows the list says it has, as it last told screen readers.
+    private(set) var setSize: Int?
     private(set) var isReading = false
     /// How many messages the request had when the read under way started.
     private var askedAt = 0
@@ -346,6 +348,13 @@ final class MessagesPage {
     /// list.
     private func showState() {
         gtk_label_set_text(cast(count), isLoaded ? Format.count(messages.count) : "")
+        // Orca counts a list's items from the rows GTK has made, "List with 12 items" of 17
+        // messages, unless the list says how many it has, which GTK hands screen readers from
+        // 4.22; 4.14 and 4.18 keep it to themselves.
+        if setSize != shown.count {
+            setSize = shown.count
+            setAccessibleRelation(list, GTK_ACCESSIBLE_RELATION_SET_SIZE, Int32(clamping: shown.count))
+        }
         setAccessibleLabel(title, isLoaded ? MessagesWords.title(count: messages.count) : "Messages")
         gtk_widget_set_visible(tools, cBool(!messages.isEmpty))
         let state = currentState
