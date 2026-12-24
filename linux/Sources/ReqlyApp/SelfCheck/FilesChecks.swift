@@ -801,7 +801,7 @@ extension SelfCheck {
     }
 
     /// The rows a file's window of many requests shows whole, without scrolling, which are its
-    /// newest, as screen readers find them too.
+    /// newest, the newest with the keyboard's focus, as screen readers find them too.
     private func newestRows(in window: MainWindow) async throws -> String {
         let list = window.list
         let name = window.model.fileName ?? ""
@@ -810,6 +810,11 @@ extension SelfCheck {
         try require(
             whole.count >= 10 && whole.contains(newest),
             "\(name)'s window shows \(whole.count) rows whole, \(whole.contains(newest) ? "" : "not ")its newest")
+        // The list has the keyboard's focus as the window opens, on its newest row, where it is,
+        // rather than on its first, out of view, which GTK gives a list's first focus to.
+        try await until("\(name)'s newest row to have the keyboard's focus", seconds: 3) {
+            list.focusedExchange == newest && list.rowIsInView(newest)
+        }
         let last = RowText.position(list.count - 1, of: list.count)
         let heard = try await AccessibilityTree.read(depth: 40, children: 200).subtree {
             $0.role == "frame" && $0.name == name
@@ -819,7 +824,7 @@ extension SelfCheck {
         try require(
             heard.count >= 10 && heard.contains { $0.description == last },
             "screen readers find \(heard.count) rows in \(name)'s window, \(first) first")
-        return "\(whole.count) rows whole, to “\(last)”, and screen readers find \(heard.count) rows"
+        return "\(whole.count) rows whole, to “\(last)”, which has the focus; screen readers find \(heard.count) rows"
     }
 
     /// A HAR file of `requests` requests to the same server, each answered with a little JSON.

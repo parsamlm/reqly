@@ -518,7 +518,11 @@ final class RequestList {
     private func bringTheFocusIntoView() {
         guard let focused = focusedRow, let focusedID = focusedExchange else { return }
         let selectedRow = gtk_single_selection_get_selected(selection)
-        if selectedRow == UInt32.max, count > 0, !rowIsInView(focusedID), ending.isGoing || showsEnd() {
+        // While the list goes to its end, where the focused row is now doesn't last, as a list
+        // that waits to be laid out shows its first rows for a frame: what counts is where it goes.
+        if selectedRow == UInt32.max, count > 0, let newest = exchange(at: count - 1),
+            ending.isGoing ? focusedID != newest : showsEnd() && !rowIsInView(focusedID)
+        {
             focusNewest()
             return
         }
@@ -553,8 +557,11 @@ final class RequestList {
         }
     }
 
-    /// Gives the newest row the keyboard's focus, at the list's end, where it is.
+    /// Gives the newest row the keyboard's focus, at the list's end, where it is. A list GTK
+    /// hasn't laid out yet has no size to place the row by, so the frame that finds it laid out
+    /// gives the row the focus as it asks GTK for it: see ``showNewest()``.
     private func focusNewest() {
+        guard !ending.waitsForSize else { return }
         if let id = exchange(at: count - 1), let bound = rows[id] {
             describe(bound)
         }
@@ -835,7 +842,11 @@ final class RequestList {
             case .wait:
                 return true
             case .scroll:
-                if count > 0 {
+                // With the focus in the list and no row selected, the newest row takes the focus
+                // as it comes, as when the focus came in while the list waited for a size.
+                if count > 0, rowHasFocus, gtk_single_selection_get_selected(selection) == UInt32.max {
+                    focusNewest()
+                } else if count > 0 {
                     gtk_column_view_scroll_to(cast(view), UInt32(count - 1), nil, GTK_LIST_SCROLL_NONE, nil)
                 }
                 return true
