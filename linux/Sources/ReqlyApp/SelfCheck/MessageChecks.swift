@@ -131,7 +131,8 @@ extension SelfCheck {
     }
 
     /// The tree's row with the keyboard's focus is a tree item that says its words and how deep
-    /// it is, as screen readers hear it: Step 4's B4.
+    /// it is, as screen readers hear it: Step 4's B4. GTK says how deep from 4.15.1, and its
+    /// description before, but not both, which Orca said twice: F-C6.
     private func checkTreeLevel(_ tree: TreeView, in window: Widget) async throws {
         tree.choose(at: 1)
         gtk_widget_grab_focus(tree.list)
@@ -140,13 +141,15 @@ extension SelfCheck {
         await settle(window)
         let read = try await AccessibilityTree.read(depth: 60, children: 40)
         let focused = read.nodes.first { $0.has("focused") }
+        let level = focused?.attributes["level"]
+        let says =
+            TreeView.describesLevel ? focused?.description == "Level 2" : level == "2" && focused?.description == ""
         try require(
-            focused?.role == "tree item" && focused?.name == #"subscribe, "Lisbon", string"#
-                && focused?.description == "Level 2",
-            "the row with the focus reads as \(focused?.line ?? "nothing")")
+            focused?.role == "tree item" && focused?.name == #"subscribe, "Lisbon", string"# && says,
+            "the row with the focus reads as \(focused?.line ?? "nothing"), its level \(level ?? "none")")
         note(
-            "B4: the focused tree row is a \(focused?.role ?? "") “\(focused?.name ?? "")”, “\(focused?.description ?? "")”"
-        )
+            "B4: the focused tree row is a \(focused?.role ?? "") “\(focused?.name ?? "")”, “\(focused?.description ?? "")”, "
+                + "its level \(level ?? "none")")
     }
 
     /// Gives the keyboard's focus to the row of message `number`.

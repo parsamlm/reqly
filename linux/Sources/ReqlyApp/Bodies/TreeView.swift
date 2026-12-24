@@ -39,6 +39,9 @@ final class TreeView {
     private var bound: [OpaquePointer: (row: OpaquePointer, handler: UInt)] = [:]
     /// GTK_INVALID_LIST_POSITION: no row.
     private static let none = UInt32.max
+    /// Whether a row's description says how deep it is, for the GTK the app runs with.
+    static let describesLevel = TreeRows.describesLevel(
+        gtk: gtk_get_major_version(), gtk_get_minor_version(), gtk_get_micro_version())
 
     /// Shows `tree`; `node` gives a node's path and value to copy, from the session.
     init(_ tree: any ValueOutline, node: @escaping @MainActor (Int) async -> (path: String, copyText: String)?) {
@@ -317,14 +320,17 @@ final class TreeView {
     /// How deep a row is, and whether a row that holds something is open, on its expander, the
     /// tree item that has the keyboard's focus, as the sidebar's sections say it; a row that holds
     /// nothing says neither. The level is the tree's, the root's 1, in place of the one GTK gives
-    /// the expander, which Step 4's VM round found one more than that, and its description says
-    /// it, such as "Level 2", since GTK 4.14 hands screen readers no item's level.
+    /// the expander, which Step 4's VM round found one more than that. Before GTK 4.15.1, which
+    /// hands screen readers no item's level, its description says it too, such as "Level 2".
     private func showOpen(_ item: OpaquePointer, _ row: OpaquePointer) {
         guard let widget = gtk_list_item_get_child(item), let id = Self.id(of: row) else { return }
         let level = tree.node(id).depth + 1
         setAccessibleProperty(widget, GTK_ACCESSIBLE_PROPERTY_LEVEL, .int(Int32(level)))
-        // GTK 4.14 tells screen readers no item's level, so its words say it too.
-        setAccessibleDescription(widget, TreeRows.level(level))
+        // From 4.15.1, GTK hands screen readers the level, which Orca says as "tree level 2", so
+        // words that said it too would say it twice.
+        if Self.describesLevel {
+            setAccessibleDescription(widget, TreeRows.level(level))
+        }
         if gtk_tree_list_row_is_expandable(row) != 0 {
             // A state that may be undefined takes a number, rather than a yes or no.
             let isOpen: Int32 = gtk_tree_list_row_get_expanded(row) != 0 ? 1 : 0

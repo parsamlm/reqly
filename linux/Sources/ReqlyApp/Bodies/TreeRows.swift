@@ -53,4 +53,11 @@ enum TreeRows {
     static func level(_ level: Int, locale: Locale = .current) -> String {
         "Level \(level.formatted(.number.locale(locale)))"
     }
+
+    /// Whether a row's description says how deep it is, with GTK `major`.`minor`.`micro`: only
+    /// before 4.15.1, which hands screen readers no item's level. From 4.15.1, GTK hands them
+    /// the level, as the item's `level` attribute.
+    static func describesLevel(gtk major: UInt32, _ minor: UInt32, _ micro: UInt32) -> Bool {
+        (major, minor, micro) < (4, 15, 1)
+    }
 }
