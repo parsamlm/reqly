@@ -10,10 +10,11 @@ extension App {
     /// HTTPS…, Settings and Welcome. Devices and Show Rules bring their window to the front, or
     /// make it with the live window shown first. The rule kinds' switches and Continue All Paused
     /// Requests change only the live session, so they work from any window, as the Mac's menu bar
-    /// lets them. Dialogs open, and Show Live Traffic brings the live window to the front, once
-    /// the menu has closed: see ``afterMenu(_:)`` and ``ActivationToken``. While a dialog shows,
-    /// the shortcuts wait, as the windows' own do; Quit, Settings, About and the three that
-    /// Settings › HTTPS has too don't, as before.
+    /// lets them. Keyboard Shortcuts opens over the window you're in, whichever it is. Dialogs
+    /// open, and Show Live Traffic brings the live window to the front, once the menu has closed:
+    /// see ``afterMenu(_:)`` and ``ActivationToken``. While a dialog shows, the shortcuts wait, as
+    /// the windows' own do; Quit, Settings, About and the three that Settings › HTTPS has too
+    /// don't, as before.
     func addActions() {
         add("new-request", accelerator: "<Control>n") { [weak self] in self?.forLive { $0.newRequest() } }
         add("open", accelerator: "<Control>o") { [weak self] in self?.inFront { $0.openFiles() } }
@@ -28,7 +29,13 @@ extension App {
         add("settings", accelerator: "<Control>comma", waitsForDialogs: false) { [weak self] in
             self?.forLive { $0.showSettings() }
         }
-        add("shortcuts", accelerator: "<Control>question") { [weak self] in self?.inFront { $0.showShortcuts() } }
+        add("shortcuts", accelerator: "<Control>question") { [weak self] in
+            self?.afterMenu {
+                if let window = self?.lastActiveWindow {
+                    ShortcutsDialog.present(over: window)
+                }
+            }
+        }
         add("welcome") { [weak self] in self?.forLive { $0.showWelcome() } }
         add("protobuf-settings") { [weak self] in self?.forLive { $0.showProtobufSettings() } }
         add("about", waitsForDialogs: false) { [weak self] in self?.inFront { $0.showAbout() } }

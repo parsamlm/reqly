@@ -7,7 +7,7 @@ import GtkBinding
 //
 // - libadwaita 1.7 and later never focus a dialog that opens again once it has been closed with
 //   adw_dialog_close, as Set Up's Cancel and Done close it, and as the window's close closes the
-//   dialog that's open. Settings and Set Up HTTPS… are kept, and open again.
+//   dialog that's open. Settings, Set Up HTTPS… and Keyboard Shortcuts are kept, and open again.
 // - GTK gives the focus to nothing when the widget that has it turns insensitive, as Continue and
 //   Remove Certificate… do while Reqly works.
 
@@ -46,10 +46,18 @@ func refocus(_ widget: Widget, in dialog: Widget) {
     gtk_widget_grab_focus(widget)
 }
 
-/// The dialog that shows over `window`, on top of any others, unless one is closing.
+/// The dialog that shows over `window`, on top of any others, unless one is closing: an
+/// AdwApplicationWindow's, or an AdwWindow's, such as the script editor's, which Keyboard
+/// Shortcuts can show over. Another window has none.
 @MainActor
 func visibleDialog(over window: Widget) -> Widget? {
-    adw_application_window_get_visible_dialog(cast(window)).map { cast($0) as Widget }
+    if g_type_check_instance_is_a(cast(window), adw_application_window_get_type()) != 0 {
+        return adw_application_window_get_visible_dialog(cast(window)).map { cast($0) as Widget }
+    }
+    if g_type_check_instance_is_a(cast(window), adw_window_get_type()) != 0 {
+        return adw_window_get_visible_dialog(cast(window)).map { cast($0) as Widget }
+    }
+    return nil
 }
 
 /// Whether `dialog` is the one that shows over its window: presented, on top, and not closing.

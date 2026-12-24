@@ -437,6 +437,13 @@ final class App {
         return ([liveWindow].compactMap { $0 } + fileWindows).first { $0.window == active } ?? liveWindow
     }
 
+    /// The Reqly window you were in last, or are in, whichever it is: the live window, a file's,
+    /// or one that belongs to the live window, such as Rules, a composer or the script editor; or
+    /// the window in front, when GTK knows of none.
+    var lastActiveWindow: Widget? {
+        gtk_application_get_active_window(cast(application)).map { cast($0) as Widget } ?? windowInFront?.window
+    }
+
     /// Whether a dialog shows over the window in front, while which shortcuts wait.
     var dialogShows: Bool {
         guard let active = gtk_application_get_active_window(cast(application)).map({ cast($0) as Widget }) else {

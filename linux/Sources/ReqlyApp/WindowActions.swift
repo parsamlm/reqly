@@ -22,7 +22,10 @@ extension MainWindow {
         exportAction = add("export-har", accelerator: "<Shift><Control>e") { [weak self] in
             self?.exportHAR(selecting: self?.details.shown)
         }
-        let close = add("close", accelerator: "<Control>w") { [weak self] in
+        // Behind Keyboard Shortcuts, Ctrl+W closes it, as it does over the windows where the dialog
+        // gets the key itself.
+        let close = add("close", accelerator: "<Control>w", behindADialog: ShortcutsDialog.close(ifItIs:)) {
+            [weak self] in
             guard let self else { return }
             app.closeWindow(self)
         }
@@ -212,13 +215,22 @@ extension MainWindow {
     }
 
     /// Adds the action `win.<name>`, which runs `body`, with its keyboard shortcut, and gives it.
+    /// While a dialog shows over the window, it runs `behindADialog` with the dialog instead, if
+    /// it's given.
     @discardableResult
-    private func add(_ name: String, accelerator: String, _ body: @escaping @MainActor () -> Void) -> OpaquePointer {
+    private func add(
+        _ name: String, accelerator: String, behindADialog: (@MainActor (Widget) -> Void)? = nil,
+        _ body: @escaping @MainActor () -> Void
+    ) -> OpaquePointer {
         let action = g_simple_action_new(name, nil)!
         connect(action, "activate") { [weak self] in
+            guard let self else { return }
             // While a dialog shows over the window, its keys wait, as the others' do in their own
             // handlers.
-            guard let self, visibleDialog(over: window) == nil else { return }
+            if let dialog = visibleDialog(over: window) {
+                behindADialog?(dialog)
+                return
+            }
             body()
         }
         g_action_map_add_action(cast(window), cast(action))

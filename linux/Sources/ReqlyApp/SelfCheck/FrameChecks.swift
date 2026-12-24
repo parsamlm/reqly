@@ -16,11 +16,11 @@ extension SelfCheck {
     ]
 
     /// The shortcuts have their actions; the Rules button and Shift+Ctrl+B turn Breakpoints on and
-    /// off, and the button says so; Keyboard Shortcuts opens; the new actions wait behind a dialog;
-    /// Shift+Ctrl+D runs Devices, not GTK's Inspector; a file's window has no capture switch or
-    /// Rules button, the Request menu's entries in its rows' menu, and Show Live Traffic; Ctrl+W
-    /// closes it, but not the live window; the new events reach the app's model. GTK warns of
-    /// nothing meanwhile.
+    /// off, and the button says so; Keyboard Shortcuts opens over the window Ctrl+? is pressed in,
+    /// focused, and closes; the new actions wait behind a dialog; Shift+Ctrl+D runs Devices, not
+    /// GTK's Inspector; a file's window has no capture switch or Rules button, the Request menu's
+    /// entries in its rows' menu, and Show Live Traffic; Ctrl+W closes it, but not the live window;
+    /// the new events reach the app's model. GTK warns of nothing meanwhile.
     func checkFrame() async throws {
         let window = window
         _ = try await session()
@@ -113,20 +113,62 @@ extension SelfCheck {
         note("Shift+Ctrl+B: off again, the button named \(name())")
     }
 
-    /// Keyboard Shortcuts opens over the window, and closes.
+    /// Keyboard Shortcuts, Ctrl+?, opens over the live window, and again, with the keyboard's
+    /// focus each time, as libadwaita 1.7 and later leave a dialog that opens again with none;
+    /// Escape closes it, and Ctrl+W, which leaves the live window showing. Pressed in a window of
+    /// the live window's, 640 × 400, as small as the smallest screens Reqly is for, it opens over
+    /// that one, not over the live window behind, and fits it.
     private func checkShortcutsDialog(_ window: MainWindow) async throws {
-        activate("shortcuts")
-        try await until("Keyboard Shortcuts to open") { ShortcutsDialog.isShowing }
-        await settle()
+        try await checkShortcuts(over: window.window, "the live window", closingWithControlW: false)
+        try await checkShortcuts(over: window.window, "the live window", closingWithControlW: true)
+        try require(window.isShowing, "Ctrl+W, closing Keyboard Shortcuts, hid the live window")
+        let other = FrameTestWindow(app: app, width: 640, height: 400)
+        app.addSecondary(other)
+        gtk_window_present(cast(other.window))
+        try await until("the window of the live window's to show") { gtk_widget_get_mapped(other.window) != 0 }
+        await settle(other.window)
+        let name = "a window of the live window's"
+        try await checkShortcuts(over: other.window, name, closingWithControlW: false)
+        try await checkShortcuts(over: other.window, name, closingWithControlW: true)
+        try require(
+            secondaries(FrameTestWindow.self).count == 1, "Ctrl+W, closing Keyboard Shortcuts, closed \(name)")
+        try require(gtk_window_is_active(cast(window.window)) == 0, "the live window took the keyboard from \(name)")
+        gtk_window_destroy(cast(other.window))
+        try await until("the window to close") { self.secondaries(FrameTestWindow.self).isEmpty }
         let shortcuts = try present(ShortcutsDialog.kept, "there's no Keyboard Shortcuts")
-        note("Keyboard Shortcuts: \(typeName(raw(shortcuts)))")
-        if ShortcutsDialog.isDialog {
-            adw_dialog_close(cast(shortcuts))
-        } else {
-            gtk_window_close(cast(shortcuts))
-        }
-        try await until("Keyboard Shortcuts to close") { !ShortcutsDialog.isShowing }
+        note(
+            "Keyboard Shortcuts, \(typeName(raw(shortcuts))): over the window Ctrl+? is pressed in, the live window "
+                + "or one of its own, focused each time; Escape and Ctrl+W close it")
         await settle()
+    }
+
+    /// Ctrl+?, pressed in `window`, which shows, opens Keyboard Shortcuts over it, as a dialog in
+    /// it, with the keyboard's focus, no wider or taller than it; Escape, or Ctrl+W
+    /// `closingWithControlW`, closes it, and `window` is still open, and the window you're in.
+    private func checkShortcuts(over window: Widget, _ name: String, closingWithControlW: Bool) async throws {
+        try FakeInput.press("Control_L", "Shift_L", "slash", in: window)
+        try await until("Ctrl+? to open Keyboard Shortcuts over \(name)") { ShortcutsDialog.isShowing }
+        let shortcuts = try present(ShortcutsDialog.kept, "there's no Keyboard Shortcuts")
+        let root = gtk_widget_get_root(shortcuts).map { cast($0) as Widget }
+        try require(root == window, "Keyboard Shortcuts didn't open over \(name)")
+        try await until("the keyboard's focus in Keyboard Shortcuts over \(name)") { hasFocus(inside: shortcuts) }
+        await settle(window)
+        let (width, height) = (gtk_widget_get_width(shortcuts), gtk_widget_get_height(shortcuts))
+        let (windowWidth, windowHeight) = (gtk_widget_get_width(window), gtk_widget_get_height(window))
+        try require(
+            width <= windowWidth && height <= windowHeight,
+            "Keyboard Shortcuts is \(width) × \(height), over \(name), \(windowWidth) × \(windowHeight)")
+        if closingWithControlW {
+            try FakeInput.press("Control_L", "w", in: window)
+        } else {
+            try FakeInput.press("Escape", in: window)
+        }
+        let keys = closingWithControlW ? "Ctrl+W" : "Escape"
+        try await until("\(keys) to close Keyboard Shortcuts over \(name)") { !ShortcutsDialog.isShowing }
+        await settle(window)
+        try require(gtk_widget_get_mapped(window) != 0, "\(keys), closing Keyboard Shortcuts, closed \(name)")
+        try require(app.lastActiveWindow == window, "once Keyboard Shortcuts closed, you're not in \(name)")
+        note("Keyboard Shortcuts over \(name): \(width) × \(height), focused; \(keys) closed it")
     }
 
     /// While About shows over the window, the new shortcuts' actions do nothing: Keyboard
@@ -178,8 +220,8 @@ extension SelfCheck {
 
     /// A file's window, Mac 1.0.reqly's: its name as its title, no capture switch or Rules button,
     /// saving and exporting on, the Request menu's entries in its rows' menu, Show Live Traffic in
-    /// its main menu, which brings the live window to the front, and Ctrl+W, pressed, closes it,
-    /// but not the live window.
+    /// its main menu, which brings the live window to the front, Keyboard Shortcuts over it, which
+    /// Ctrl+W closes, and Ctrl+W, pressed again, closes it, but not the live window.
     private func checkFileWindow(_ window: MainWindow) async throws {
         app.open([try Self.macSession()])
         try await until("Mac 1.0.reqly's window") { app.fileWindows.first?.list.total ?? 0 > 0 }
@@ -216,6 +258,9 @@ extension SelfCheck {
         file.list.select(id: nil)
         await settle()
         try await checkLiveTrafficInFront(window, from: file)
+        // The window's own Ctrl+W comes first, and closes Keyboard Shortcuts while it shows.
+        try await checkShortcuts(over: file.window, "the file's window", closingWithControlW: true)
+        try require(app.fileWindows.count == 1, "Ctrl+W, closing Keyboard Shortcuts, closed the file's window")
 
         try FakeInput.press("Control_L", "w", in: window.window)
         await settle()
@@ -705,15 +750,16 @@ private final class DestroyCount {
 }
 
 /// A window the frame part makes, as Rules, Devices or a composer is: an AdwApplicationWindow,
-/// in a toast overlay, that belongs to the live window.
+/// in a toast overlay, that belongs to the live window, 480 × 320 unless it's asked to be another
+/// size.
 @MainActor
 private final class FrameTestWindow: SecondaryWindow {
     let window: Widget
 
-    init(app: App) {
+    init(app: App, width: Int32 = 480, height: Int32 = 320) {
         window = adw_application_window_new(cast(app.application))
         gtk_window_set_title(cast(window), "A Window of the Live Window's")
-        gtk_window_set_default_size(cast(window), 480, 320)
+        gtk_window_set_default_size(cast(window), width, height)
         let overlay = adw_toast_overlay_new()!
         adw_toast_overlay_set_child(cast(overlay), adw_status_page_new())
         adw_application_window_set_content(cast(window), overlay)
