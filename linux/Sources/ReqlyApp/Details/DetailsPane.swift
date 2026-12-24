@@ -462,6 +462,15 @@ final class DetailsPane {
     private func showPaused() {
         let isHeld = shown.map { id in model.isLive && model.app.paused.contains { $0.id == id } } ?? false
         let focus = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
+        // Held while the editor it may be in goes, which would free it, as it's asked about after.
+        if let focus {
+            g_object_ref(raw(focus))
+        }
+        defer {
+            if let focus {
+                g_object_unref(raw(focus))
+            }
+        }
         let goes = [content, heading, switcher, switcherBar]
         let wasInWhatGoes = focus.map { focus in goes.contains { Self.isInside(focus, $0) } } ?? false
         var hadEditorsFocus = false
