@@ -99,11 +99,21 @@ import Testing
     /// words; the Mac and Windows still call it in use.
     @Test func saysWhenTheSystemKeepsThePortForAdministrators() async throws {
         let port = 999
+        let probe: (any Channel)?
+        do {
+            probe = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+                .bind(host: "127.0.0.1", port: port).get()
+        } catch {
+            probe = nil
+            #if os(Linux)
+                // Where anyone may use the port but something already listens on it, Linux doesn't
+                // refuse it either: it's in use.
+                guard let refusal = error as? IOError, Sockets.isPortRefused(refusal) else { return }
+            #endif
+        }
         // Run by an administrator, or where anyone may use the port, nothing refuses it.
-        if let channel = try? await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .bind(host: "127.0.0.1", port: port).get()
-        {
-            try await channel.close()
+        if let probe {
+            try await probe.close()
             return
         }
         try await withHarness { harness in
