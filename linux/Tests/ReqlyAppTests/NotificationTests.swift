@@ -140,23 +140,47 @@ import Testing
     }
 
     /// Once the server goes, its IDs mean nothing, as the next gives them out again, to other
-    /// apps' too: nothing is closed or clicked by them, nor by its late answers, and a
-    /// notification sent again takes the place of none.
+    /// apps' too: nothing is closed or clicked by them, and a notification sent again takes the
+    /// place of none. The next one's answer to a call the first didn't answer is kept.
     @Test func forgetsTheIDsOfAServerThatWent() {
         var sent = SentNotifications()
+        sent.serverIs(":1.1")
         let shown = sent.send(paused).call
-        _ = sent.answered(paused.id, call: shown, serverID: 7)
+        _ = sent.answered(paused.id, call: shown, serverID: 7, from: ":1.1")
         sent.tokenCame(7, "plasma-token")
         let unanswered = sent.send(device).call
-        sent.serverWent()
+        sent.serverIs(nil)
         let click = sent.clicked(7)
         #expect(click == nil)
-        let lateAnswer = sent.answered(device.id, call: unanswered, serverID: 8)
-        #expect(lateAnswer == nil)
-        #expect(sent.notifications[device.id]?.serverID == nil)
+        // The next server, which the call it didn't answer started, answers it.
+        sent.serverIs(":1.2")
+        let answer = sent.answered(device.id, call: unanswered, serverID: 1, from: ":1.2")
+        #expect(answer == nil)
+        #expect(sent.notifications[device.id]?.serverID == 1)
         let again = sent.send(paused)
         #expect(again.replaces == 0)
         let closes = sent.withdraw(device.id)
-        #expect(closes == nil)
+        #expect(closes == 1)
+    }
+
+    /// A server that gave up the name to another while it still ran answers a call it took
+    /// before: what it shows is closed there, and forgotten, as the one there now may give its ID
+    /// to another app's.
+    @Test func closesWhatAServerThatGaveUpTheNameShows() {
+        var sent = SentNotifications()
+        sent.serverIs(":1.1")
+        let call = sent.send(paused).call
+        sent.serverIs(":1.2")
+        let closes = sent.answered(paused.id, call: call, serverID: 9, from: ":1.1")
+        #expect(closes == 9)
+        #expect(sent.notifications[paused.id] == nil)
+        let click = sent.clicked(9)
+        #expect(click == nil)
+        // Before the bus has said who has the name, the answer is the server's there.
+        var early = SentNotifications()
+        let first = early.send(device).call
+        let kept = early.answered(device.id, call: first, serverID: 3, from: ":1.5")
+        #expect(kept == nil)
+        #expect(early.notifications[device.id]?.serverID == 3)
     }
 }

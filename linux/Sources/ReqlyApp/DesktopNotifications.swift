@@ -73,8 +73,8 @@ struct SentNotifications: Equatable, Sendable {
 
     private(set) var notifications: [String: Sent] = [:]
     private var calls = 0
-    /// The first call the server there now answers: those before went to one that has gone.
-    private var firstCallOfServer = 1
+    /// The server there now, by its unique name on the bus, once the bus has said.
+    private(set) var server: String?
     /// The token the server sent for each notification as you clicked it, by the server's ID,
     /// until the click itself comes, as Plasma sends both.
     private var tokens: [UInt32: String] = [:]
@@ -88,12 +88,18 @@ struct SentNotifications: Equatable, Sendable {
         return (calls, replaces ?? 0)
     }
 
-    /// The server's answer to `call`, for the notification `id`: its ID for it. Gives the ID of a
-    /// notification the server shows that Reqly no longer wants, to close: this one, if it was
-    /// withdrawn or sent again meanwhile, or the one it should have taken the place of.
-    mutating func answered(_ id: String, call: Int, serverID: UInt32) -> UInt32? {
-        // An ID of the server that went, which the one there now may give another app's.
-        guard call >= firstCallOfServer else { return nil }
+    /// The server's answer to `call`, for the notification `id`, from `sender`, by its unique
+    /// name: its ID for it. Gives the ID of a notification the sender shows that Reqly no longer
+    /// wants, to close there: this one, if it was withdrawn or sent again meanwhile, or the one it
+    /// should have taken the place of. A server that has given up the name, which another took
+    /// while it still ran, answers calls it took before, which the one there now hasn't shown:
+    /// such a notification is forgotten, and its ID given, to close there, as the server there
+    /// now may give it to another app's.
+    mutating func answered(_ id: String, call: Int, serverID: UInt32, from sender: String? = nil) -> UInt32? {
+        if let sender, let server, sender != server {
+            failed(id, call: call)
+            return serverID
+        }
         guard var notification = notifications[id], notification.call == call else {
             return notifications[id]?.serverID == serverID ? nil : serverID
         }
@@ -131,15 +137,20 @@ struct SentNotifications: Equatable, Sendable {
         notifications[id] = nil
     }
 
-    /// The server went, and what it showed with it: its IDs, which the next gives out afresh,
-    /// mean nothing now, nor do its answers to calls it hadn't answered. Each notification is
-    /// kept, to send again in place of none, and withdraw closing nothing.
-    mutating func serverWent() {
-        for id in notifications.keys {
-            notifications[id]?.serverID = nil
+    /// The server is `owner` now, by its unique name, or there's none. One that went, as Plasma's
+    /// does as it starts again, went with what it showed: its IDs, which the next gives out
+    /// afresh, mean nothing now. Each notification is kept, to send again in place of none, and
+    /// withdraw closing nothing. The bus hands over the answers of a server that goes before it
+    /// says it went, so those that come after are the next one's, which takes the calls the
+    /// first didn't answer.
+    mutating func serverIs(_ owner: String?) {
+        if let server, server != owner {
+            for id in notifications.keys {
+                notifications[id]?.serverID = nil
+            }
+            tokens = [:]
         }
-        tokens = [:]
-        firstCallOfServer = calls + 1
+        server = owner
     }
 
     /// The token the server sent as you clicked `serverID`, if it's Reqly's.
@@ -190,9 +201,8 @@ final class DesktopNotifications {
     private var sent = SentNotifications()
     private var subscription: UInt32 = 0
     private var hasWarned = false
-    /// The watch on who has the server's name, and who had it last.
+    /// The watch on who has the server's name.
     private var watch: UInt32 = 0
-    private var owner: String?
 
     /// Sends on `connection`, the session bus's, which it keeps, as `desktopEntry`, and runs
     /// `activate` as you click a notification.
@@ -206,23 +216,14 @@ final class DesktopNotifications {
             Box<NotificationSignalBody>({ [weak self] signal in self?.hear(signal) }).retained(), releaseContext)
         watch = g_bus_watch_name_on_connection_with_closures(
             connection, Self.name, G_BUS_NAME_WATCHER_FLAGS_NONE,
-            closure { [weak self] arguments in self?.serverIs(arguments.string(2)) },
-            closure { [weak self] _ in self?.serverIs(nil) })
+            closure { [weak self] arguments in self?.sent.serverIs(arguments.string(2)) },
+            closure { [weak self] _ in self?.sent.serverIs(nil) })
     }
 
     isolated deinit {
         g_bus_unwatch_name(watch)
         g_dbus_connection_signal_unsubscribe(connection, subscription)
         g_object_unref(raw(connection))
-    }
-
-    /// The server is `owner` now, by its unique name, or there's none: one that went, as Plasma's
-    /// does as it starts again, forgot Reqly's notifications.
-    private func serverIs(_ newOwner: String?) {
-        if let owner, owner != newOwner {
-            sent.serverWent()
-        }
-        owner = newOwner
     }
 
     /// Whether anyone has `name` on `connection`'s bus, or nil when the bus didn't say in a
@@ -243,6 +244,9 @@ final class DesktopNotifications {
         sent.notifications[id]?.serverID
     }
 
+    /// The server there now, by its unique name, for the self-check.
+    var server: String? { sent.server }
+
     /// Sends `attention`'s notification, in place of the one before about the same.
     func send(_ attention: Attention) {
         let (call, replaces) = sent.send(attention)
@@ -258,11 +262,12 @@ final class DesktopNotifications {
         ])
         let id = attention.id
         let (callback, context) = whenReady { [weak self] _, result in self?.answered(id, call: call, result) }
-        let replyType = g_variant_type_new("(u)")
-        defer { g_variant_type_free(replyType) }
-        g_dbus_connection_call(
-            connection, Self.name, Self.path, Self.name, "Notify", parameters, replyType, G_DBUS_CALL_FLAGS_NONE, -1,
-            nil, callback, context)
+        // As a message, as the answer's says who sent it.
+        let notify = g_dbus_message_new_method_call(Self.name, Self.path, Self.name, "Notify")
+        g_dbus_message_set_body(notify, parameters)
+        g_dbus_connection_send_message_with_reply(
+            connection, notify, G_DBUS_SEND_MESSAGE_FLAGS_NONE, -1, nil, nil, callback, context)
+        g_object_unref(raw(notify))
     }
 
     /// Closes the notification `id`, as what it's about is answered, or Reqly quits.
@@ -274,31 +279,48 @@ final class DesktopNotifications {
 
     private func answered(_ id: String, call: Int, _ result: OpaquePointer?) {
         var error: UnsafeMutablePointer<GError>?
-        guard let reply = g_dbus_connection_call_finish(connection, result, &error) else {
-            let words = message(error)
-            sent.failed(id, call: call)
-            // Once, as GLib warns of a GNotification it couldn't send, without the self-check's
-            // failing on a warning of GLib's.
-            if !hasWarned {
-                hasWarned = true
-                AppLog.write("couldn't send a notification: \(words)")
-            }
+        guard let reply = g_dbus_connection_send_message_with_reply_finish(connection, result, &error) else {
+            failed(id, call: call, message(error))
             return
         }
-        defer { g_variant_unref(reply) }
-        let serverID = g_variant_get_child_value(reply, 0)
+        defer { g_object_unref(raw(reply)) }
+        guard g_dbus_message_to_gerror(reply, &error) == 0 else {
+            failed(id, call: call, message(error))
+            return
+        }
+        let body = g_dbus_message_get_body(reply)
+        let type = body.flatMap { string(g_variant_get_type_string($0)) } ?? "nothing"
+        guard let body, type == "(u)" else {
+            failed(id, call: call, "the server answered with \(type), not an ID")
+            return
+        }
+        let serverID = g_variant_get_child_value(body, 0)
         defer { g_variant_unref(serverID) }
-        if let unwanted = sent.answered(id, call: call, serverID: g_variant_get_uint32(serverID)) {
-            close(unwanted)
+        let sender = string(g_dbus_message_get_sender(reply))
+        if let unwanted = sent.answered(id, call: call, serverID: g_variant_get_uint32(serverID), from: sender) {
+            close(unwanted, at: sender)
         }
     }
 
-    private func close(_ serverID: UInt32) {
+    /// The server didn't take `call`, for the notification `id`, as `words` say.
+    private func failed(_ id: String, call: Int, _ words: String) {
+        sent.failed(id, call: call)
+        // Once, as GLib warns of a GNotification it couldn't send, without the self-check's
+        // failing on a warning of GLib's.
+        if !hasWarned {
+            hasWarned = true
+            AppLog.write("couldn't send a notification: \(words)")
+        }
+    }
+
+    /// Closes `serverID` at the server, or at `sender`, by its unique name, the server that
+    /// showed it.
+    private func close(_ serverID: UInt32, at sender: String? = nil) {
         // With no callback, GDBus sends it as a call that wants no reply: a server that closed it
         // already says so with an error.
         g_dbus_connection_call(
-            connection, Self.name, Self.path, Self.name, "CloseNotification", tuple([g_variant_new_uint32(serverID)]),
-            nil, G_DBUS_CALL_FLAGS_NONE, -1, nil, nil, nil)
+            connection, sender ?? Self.name, Self.path, Self.name, "CloseNotification",
+            tuple([g_variant_new_uint32(serverID)]), nil, G_DBUS_CALL_FLAGS_NONE, -1, nil, nil, nil)
     }
 
     private func hear(_ signal: NotificationSignal) {

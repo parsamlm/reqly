@@ -409,11 +409,12 @@ extension SelfCheck {
     /// urgency, a paused request's until it's answered and a device's as long as the desktop's
     /// others. Clicked, with Plasma's token first, the live window comes to the front from behind
     /// the file's, the token kept on the display and none asked for. Each is closed as it's
-    /// withdrawn, even once it has expired, but not once you've dismissed it.
+    /// withdrawn, even once it has expired, but not once you've dismissed it. Once the server
+    /// starts again, its IDs mean nothing: a notification sent again takes the place of none.
     private func checkDesktopNotifications(_ window: MainWindow, from file: MainWindow) async throws {
         let bus = try await ChildServer.bus(in: try scratchFolder("notifications"), activatable: [])
         defer { bus.kill() }
-        let server = try NotificationsStandIn(address: bus.firstLine)
+        var server = try NotificationsStandIn(address: bus.firstLine)
         defer { server.stop() }
         let connection = try NotificationsStandIn.connect(to: bus.firstLine)
         defer {
@@ -465,6 +466,12 @@ extension SelfCheck {
             // GDK lets the startup ID go as the window shows, so what Reqly kept on the display.
             let kept = ActivationToken.kept
             try require(kept == token, "the display was given \(kept ?? "no token"), not the click's \(token)")
+            // And GDK took its time, for the windows it brings forward.
+            typealias UserTime = @convention(c) (OpaquePointer?) -> UInt32
+            if time != 0, let userTime = Newer.lookup("gdk_x11_display_get_user_time", as: UserTime.self) {
+                let had = userTime(cast(display))
+                try require(had == time, "the display's time is \(had), not the click's \(time)")
+            }
         }
         notifications.withdraw(paused.id)
         try await until("the paused request's notification to close", seconds: 5) {
@@ -498,10 +505,33 @@ extension SelfCheck {
         notifications.withdraw(last.id)
         try await until("the last notification to close", seconds: 5) { server.closed.contains(lastSent.id) }
         try require(!server.closed.contains(dismissedSent.id), "the notification you dismissed was closed again")
+
+        // The server starts again, as Plasma's may: its IDs, which the next gives out afresh,
+        // mean nothing now, so the notification it showed, sent again, takes the place of none,
+        // and is closed by the next one's ID.
+        let again = Attention(.paused(ExchangeID(rawValue: UInt64.max - 3), breakpoint: "API", message: ""))
+        _ = try await sent(again)
+        let first = server.uniqueName
+        try require(
+            first != nil && notifications.server == first, "Reqly's server is \(notifications.server ?? "none")")
+        server.stop()
+        try await until("Reqly to hear the server go", seconds: 5) {
+            notifications.server == nil && notifications.serverID(of: again.id) == nil
+        }
+        let next = try NotificationsStandIn(address: bus.firstLine)
+        server = next
+        try await until("Reqly to hear of the next server", seconds: 5) { notifications.server == next.uniqueName }
+        let againSent = try await sent(again)
+        try require(
+            againSent.replaces == 0,
+            "sent again to the next server, the notification took the place of \(againSent.replaces)")
+        notifications.withdraw(again.id)
+        try await until("the notification sent again to close", seconds: 5) { next.closed == [againSent.id] }
         note(
             "the desktop's notification server: from Reqly with its desktop entry, a paused request's until it's "
                 + "answered; clicked with a token, the live window came forward with it, none asked; each closed as "
-                + "withdrawn, an expired one too, a dismissed one not again")
+                + "withdrawn, an expired one too, a dismissed one not again; once the server started again, sent "
+                + "again in place of none")
     }
 
     /// Show Live Traffic chosen by Enter in the file window's main menu: nothing's asked for, and

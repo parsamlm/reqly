@@ -12,6 +12,8 @@ final class NotificationsStandIn {
     /// A notification as it came.
     struct Notified: Equatable {
         var id: UInt32
+        /// The ID of the one it takes the place of, or 0.
+        var replaces: UInt32
         var appName: String
         var summary: String
         var body: String
@@ -58,6 +60,11 @@ final class NotificationsStandIn {
 
     isolated deinit {
         g_object_unref(raw(connection))
+    }
+
+    /// Its unique name on the bus.
+    var uniqueName: String? {
+        GtkBinding.string(g_dbus_connection_get_unique_name(connection))
     }
 
     /// A connection of its own to the bus at `address`, which the caller closes and releases.
@@ -143,7 +150,8 @@ final class NotificationsStandIn {
         let timeout = g_variant_get_child_value(parameters, 7)
         defer { g_variant_unref(timeout) }
         return Notified(
-            id: id, appName: string(parameters, 0), summary: string(parameters, 3), body: string(parameters, 4),
+            id: id, replaces: uint32(parameters, 1), appName: string(parameters, 0), summary: string(parameters, 3),
+            body: string(parameters, 4),
             actions: words, desktopEntry: entry.flatMap { GtkBinding.string(g_variant_get_string($0, nil)) },
             urgency: urgency.map { g_variant_get_byte($0) }, timeout: g_variant_get_int32(timeout))
     }
