@@ -199,6 +199,37 @@ import Testing
         #expect(ComposerWords.binaryBody(12871, locale: english).contains("12,871 bytes"))
     }
 
+    /// The composer's window title, which Orca says each time it changes, waits while you type in
+    /// the URL and follows once you stop; the header bar's follows each key; neither changes to
+    /// the words it has.
+    @Test func letsTheWindowsTitleWaitWhileYouType() {
+        var titles = ComposerTitles()
+        let opened = titles.show("New Request", typing: false)
+        #expect(opened.header && opened.window && titles.window == "New Request")
+        // Each key in the URL: the header bar's title follows, and the window's waits.
+        let typed = titles.show("GET /d", typing: true)
+        #expect(typed.header && !typed.window && titles.header == "GET /d" && titles.window == "New Request")
+        let more = titles.show("GET /data", typing: true)
+        #expect(more.header && !more.window)
+        // A key that leaves the title as it was, as "https://a" and "https://ab" are both New
+        // Request, changes neither.
+        let same = titles.show("GET /data", typing: true)
+        #expect(!same.header && !same.window)
+        // Once you stop, the window's follows, once.
+        let stopped = titles.settle()
+        #expect(stopped && titles.window == "GET /data")
+        let again = titles.settle()
+        #expect(!again)
+        // A change while you're not typing, such as the method's, shows in both at once.
+        let method = titles.show("POST /data", typing: false)
+        #expect(method.header && method.window && titles.window == "POST /data")
+        // Typed back to the window's own title, there's nothing to follow.
+        _ = titles.show("POST /dat", typing: true)
+        _ = titles.show("POST /data", typing: true)
+        let typedBack = titles.settle()
+        #expect(!typedBack && titles.window == "POST /data")
+    }
+
     /// A body is text to edit when it's UTF-8 without a NUL, which a text buffer would end at: a
     /// gRPC frame, all ASCII but its NULs, is kept as it came.
     @Test func editsOnlyTextATextBufferHolds() {

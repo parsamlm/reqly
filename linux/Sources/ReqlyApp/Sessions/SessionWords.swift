@@ -251,3 +251,29 @@ enum ComposerWords {
     static let nothingSentBody = "Send the request to see its response here. Reqly records it in the list too."
     static let urlPlaceholder = "https://api.example.com/path"
 }
+
+/// The composer's two titles: the header bar's, which follows the request at once, and the
+/// window's own, which the desktop's window switcher lists and Orca says each time it changes
+/// while the window is active. While you type in the URL, the window's waits, so Orca doesn't say
+/// it at every key, and follows once you stop: as the focus leaves the URL, the window stops being
+/// active, or you send. Each changes only when its words do, as Orca says the same title again.
+struct ComposerTitles: Equatable {
+    private(set) var header = ""
+    private(set) var window = ""
+
+    /// The request is now titled `title`: the header bar's title follows, and the window's too
+    /// unless you're `typing` in the URL. Which of them changed.
+    mutating func show(_ title: String, typing: Bool) -> (header: Bool, window: Bool) {
+        let headerChanged = header != title
+        header = title
+        let windowChanged = typing ? false : settle()
+        return (headerChanged, windowChanged)
+    }
+
+    /// You've stopped typing: the window's title follows the header bar's. Whether it changed.
+    mutating func settle() -> Bool {
+        guard window != header else { return false }
+        window = header
+        return true
+    }
+}

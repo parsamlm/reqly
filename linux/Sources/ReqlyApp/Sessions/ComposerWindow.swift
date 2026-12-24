@@ -18,7 +18,8 @@ import ReqlyModel
 ///
 /// Enter in the URL sends, and so does Ctrl+Return anywhere but in the paused editor, which takes
 /// it to continue. Narrow, the response's page comes over the request's once it's sent, and Show
-/// Response, in the request's header bar, brings it back once you've gone back. Screen
+/// Response, in the request's header bar, brings it back once you've gone back. The window's title
+/// follows the request, but not while you type in the URL: see ``ComposerTitles``. Screen
 /// readers hear what's wrong, and the response's status once it's in. Every request goes through
 /// the live session, which records it in the list too, sent by Reqly. The body's line ends stay
 /// as they came, unless you edit it: then the original's line ends go throughout.
@@ -29,6 +30,8 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
     /// The request's page and the response's, side by side, or the response's over the request's.
     let split: OpaquePointer
     let windowTitle: Widget
+    /// The header bar's title and the window's own, as they read now.
+    private var titles = ComposerTitles()
     /// Show Response, in the request's header bar while the response's page goes over it, once a
     /// request has been sent.
     let responseButton: Widget
@@ -266,6 +269,15 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         connect(urlEntry, "activate") { [weak self] in self?.send() }
         connect(urlEntry, "changed") { [weak self] in self?.showTitle() }
         connect(methodChoice, "notify::selected") { [weak self] in self?.showTitle() }
+        // The window's title follows once you've stopped typing in the URL.
+        let urlFocus = gtk_event_controller_focus_new()!
+        connect(urlFocus, "leave") { [weak self] in self?.settleTitle() }
+        gtk_widget_add_controller(urlEntry, urlFocus)
+        connect(window, "notify::is-active") { [weak self] in
+            if let self, gtk_window_is_active(cast(window)) == 0 {
+                settleTitle()
+            }
+        }
         connect(sendButton, "clicked") { [weak self] in self?.send() }
         connect(responseButton, "clicked") { [weak self] in self?.showResponse() }
         connect(split, "notify::collapsed") { [weak self] in self?.showResponseButton() }
@@ -346,10 +358,25 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         return takeString(gtk_text_buffer_get_text(bodyBuffer, &start, &end, 1)) ?? ""
     }
 
+    /// The request's title, in the header bar at once, and as the window's own title too, but not
+    /// while you type in the URL of the window that's active: see ``ComposerTitles``.
     private func showTitle() {
         let title = ComposerWords.title(method: method, url: string(gtk_editable_get_text(cast(urlEntry))) ?? "")
-        gtk_window_set_title(cast(window), title)
-        adw_window_title_set_title(cast(windowTitle), title)
+        let changed = titles.show(title, typing: isFocusInURL && gtk_window_is_active(cast(window)) != 0)
+        if changed.header {
+            adw_window_title_set_title(cast(windowTitle), title)
+        }
+        if changed.window {
+            gtk_window_set_title(cast(window), title)
+        }
+    }
+
+    /// You've stopped typing in the URL, as the focus leaves it, the window stops being active, or
+    /// you send: the window's title follows the header bar's.
+    private func settleTitle() {
+        if titles.settle() {
+            gtk_window_set_title(cast(window), titles.window)
+        }
     }
 
     /// The headers' count, of those it sends, as the Mac's does.
@@ -435,6 +462,7 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
     /// goes through the live session, once its connections are open, and its details show in the
     /// response's page, which comes over the request's when the window is narrow.
     func send() {
+        settleTitle()
         let draft = draft
         do {
             _ = try draft.request()

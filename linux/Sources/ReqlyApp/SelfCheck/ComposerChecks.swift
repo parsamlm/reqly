@@ -16,9 +16,10 @@ extension SelfCheck {
     /// switched off, and a body, goes to the test server through the live session, recorded there
     /// as Reqly's, and its details show in the response's page, with its status said; a body that
     /// isn't text goes as it was, and Remove Body takes it away; a body's \r\n line ends stay,
-    /// edited or not; every control has its name; narrow, the response's page comes over the
-    /// request's as it's sent, and Show Response brings it back, and at 360 pixels, with the text at
-    /// 1.25 too, everything fits; Ctrl+W closes it. GTK warns of nothing meanwhile.
+    /// edited or not; every control has its name; the window's title waits while you type in the
+    /// URL; narrow, the response's page comes over the request's as it's sent, and Show Response
+    /// brings it back, and at 360 pixels, with the text at 1.25 too, everything fits; Ctrl+W closes
+    /// it. GTK warns of nothing meanwhile.
     func checkComposer() async throws {
         let window = window
         _ = try await emptyTheList()
@@ -28,6 +29,7 @@ extension SelfCheck {
         let steps: [(String, () async throws -> Void)] = [
             ("what's wrong with a URL", { try await self.checkComposerProblem(composer) }),
             ("sending", { try await self.checkSending(composer, to: server) }),
+            ("the title as you type", { try await self.checkTitleWhileTyping(composer, to: server) }),
             ("a body that isn't text", { try await self.checkBinaryBody(to: server) }),
             ("a body's line ends", { try await self.checkLineEnds(to: server) }),
             ("a narrow composer", { try await self.checkNarrowComposer(composer, to: server) }),
@@ -113,8 +115,9 @@ extension SelfCheck {
         try require(count == "1", "the headers' count says \(count), with one of two sent")
         let body = #"{"city":"Tehran","days":3}"#
         gtk_text_buffer_set_text(composer.bodyBuffer, body, -1)
-        let title = string(gtk_window_get_title(cast(composer.window))) ?? ""
-        try require(title == "POST /json", "the composer is titled \(title)")
+        // The header bar's title follows at once; the window's may wait, as the URL has the focus.
+        let title = string(adw_window_title_get_title(cast(composer.windowTitle))) ?? ""
+        try require(title == "POST /json", "the composer's header bar is titled \(title)")
         await settle(composer.window)
 
         let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 6) {
@@ -130,6 +133,8 @@ extension SelfCheck {
             composer.details.shown == id
                 && string(gtk_stack_get_visible_child_name(cast(composer.responseStack))) == "details",
             "the composer's response doesn't show the request sent")
+        let windowTitle = string(gtk_window_get_title(cast(composer.window))) ?? ""
+        try require(windowTitle == "POST /json", "once sent, the composer's window is titled \(windowTitle)")
         let session = try await session()
         let details = try await session.details(id)
         let request = details.exchange.request
@@ -188,6 +193,51 @@ extension SelfCheck {
             composer.headerRows.count == 1 && composer.headerRows.first === sent && focusInName,
             "Remove Header left \(composer.headerRows.count) rows, \(focusInName ? "" : "not ")focused on X-Weather")
         note("Remove Header: X-Left-Out's row goes, the focus on X-Weather's name")
+    }
+
+    /// Typing in the URL: the header bar's title follows each key, and the window's own, which the
+    /// desktop's window switcher lists and Orca says each time it changes, waits while the URL has
+    /// the focus, then follows once, as the focus leaves it. A URL set while the focus is elsewhere
+    /// shows in both at once.
+    private func checkTitleWhileTyping(_ composer: ComposerWindow, to server: TestServer) async throws {
+        func titles() -> (header: String, window: String) {
+            (
+                string(adw_window_title_get_title(cast(composer.windowTitle))) ?? "",
+                string(gtk_window_get_title(cast(composer.window))) ?? ""
+            )
+        }
+        let url = server.url(.text)
+        let sent = string(gtk_editable_get_text(cast(composer.urlEntry))) ?? ""
+        // The URL the next steps send to, set back with the focus out of it.
+        defer {
+            gtk_widget_grab_focus(composer.sendButton)
+            gtk_editable_set_text(cast(composer.urlEntry), sent)
+        }
+        gtk_widget_grab_focus(composer.sendButton)
+        gtk_editable_set_text(cast(composer.urlEntry), url)
+        let before = ComposerWords.title(method: composer.method, url: url)
+        let elsewhere = titles()
+        try require(
+            elsewhere.header == before && elsewhere.window == before,
+            "with the focus out of the URL, the header bar says \(elsewhere.header) and the window \(elsewhere.window)")
+        gtk_window_present(cast(composer.window))
+        try FakeInput.focus(composer.window)
+        try await until("the composer to be active") { gtk_window_is_active(cast(composer.window)) != 0 }
+        gtk_widget_grab_focus(composer.urlEntry)
+        gtk_editable_set_position(cast(composer.urlEntry), -1)
+        await settle(composer.window)
+        try FakeInput.press("x", in: composer.window)
+        try FakeInput.press("y", in: composer.window)
+        let typed = url + "xy"
+        try await until("the keys to reach the URL") { string(gtk_editable_get_text(cast(composer.urlEntry))) == typed }
+        let after = ComposerWords.title(method: composer.method, url: typed)
+        let typing = titles()
+        try require(
+            typing.header == after && typing.window == before,
+            "while typing in the URL, the header bar says \(typing.header) and the window \(typing.window)")
+        try FakeInput.press("Tab", in: composer.window)
+        try await until("the window's title to follow as the focus leaves the URL") { titles().window == after }
+        note("typing in the URL: the header bar said “\(after)” at once, the window “\(before)” till the focus left")
     }
 
     /// Whether the keyboard's focus is on the composer's details' tab, in their header bar or under
