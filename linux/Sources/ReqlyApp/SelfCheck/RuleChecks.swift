@@ -370,8 +370,9 @@ extension SelfCheck {
 
     // MARK: - The list
 
-    /// On Block's page: each rule's row; its switch; Duplicate; Move Up; a drag; Delete with Undo,
-    /// a change made before Undo kept; Enter edits; the rows as screen readers have them.
+    /// On Block's page: each rule's row; its switch; its menu, which gives the focus back to the
+    /// row as Escape closes it; Duplicate; Move Up; a drag; Delete with Undo, a change made before
+    /// Undo kept; Enter edits; the rows as screen readers have them.
     private func checkRuleList(_ traffic: Traffic) async throws {
         let rules = try await openRules(on: .block)
         let page = try present(rules.pages[.block], "there's no Block page")
@@ -413,6 +414,18 @@ extension SelfCheck {
         try await until("the first rule's menu items to be on, but Move Up") {
             self.menuItemsOn(page) == ["Edit…", "Duplicate", "Move Down", "Delete"]
         }
+        // Escape closes it, and the row has the focus again.
+        try FakeInput.press("Escape", in: rules.window)
+        try await until("Escape to close the row's menu") { !page.isMenuOpen }
+        await settle(rules.window)
+        try require(
+            gtk_root_get_focus(cast(rules.window)).map { $0 == page.slots[0].row } ?? false,
+            "once Escape closed the row's menu, its row doesn't have the focus")
+        try FakeInput.press("Shift_L", "F10", in: rules.window)
+        try await until("Shift+F10 to open the row's menu again") { page.isMenuOpen }
+        try await until("the first rule's menu items to be on again, but Move Up") {
+            self.menuItemsOn(page) == ["Edit…", "Duplicate", "Move Down", "Delete"]
+        }
         gtk_widget_activate(try menuItem("Duplicate", of: page))
         try await until("Duplicate to add a copy") { names() == [blocked, closed, "\(blocked) copy"] }
         try await until("the menu to close") { !page.isMenuOpen }
@@ -426,7 +439,8 @@ extension SelfCheck {
         // GTK tells screen readers of an element only once they've read it, as Orca has.
         _ = try await AccessibilityTree.read(depth: 60, children: 200)
         let moveUp = try menuItem("Move Up", of: page)
-        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 4) {
+        let kinds = ["object:announcement", "object:property-change:accessible-name"]
+        let heard = try await AccessibilityTree.events(kinds, seconds: 4) {
             // The reader takes a moment to start listening.
             try? await Task.sleep(for: .milliseconds(1500))
             gtk_widget_activate(moveUp)
@@ -436,6 +450,12 @@ extension SelfCheck {
         let moved = RuleWords.moved(place: 2, of: 3)
         try require(
             heard.contains { $0.detail == moved }, "Move Up didn't say “\(moved)”: \(heard.compactMap(\.detail))")
+        // The two rows that swapped rules tell screen readers their new names, as libadwaita's
+        // titles alone don't.
+        let renamed = heard.filter { $0.type == kinds[1] && $0.role == "list item" }.compactMap(\.detail)
+        try require(
+            renamed.contains("\(blocked) copy") && renamed.contains(closed),
+            "as Move Up swapped two rows' rules, screen readers heard them named \(renamed)")
         try await until("the menu to close") { !page.isMenuOpen }
         try await until("the copy's row to keep the focus") {
             gtk_root_get_focus(cast(rules.window)).map { $0 == page.slots[1].row } ?? false
@@ -497,6 +517,12 @@ extension SelfCheck {
                 + rows.map { "“\($0.name)”, described by \($0.relations["described-by"] ?? [])" }.joined(
                     separator: "; "))
         try require(rows.count >= 3, "screen readers have \(rows.count) rule rows with what they match")
+        // Each row's name is its rule's, its own rather than its title's, which libadwaita labels
+        // it by.
+        try require(
+            Set(names()).isSubset(of: rows.map(\.name)) && rows.allSatisfy { $0.relations["labelled-by"] == nil },
+            "screen readers have the rule rows named \(rows.map(\.name)), labelled by "
+                + "\(rows.compactMap { $0.relations["labelled-by"] })")
         let heardOff = rows.filter { $0.relations["described-by"]?.last?.hasSuffix(". Off") == true }.map(\.name)
         try require(heardOff == [closed], "the rows screen readers hear as off are \(heardOff), not the closing rule's")
         let switches = tree.nodes.filter { $0.name == "Use This Rule" }

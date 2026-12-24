@@ -16,7 +16,8 @@ import ReqlyModel
 /// The rows are slots, the first rule in the first, and so on: as the rules change, each row shows
 /// the rule now in its place, and rows are added or taken away only at the end, so a row is never
 /// put somewhere else, which GTK 4.14 warns of once screen readers have read it, and a switch keeps
-/// the keyboard's focus as its rule changes.
+/// the keyboard's focus as its rule changes. A row with the focus hands it to the row its rule
+/// moves to, as Move Up does, before it shows another rule.
 @MainActor
 final class RuleListPage {
     let kind: RuleKind
@@ -36,6 +37,8 @@ final class RuleListPage {
     /// menu's items.
     let actions: OpaquePointer
     private var menuTarget: UUID?
+    /// The place of the row the menu opened on, for when its rule has gone meanwhile.
+    private var menuPlace = 0
     /// Whether the switches are being set to the rules, rather than by you.
     private var isShowing = false
     /// The rules of the kind, as the page last showed them.
@@ -128,6 +131,11 @@ final class RuleListPage {
             g_object_unref(raw(action))
         }
         gtk_widget_insert_action_group(holder, "rule", cast(actions))
+        // As the menu goes, GTK gives the focus to the first of its parents that takes it, the
+        // page's scroll pane, as the list's box takes none, so the row the menu was on takes it
+        // back. GTK says the menu closed before it runs the item chosen, so an item that moves the
+        // focus does so after, and Edit's dialog gives it back to the row.
+        connect(popover, "closed") { [weak self] in self?.menuClosed() }
 
         connect(switchRow, "notify::active") { [weak self] in
             guard let self, !isShowing else { return }
@@ -160,16 +168,30 @@ final class RuleListPage {
         while slots.count > mine.count, let last = slots.popLast() {
             gtk_list_box_remove(cast(list), last.row)
         }
+        // The row with the focus, and its rule. Screen readers say a new name of the element with
+        // the focus, so that row shows its new rule last, once the focus has gone with its rule.
+        let focused = gtk_widget_get_root(list).flatMap { root in
+            slots.first { gtk_root_get_focus(root) == $0.row }
+        }
+        let focusedRule = focused?.rule.id
         for (index, rule) in mine.enumerated() {
             if index < slots.count {
                 slots[index].rule = rule
-                fill(slots[index])
+                if slots[index] !== focused {
+                    fill(slots[index])
+                }
             } else {
                 let slot = makeSlot(rule)
                 slots.append(slot)
                 gtk_list_box_append(cast(list), slot.row)
                 fill(slot)
             }
+        }
+        if let focused {
+            if let moved = slots.first(where: { $0.rule.id == focusedRule }), moved !== focused {
+                gtk_widget_grab_focus(moved.row)
+            }
+            fill(focused)
         }
         gtk_widget_set_visible(emptyRow, cBool(mine.isEmpty))
     }
@@ -178,6 +200,7 @@ final class RuleListPage {
     private func fill(_ slot: Slot) {
         let rule = slot.rule
         adw_preferences_row_set_title(cast(slot.row), rule.name)
+        setAccessibleLabel(slot.row, rule.name)
         adw_action_row_set_subtitle(cast(slot.row), rule.match.description)
         gtk_label_set_text(cast(slot.tag), rule.tag)
         setAccessibleLabel(slot.tag, RuleWords.spokenTag(rule.tag, isOn: rule.isOn))
@@ -208,6 +231,10 @@ final class RuleListPage {
         gtk_list_box_row_set_activatable(cast(row), 1)
         adw_action_row_set_subtitle_lines(cast(row), 1)
         gtk_widget_add_css_class(row, "rule-row")
+        // libadwaita has the row labelled by its title, but GTK tells screen readers of no new
+        // name when the title shows another rule, so Orca said the rule the row showed before,
+        // then the new one. The row's own name is told, as `fill` sets it.
+        gtk_accessible_reset_relation(cast(row), GTK_ACCESSIBLE_RELATION_LABELLED_BY)
         let toggle = gtk_switch_new()!
         gtk_widget_set_valign(toggle, GTK_ALIGN_CENTER)
         gtk_widget_set_tooltip_text(toggle, "Use This Rule")
@@ -321,6 +348,7 @@ final class RuleListPage {
     private func openMenu(on slot: Slot, at rect: GdkRectangle) {
         menuTarget = slot.rule.id
         let index = slots.firstIndex { $0 === slot } ?? 0
+        menuPlace = index
         let enabled = [("move-up", index > 0), ("move-down", index < slots.count - 1)]
         for (name, isOn) in enabled {
             g_simple_action_set_enabled(g_action_map_lookup_action(cast(actions), name), cBool(isOn))
@@ -331,6 +359,19 @@ final class RuleListPage {
     }
 
     var isMenuOpen: Bool { gtk_widget_get_visible(popover) != 0 }
+
+    /// The menu's gone: if the focus was in it, or nowhere, the row it was on takes it back, or
+    /// once its rule has gone, the row now in its place, the last, or the kind's switch.
+    private func menuClosed() {
+        guard let window, !window.isClosed, gtk_widget_get_mapped(list) != 0, let root = gtk_widget_get_root(list)
+        else { return }
+        if let focus = gtk_root_get_focus(root), focus != popover, gtk_widget_is_ancestor(focus, popover) == 0 {
+            return
+        }
+        let inItsPlace = slots.indices.contains(menuPlace) ? slots[menuPlace] : slots.last
+        let slot = slots.first { $0.rule.id == menuTarget } ?? inItsPlace
+        gtk_widget_grab_focus(slot?.row ?? switchRow)
+    }
 
     // MARK: - Changes
 
