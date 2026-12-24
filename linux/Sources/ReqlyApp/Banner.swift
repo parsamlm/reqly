@@ -26,7 +26,9 @@ final class Banner {
     /// or none. Screen readers hear `title` as it shows, and again only once it has changed, while
     /// its window is the active one. Behind the window you're in, it says nothing: what needs you
     /// comes as a toast in that window, or as a notification, which the live window's banners
-    /// would only say again, a paused request twice more.
+    /// would only say again, a paused request twice more. Nor are its words said once you come to
+    /// its window, unless they change: you heard them from the toast, whose Show brings you there,
+    /// or you find them there, as a problem the Rules window shows while you're in another window.
     func show(_ title: String, button: String? = nil, onButton: (@MainActor () -> Void)? = nil) {
         self.onButton = onButton
         adw_banner_set_button_label(cast(widget), button)
