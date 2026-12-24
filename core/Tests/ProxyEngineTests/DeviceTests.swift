@@ -77,9 +77,10 @@ import Testing
             #expect(asked.withLock { $0.isEmpty })
             #expect(harness.log.events.isEmpty)
 
-            // A request asks, even one that comes a few bytes at a time, and goes on as it came.
+            // A request asks, even one that comes a few bytes at a time after an empty line, and
+            // goes on as it came.
             let response = try await withRawConnection(port: harness.proxyPort) { app in
-                try await app.send("GE")
+                try await app.send("\r\nGE")
                 try await Task.sleep(for: .milliseconds(100))
                 #expect(asked.withLock { $0.isEmpty })
                 try await app.send(
@@ -107,6 +108,15 @@ import Testing
         #expect(starts("\u{16}\u{03}\u{01}") == false)
         #expect(starts("SSH-2.0-OpenSSH_9.6\r\n") == false)
         #expect(starts(String(repeating: "A", count: 33)) == false)
+        // An empty line or two before a request, which HTTP asks a server to look past.
+        #expect(starts("\r\nGET /") == true)
+        #expect(starts("\r\n") == nil)
+        #expect(starts("\r\n GET /") == false)
+        #expect(starts(String(repeating: "\r\n", count: 5) + "GET /") == false)
+        // What the device sent first may start partway into what's held.
+        var held = ByteBuffer(string: "xx\nGET /")
+        held.moveReaderIndex(forwardBy: 2)
+        #expect(DeviceAdmissionHandler.startsRequest(held.readableBytesView) == true)
     }
 
     /// A device that's let in at once gets in, even though NIO sets its connection up on one

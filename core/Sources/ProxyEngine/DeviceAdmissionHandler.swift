@@ -95,14 +95,21 @@ final class DeviceAdmissionHandler: ChannelInboundHandler, RemovableChannelHandl
     }
 
     /// Whether what a device sent first starts a request, as apps send them through a proxy: a
-    /// method, such as `GET` or `CONNECT`, then a space. `nil` while all of it could still be a
-    /// method, so there's too little to tell.
+    /// method, such as `GET` or `CONNECT`, then a space. A few line breaks before it are looked
+    /// past, as HTTP asks of a server and as Reqly reads requests once the device is in. `nil`
+    /// while all of it could still be the start of a request, so there's too little to tell.
     static func startsRequest(_ bytes: ByteBufferView) -> Bool? {
-        let method = bytes.prefix(while: { Self.isMethodByte($0) })
+        let breaks = bytes.prefix(while: { $0 == UInt8(ascii: "\r") || $0 == UInt8(ascii: "\n") })
+        guard breaks.count <= mostLineBreaks else { return false }
+        let request = bytes.dropFirst(breaks.count)
+        let method = request.prefix(while: { Self.isMethodByte($0) })
         guard method.count <= longestMethod else { return false }
-        guard method.count < bytes.count else { return nil }
-        return !method.isEmpty && bytes[method.endIndex] == UInt8(ascii: " ")
+        guard method.endIndex < request.endIndex else { return nil }
+        return !method.isEmpty && request[method.endIndex] == UInt8(ascii: " ")
     }
+
+    /// More line breaks than apps send before a request, which is an empty line or two at most.
+    private static let mostLineBreaks = 8
 
     /// Longer than any method apps send, the longest of which is `UPDATEREDIRECTREF`.
     private static let longestMethod = 32
