@@ -153,8 +153,9 @@ extension SelfCheck {
         let focused = heard.filter { $0.type == "object:state-changed:focused" && $0.detail1 == 1 }
         let name = try present(
             words, "the dialog opened with the focus on \(focus.map { typeName(raw($0)) } ?? "nothing")")
+        // AT-SPI names a button's role "push button" or "button", as its version has it.
         try require(
-            focused.contains { $0.role == "push button" && $0.name == name },
+            focused.contains { ["button", "push button"].contains($0.role) && $0.name == name },
             "as the dialog opened with the focus on “\(name)”, screen readers heard the focus go to "
                 + "\(focused.map { "\($0.role) “\($0.name)”" })")
         return name
