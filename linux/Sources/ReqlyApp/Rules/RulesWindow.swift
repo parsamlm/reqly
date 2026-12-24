@@ -319,7 +319,12 @@ final class RulesWindow: SecondaryWindow {
         choose(draft.kind, showingPage: true)
         present()
         if draft.kind == .script {
-            app.editScript(draft, over: window)
+            // Over the Rules window, which may wait to come forward for the key that chose Add
+            // Rule ▸ Script… in a menu to go up.
+            ActivationToken.whenMenuKeyIsUp { [weak self] in
+                guard let self, !isClosed else { return }
+                app.editScript(draft, over: window)
+            }
             return
         }
         guard let session else { return }

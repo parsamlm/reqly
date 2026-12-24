@@ -125,11 +125,20 @@ enum ActivationToken {
         }
     }
 
+    /// Whether something waits for the key that chose a menu's entry to go up.
+    static var isWaitingForMenuKey: Bool { !waitingForMenuKey.isEmpty }
+
     /// Runs `body` once the key that chose a menu's entry has gone up, if a key chose it, or at
     /// most half a second after it went down, and otherwise at once: GNOME 46 brings a window to
     /// the front with a token that names the key's release, but not its press, which went to the
-    /// menu.
+    /// menu. After what waits already, in order, so a window doesn't come forward over one shown
+    /// after it.
     static func whenMenuKeyIsUp(_ body: @escaping @MainActor () -> Void) {
+        // The key's up, or its time is over, and what waits runs next.
+        guard waitingForMenuKey.isEmpty else {
+            waitingForMenuKey.append(body)
+            return
+        }
         guard let key = menuKey, let left = menuKeyWait(since: key.since, now: monotonicMicroseconds()) else {
             menuKey = nil
             body()

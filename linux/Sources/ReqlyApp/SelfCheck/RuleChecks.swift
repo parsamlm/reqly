@@ -30,6 +30,7 @@ extension SelfCheck {
                 ("the list of rules", { try await self.checkRuleList(traffic) }),
                 ("Overview's rules", { try await self.checkOverviewsRules(traffic) }),
                 ("a rule from a request", { try await self.checkRulesFromRequests(traffic) }),
+                ("a script chosen by keys", { try await self.checkScriptByKeys(traffic) }),
                 ("a rule asked for while editing", { try await self.checkRuleWhileEditing(traffic) }),
                 ("the rules file", { try await self.checkRulesFile() }),
                 ("a narrow Rules window", { try await self.checkNarrowRules() }),
@@ -711,6 +712,86 @@ extension SelfCheck {
                 + "answer with, as ~/Responses/json.json, 200, application/json; Ctrl+Alt+R in a file's window showed "
                 + "Rules; on Mac 1.0.reqly's request, "
                 + "\(host)\(saved.path) in the live Rules window, with nothing to save")
+    }
+
+    /// Add Rule ▸ Script… chosen by Enter in a request's menu in the live window, with the Rules
+    /// window open behind it: nothing comes forward while Enter is down, though the menu has gone,
+    /// and once it's up, the Rules window does, and the new script editor over it, in front.
+    /// GNOME 46 takes a token that names a key's release there, but not its press, which went to
+    /// the menu.
+    private func checkScriptByKeys(_ traffic: Traffic) async throws {
+        let session = try await session()
+        let summary = try await newestRequest(session) { $0.path == "/json" && $0.port == traffic.server.port }
+        let rules = try await openRules(on: .mapLocal)
+        let window = window
+        let list = window.list
+        let editors = Set(app.scriptEditors.map { ObjectIdentifier($0) })
+        let newEditor = { self.app.scriptEditors.first { !editors.contains(ObjectIdentifier($0)) && !$0.isGone } }
+        // In front of the Rules window, after the file dialog of Add Rule ▸ Map Local….
+        try await bringToTheFront(window)
+        adw_navigation_split_view_set_show_content(window.inner, 0)
+        list.select(id: summary.id)
+        try await until("the request to be chosen", seconds: 3) { list.selected == summary.id }
+        _ = list.focusSelection()
+        try await until("its row to have the focus", seconds: 3) {
+            list.rowWidget(of: summary.id).map { row in self.focusWidget.map { window.isInside($0, row) } ?? false }
+                ?? false
+        }
+        try FakeInput.press("Menu", in: window.window)
+        try await until("the Menu key to open the request's menu", seconds: 3) { list.menu.isOpen }
+        await settle()
+        let entry = { (text: String) in
+            RulesCheckKit.descendants(of: list.menu.popover).first {
+                typeName(raw($0)) == "GtkModelButton" && stringProperty(raw($0), "text") == text
+                    && gtk_widget_get_mapped($0) != 0
+            }
+        }
+        let addRule = try present(entry("Add Rule"), "the request's menu has no Add Rule")
+        try require(gtk_widget_grab_focus(addRule) != 0, "Add Rule in the request's menu won't take the focus")
+        try FakeInput.press("Return", in: window.window)
+        var found: Widget?
+        try await until("Enter to show Add Rule's entries", seconds: 3) {
+            found = entry(RuleKind.script.addRuleTitle)
+            return found != nil
+        }
+        await settle()
+        let script = try present(found, "Add Rule has no \(RuleKind.script.addRuleTitle)")
+        try require(gtk_widget_grab_focus(script) != 0, "Add Rule ▸ Script… won't take the focus")
+        try FakeInput.hold("Return", in: window.window)
+        let held = monotonicMicroseconds()
+        do {
+            try await until("Enter to close the request's menu", seconds: 3) { !list.menu.isOpen }
+            // The Rules window, once the session has made the draft, waits for Enter.
+            try await until("Add Rule ▸ Script… to bring the Rules window forward", seconds: 3) {
+                ActivationToken.isWaitingForMenuKey || newEditor() != nil
+            }
+            // Less than half a second in all, as Reqly waits no longer for a key to go up, so on a
+            // computer too busy to get here in time, there's nothing to tell.
+            if ActivationToken.menuKeyWait(since: held, now: monotonicMicroseconds() + 100_000) != nil {
+                try require(newEditor() == nil, "the script editor opened while Enter was still down")
+                try require(
+                    gtk_window_is_active(cast(window.window)) != 0, "a window came forward while Enter was still down")
+            } else {
+                note("the request's menu took too long to close to check what waits while Enter is down")
+            }
+        } catch {
+            try? FakeInput.letGo("Return")
+            throw error
+        }
+        try FakeInput.letGo("Return")
+        try await until("Enter, let go, to open the script editor", seconds: 5) {
+            newEditor() != nil && !ActivationToken.isWaitingForMenuKey
+        }
+        let editor = try present(newEditor(), "no script editor")
+        await settle(editor.window)
+        try require(
+            gtk_window_is_active(cast(editor.window)) != 0,
+            "the new script editor isn't in front"
+                + (gtk_window_is_active(cast(rules.window)) != 0 ? ": the Rules window is, over it" : ""))
+        editor.close()
+        try await until("the script editor to close", seconds: 5) { editor.isGone }
+        await settle()
+        note("Add Rule ▸ Script… chosen by Enter: nothing came forward until Enter was up, then the editor, in front")
     }
 
     // MARK: - While editing

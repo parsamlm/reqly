@@ -143,14 +143,6 @@ extension SelfCheck {
         return try present(found, "no \(type) shows")
     }
 
-    /// Makes `window` the one you're in, as GTK tells screen readers of a focus only in that one,
-    /// and GTK's file dialog, closing, may leave none so here, with no window manager to choose.
-    private func bringToTheFront(_ window: MainWindow) async throws {
-        gtk_window_present(cast(window.window))
-        try FakeInput.focus(window.window)
-        try await until("the live window to be the one you're in") { gtk_window_is_active(cast(window.window)) != 0 }
-    }
-
     /// The words of the button with the keyboard's focus in `dialog`, which screen readers heard
     /// take it, in `heard`, as the dialog opened: GTK tells them of the focus only on a widget it
     /// has realized, and a dialog's button takes the focus before.
