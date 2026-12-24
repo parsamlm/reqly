@@ -36,8 +36,11 @@ final class App {
     /// The windows of the files opened, in the order they opened.
     private(set) var fileWindows: [MainWindow] = []
     /// Windows that belong to the live window, such as Rules, Devices and composers, which close as
-    /// it hides: see ``addSecondary(_:over:)``.
+    /// it hides: see ``addSecondary(_:belongingTo:)``.
     private(set) var secondaries: [any SecondaryWindow] = []
+    /// The window each of them belongs to, by their windows: the live window, or the Rules window
+    /// for a script editor, which goes with it.
+    private(set) var owners: [Widget: Widget] = [:]
     /// Each file window's file, to find the window that shows a file again.
     private var fileWindowFiles: [ObjectIdentifier: OpaquePointer] = [:]
     private var selfCheck: SelfCheck?
@@ -384,9 +387,9 @@ final class App {
     /// launch without files, brings it back.
     private func hideLive() {
         guard let liveWindow, liveWindow.isShowing else { return }
-        // The newest first, reading the list again each time: a window destroyed with its parent,
-        // as the script editor is with the Rules window, is freed as its parent goes, and its
-        // "destroy" takes it out of the list.
+        // The newest first, reading the list again each time: a window that goes with the one it
+        // belongs to, as the script editor goes with the Rules window, is freed as that one goes,
+        // and its "destroy" takes it out of the list.
         while let window = secondaries.last?.window {
             gtk_window_destroy(cast(window))
             secondaries.removeAll { $0.window == window }
@@ -397,13 +400,34 @@ final class App {
         }
     }
 
-    /// Keeps `secondary` until its window goes, as it closes, or as the live window hides.
-    func keepSecondary(_ secondary: any SecondaryWindow) {
+    /// Keeps `secondary`, which belongs to `owner`'s window, until its window goes: as it closes,
+    /// as the live window hides, or as its owner goes, which takes it along, as the Rules window
+    /// takes its script editors. GTK destroys a window with another only when it's transient for
+    /// that one, which a secondary window never is.
+    func keepSecondary(_ secondary: any SecondaryWindow, owner: Widget?) {
         let window = secondary.window
         secondaries.append(secondary)
+        owners[window] = owner
         connect(window, "destroy") { [weak self] in
-            self?.secondaries.removeAll { $0.window == window }
+            guard let self else { return }
+            secondaries.removeAll { $0.window == window }
+            owners[window] = nil
+            // Each is looked up again first: one that went meanwhile, with another, is freed.
+            for owned in secondaries.map(\.window) where owners[owned] == window {
+                gtk_window_destroy(cast(owned))
+            }
         }
+    }
+
+    /// Brings `window`, one of Reqly's that shows, to the front, or shows it. Behind another
+    /// Reqly window, it gets a token first, as the live window does: see ``ActivationToken``. A
+    /// window that belongs to the live window isn't transient for it, so it doesn't come along as
+    /// the live window comes forward, and comes forward by itself.
+    func bringForward(_ window: Widget) {
+        if gtk_widget_get_mapped(window) != 0, let active = activeReqlyWindow, active != window {
+            ActivationToken.handOver(to: window)
+        }
+        gtk_window_present(cast(window))
     }
 
     /// The Reqly window in front, the live window or a file's, or the live window when none of

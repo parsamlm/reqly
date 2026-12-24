@@ -7,7 +7,7 @@ import Presentation
 import ReqlyModel
 
 extension SelfCheck {
-    /// The script editor, over the Rules window: an example, the check with its line, Try It,
+    /// The script editor, the Rules window's: an example, the check with its line, Try It,
     /// typing and undo, find, Escape, its keys and sizes; then scripts through Reqly, one that
     /// changes a request and a response, and one that fails.
     static let scriptsParts: [Part] = [
@@ -120,15 +120,14 @@ extension SelfCheck {
 
     // MARK: - The window
 
-    /// Add Rule on Scripts' page: "New Script", a window of its own over the Rules window, not
-    /// modal, at its size; the starter code, checked; the match's placeholders; the examples'
-    /// titles; the Script Reference, its icon in the theme; the names screen readers hear.
+    /// Add Rule on Scripts' page: "New Script", a window of its own that belongs to the Rules
+    /// window, not modal, at its size; the starter code, checked; the match's placeholders; the
+    /// examples' titles; the Script Reference, its icon in the theme; the names screen readers hear.
     private func checkScriptWindow() async throws {
         let (rules, editor) = try await newScriptEditor()
         let title = string(gtk_window_get_title(cast(editor.window))) ?? ""
         try require(title == "New Script", "the editor's title is “\(title)”")
-        try require(
-            gtk_window_get_transient_for(cast(editor.window)) == rules.window, "the editor isn't over the Rules window")
+        try require(belongs(editor.window, to: rules.window), "the editor doesn't belong to the Rules window")
         try require(gtk_window_get_modal(cast(editor.window)) == 0, "the editor is modal")
         try require(typeName(raw(editor.window)) == "AdwWindow", "the editor is a \(typeName(raw(editor.window)))")
         let wanted = ScriptWords.openingSize(within: MainWindow.workArea())
@@ -183,7 +182,7 @@ extension SelfCheck {
         }
         try await picturesInBothStyles("script-editor", of: editor.window, settling: editor.window)
         note(
-            "the editor: “\(title)”, an AdwWindow over the Rules window, not modal, \(width) × \(height); "
+            "the editor: “\(title)”, an AdwWindow of the Rules window's, not modal, \(width) × \(height); "
                 + "the starter, “No problems”; \(titles.count) examples; the reference; names for screen readers")
         editor.close()
         try await until("the editor to close") { editor.isGone }
@@ -408,7 +407,7 @@ extension SelfCheck {
                 + "\(height) px high; the longest time between frames \(longest) ms")
     }
 
-    /// Add Rule ▸ Script… on a live request: the editor over the Rules window, its match from the
+    /// Add Rule ▸ Script… on a live request: the Rules window's editor, its match from the
     /// request, Try It On on that request.
     private func checkScriptFromARequest(_ traffic: Traffic) async throws {
         let session = try await session()
@@ -423,15 +422,14 @@ extension SelfCheck {
         let editor = try present(found, "no script editor")
         defer { editor.close() }
         let rules = try present(app.rulesWindow, "no Rules window")
-        try require(
-            gtk_window_get_transient_for(cast(editor.window)) == rules.window, "the editor isn't over the Rules window")
+        try require(belongs(editor.window, to: rules.window), "the editor doesn't belong to the Rules window")
         try require(
             RulesCheckKit.text(editor.hostEntry) == "127.0.0.1:\(traffic.server.port)"
                 && RulesCheckKit.text(editor.pathEntry) == "/json",
             "the script's match isn't the request's")
         try await until("Try It On to offer the request", seconds: 10) { editor.trialRequest == summary.id }
         try require(rules.kind == .script, "the Rules window shows \(rules.kind)")
-        note("Add Rule ▸ Script…: over the Rules window on Scripts, its match the request's, Try It On on it")
+        note("Add Rule ▸ Script…: the Rules window's, on Scripts, its match the request's, Try It On on it")
     }
 
     /// While the editor is open, new requests join the match count and Try It On, newest first,

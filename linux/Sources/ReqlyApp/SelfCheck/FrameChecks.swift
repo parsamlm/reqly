@@ -440,13 +440,15 @@ extension SelfCheck {
         await settle()
     }
 
-    /// A window that belongs to the live window, as Rules, Devices and composers do: over it, found
+    /// A window that belongs to the live window, as Rules, Devices and composers do: not
+    /// transient for it, which would keep it over the live window as that one comes forward, found
     /// by its type, closed by Ctrl+W, but not while a dialog shows over it, and closed as the live
-    /// window hides.
+    /// window hides. One that belongs to it in turn, as the script editor belongs to the Rules
+    /// window, goes with it.
     private func checkSecondaryWindow(_ window: MainWindow) async throws {
-        func open() async throws -> FrameTestWindow {
+        func open(belongingTo owner: Widget? = nil) async throws -> FrameTestWindow {
             let made = FrameTestWindow(app: app)
-            app.addSecondary(made)
+            app.addSecondary(made, belongingTo: owner)
             gtk_window_present(cast(made.window))
             try await until("the window to show") { gtk_widget_get_mapped(made.window) != 0 }
             await settle(made.window)
@@ -454,8 +456,7 @@ extension SelfCheck {
         }
         let first = try await open()
         try require(secondaries(FrameTestWindow.self).count == 1, "the live window's windows don't have it")
-        try require(
-            gtk_window_get_transient_for(cast(first.window)) == window.window, "the window isn't over the live window")
+        try require(belongs(first.window, to: window.window), "the window doesn't belong to the live window")
         // With a body, as Reqly's own alerts have: libadwaita 1.7 and 1.9 warn that an alert with
         // only a heading doesn't fit as it opens in a window 360 px tall or shorter, such as this one.
         let dialog = adw_alert_dialog_new("A Question", "Ctrl+W leaves the window open until it's answered.")!
@@ -469,19 +470,27 @@ extension SelfCheck {
         await settle(first.window)
         try FakeInput.press("Control_L", "w", in: first.window)
         try await until("Ctrl+W to close the window") { self.secondaries(FrameTestWindow.self).isEmpty }
-        note("a window of the live window's: over it, Ctrl+W waits behind its dialog, then closes it")
+        note("a window of the live window's: not transient for it, Ctrl+W waits behind its dialog, then closes it")
+        // Closing a window closes the one that belongs to it, as closing the Rules window closes
+        // its script editors.
+        let owner = try await open()
+        let owned = try await open(belongingTo: owner.window)
+        let closed = [owner.window, owned.window]
+        try require(belongs(owned.window, to: owner.window), "the window doesn't belong to the one it was opened for")
+        gtk_window_close(cast(owner.window))
+        try await until("the window that belongs to the closed one to close") {
+            self.secondaries(FrameTestWindow.self).isEmpty
+        }
+        try require(closed.allSatisfy { app.owners[$0] == nil }, "the closed windows still have their owners")
+        note("closing a window of the live window's closed the one that belongs to it")
         // A file's window shows meanwhile, so hiding the live window doesn't quit.
         app.open([try Self.macSession()])
         try await until("Mac 1.0.reqly's window") { app.fileWindows.first?.list.total ?? 0 > 0 }
         let file = try present(app.fileWindows.first, "there's no file window")
-        // And one over it that goes with it, as the script editor goes with the Rules window: its
-        // parent's going frees it, so hiding the live window must not destroy it again.
+        // And one that belongs to it and goes with it, as the script editor goes with the Rules
+        // window: its owner's going frees it, so hiding the live window must not destroy it again.
         let parent = try await open()
-        let child = FrameTestWindow(app: app)
-        app.addSecondary(child, over: parent.window)
-        gtk_window_set_destroy_with_parent(cast(child.window), 1)
-        gtk_window_present(cast(child.window))
-        try await until("the window over the window to show") { gtk_widget_get_mapped(child.window) != 0 }
+        let child = try await open(belongingTo: parent.window)
         let destroyed = DestroyCount()
         for made in [parent, child] {
             connect(made.window, "destroy") { destroyed.count += 1 }
@@ -497,7 +506,7 @@ extension SelfCheck {
         app.closeWindow(file)
         try await until("the file's window to close") { app.fileWindows.isEmpty }
         await settle()
-        note("hiding the live window closes its windows, one that goes with its parent once")
+        note("hiding the live window closes its windows, one that goes with its owner once")
     }
 
     /// The live window's banners say their words to screen readers once, as they show, and again

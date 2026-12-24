@@ -6,8 +6,23 @@ import GtkBinding
 // device that waits asks, which the live window's banner, a toast or the notification opens with
 // Review….
 
+extension App {
+    /// Devices: the Devices window, brought to the front while it's open, which it is only while
+    /// the live window shows, or else made, with the live window shown first. Not both brought
+    /// forward, as Show Rules isn't: see ``showRules(on:)``. While Reqly quits, nothing.
+    func showDevices() {
+        guard !isQuitting else { return }
+        if let devices = devicesWindow {
+            devices.present()
+        } else {
+            presentLive()?.showDevices()
+        }
+    }
+}
+
 extension MainWindow {
-    /// Devices, with the live window shown: the Devices window, made the first time, over it.
+    /// Devices, with the live window shown: the Devices window, made the first time, which
+    /// belongs to it.
     func showDevices() {
         if let devices = app.devicesWindow {
             devices.present()

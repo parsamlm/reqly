@@ -15,8 +15,8 @@ extension SelfCheck {
     /// core's curl command and Shift+Ctrl+C the URL; Copy Response Body copies text, a picture, or
     /// hex; from a file's window, with the live window hidden, Resend sends the file's request
     /// through the live session, and shows the live window, its new row selected, and Edit and
-    /// Resend… opens a composer over it; an encrypted connection copies its URL, and offers no
-    /// Resend. GTK warns of nothing meanwhile.
+    /// Resend… opens a composer that belongs to it; an encrypted connection copies its URL, and
+    /// offers no Resend. GTK warns of nothing meanwhile.
     func checkResend() async throws {
         let window = window
         try await closeLeftovers()
@@ -153,7 +153,7 @@ extension SelfCheck {
 
     /// From a file's window, with the live window hidden: Resend sends the file's request through
     /// the live session, shows the live window, and selects its new row there; Edit and Resend…
-    /// opens a composer over the live window.
+    /// opens a composer of the live window's.
     private func checkResendingFromAFile(_ forecast: ExchangeSummary, in window: MainWindow) async throws {
         let session = try await session()
         let file = try scratchFolder("resend").appending(path: "Resend.reqly")
@@ -185,14 +185,13 @@ extension SelfCheck {
         }
         let composer = try present(secondaries(ComposerWindow.self).first, "Edit and Resend… opened no composer")
         try require(
-            gtk_window_get_transient_for(cast(composer.window)) == window.window
-                && composer.draft.url == forecast.url?.absoluteString,
-            "the file's Edit and Resend… composer isn't over the live window, at its URL")
+            belongs(composer.window, to: window.window) && composer.draft.url == forecast.url?.absoluteString,
+            "the file's Edit and Resend… composer doesn't belong to the live window, at its URL")
         try FakeInput.press("Control_L", "w", in: composer.window)
         try await until("the composer to close") { self.secondaries(ComposerWindow.self).isEmpty }
         app.closeWindow(opened)
         try await until("the file's window to close") { self.app.fileWindows.isEmpty }
-        note("from a file's window: Resend shows the live window, its new row selected; Edit and Resend… over it")
+        note("from a file's window: Resend shows the live window, its new row selected; Edit and Resend… for it")
     }
 
     /// An encrypted connection, in Mac 1.0.reqly's window: Copy URL copies its address, and its row's

@@ -11,7 +11,7 @@ extension SelfCheck {
         Part(name: "composer", seconds: 150) { try await $0.checkComposer() }
     ]
 
-    /// New Request opens a composer over the live window, "New Request", at "https://"; an ftp://
+    /// New Request opens a composer of the live window's, "New Request", at "https://"; an ftp://
     /// URL's problem shows under it, and screen readers hear it; a POST with a header sent and one
     /// switched off, and a body, goes to the test server through the live session, recorded there
     /// as Reqly's, and its details show in the response's page, with its status said; a body that
@@ -41,7 +41,7 @@ extension SelfCheck {
         _ = try await emptyTheList()
     }
 
-    /// The composer New Request opens, over the live window, with the keyboard's focus in its URL.
+    /// The composer New Request opens, the live window's, with the keyboard's focus in its URL.
     private func openNewRequest(_ window: MainWindow) async throws -> ComposerWindow {
         try await closeLeftovers()
         activate("new-request")
@@ -56,9 +56,7 @@ extension SelfCheck {
         let entry = composer.urlEntry
         let isInURL = focus.map { $0 == entry || gtk_widget_is_ancestor($0, entry) != 0 } ?? false
         let response = string(gtk_stack_get_visible_child_name(cast(composer.responseStack))) ?? ""
-        try require(
-            gtk_window_get_transient_for(cast(composer.window)) == window.window,
-            "the composer isn't over the live window")
+        try require(belongs(composer.window, to: window.window), "the composer doesn't belong to the live window")
         try require(
             title == "New Request" && url == "https://" && composer.method == "GET" && isInURL,
             "the composer is “\(title)”, \(composer.method) \(url), \(isInURL ? "" : "not ")focused in its URL")
@@ -205,7 +203,7 @@ extension SelfCheck {
         throw Failure("request #\(id.rawValue) wasn't answered within 5 s")
     }
 
-    /// A composer on `draft`, as Edit and Resend… opens one, over the live window.
+    /// A composer on `draft`, as Edit and Resend… opens one, the live window's.
     private func openComposer(_ draft: RequestDraft) async throws -> ComposerWindow {
         let composer = ComposerWindow(app: app, draft: draft)
         app.addSecondary(composer)

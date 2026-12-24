@@ -74,9 +74,7 @@ extension SelfCheck {
         await settle(rules.window)
         let title = string(gtk_window_get_title(cast(rules.window))) ?? ""
         try require(title == "Rules", "the Rules window's title is “\(title)”")
-        try require(
-            gtk_window_get_transient_for(cast(rules.window)) == window.window,
-            "the Rules window isn't over the live window")
+        try require(belongs(rules.window, to: window.window), "the Rules window doesn't belong to the live window")
         let kinds = RulesCheckKit.words(in: rules.kindList)
         try require(kinds == RuleKind.allCases.map(\.title), "the Rules window's kinds are \(kinds)")
         try require(rules.kind == .breakpoint, "the Rules window opened on \(rules.kind)")
@@ -91,7 +89,7 @@ extension SelfCheck {
         rules.choose(.breakpoint, showingPage: true)
         await settle(rules.window)
         try await picturesInBothStyles("rules", of: rules.window, settling: rules.window)
-        note("the Rules window: “\(title)”, over the live window, \(kinds.joined(separator: ", "))")
+        note("the Rules window: “\(title)”, the live window's, \(kinds.joined(separator: ", "))")
     }
 
     /// Turning on a kind with no rules opens the Rules window on it, from the Rules menu's switch;
@@ -333,7 +331,7 @@ extension SelfCheck {
         try require(
             model.rules?.set.rules.contains { $0.kind == .breakpoint } == false, "Escape saved the breakpoint")
 
-        // Scripts have an editor of their own, a window over the Rules window: the scripts part
+        // Scripts have an editor of their own, a window of the Rules window's: the scripts part
         // checks it.
         let scripts = try await openRules(on: .script)
         emit(raw(scripts.addButton), "clicked")
@@ -605,8 +603,8 @@ extension SelfCheck {
         try await until("the Rules window to close") { self.app.rulesWindow == nil }
         await settle()
         try FakeInput.press("Control_L", "Alt_L", "r", in: file.window)
-        try await until("Ctrl+Alt+R in a file's window to show Rules over the live window") {
-            self.app.rulesWindow.map { gtk_window_get_transient_for(cast($0.window)) == self.window.window } ?? false
+        try await until("Ctrl+Alt+R in a file's window to show the live window's Rules window") {
+            self.app.rulesWindow.map { self.belongs($0.window, to: self.window.window) } ?? false
         }
         await settle()
         let fileSession = try present(file.model.session, "the file has no session")

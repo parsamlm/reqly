@@ -80,6 +80,13 @@ final class SelfCheck {
     func secondaries<Window: SecondaryWindow>(_ type: Window.Type) -> [Window] {
         app.secondaries.compactMap { $0 as? Window }
     }
+
+    /// Whether `window` belongs to `owner`, as the live window's windows do, and the script editor
+    /// to the Rules window, without being transient for it or anything else, which would keep it
+    /// above `owner` as `owner` comes forward.
+    func belongs(_ window: Widget, to owner: Widget) -> Bool {
+        app.owners[window] == owner && gtk_window_get_transient_for(cast(window)) == nil
+    }
     /// The window whose frames ``settle()`` and ``atFrameEnd(_:)`` count: the live window, or the
     /// first file's in a run started with files.
     private var paintedWindow: MainWindow? { app.liveWindow ?? app.fileWindows.first }

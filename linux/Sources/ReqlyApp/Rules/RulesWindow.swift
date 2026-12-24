@@ -12,7 +12,7 @@ import ReqlyModel
 /// Up to 640 sp, the kinds and the page fold into one, the page pushed over the kinds as you choose
 /// one, as GNOME's narrow windows go.
 ///
-/// It belongs to the live window, over it, never blocking it, so you can add rules from requests
+/// It belongs to the live window, beside it, never blocking it, so you can add rules from requests
 /// while it's open, as on the Mac and Windows; it closes as the live window hides. Its rule editors
 /// are dialogs over it, one at a time. Every change goes to the live session at once, which saves
 /// the rules file, and the window shows the rules as the app's model has them.
@@ -187,7 +187,7 @@ final class RulesWindow: SecondaryWindow {
     /// Shows the window, or brings it to the front.
     func present() {
         guard !isClosed else { return }
-        gtk_window_present(cast(window))
+        app.bringForward(window)
     }
 
     /// The live session, once it's open.

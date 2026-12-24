@@ -6,11 +6,6 @@ import ReqlyModel
 // kinds' switches ask.
 
 extension MainWindow {
-    /// Show Rules, with the live window shown: the Rules window.
-    func showRules() {
-        app.showRules()
-    }
-
     /// Add Rule ▸ `kind`, on `summary`'s request: a new rule of that kind that matches it, in the
     /// live session, with the live window shown, from whichever window's session the request is
     /// in. A file's request gives the draft its host, path and method, but not itself, which the
@@ -42,19 +37,23 @@ extension App {
         secondaries.lazy.compactMap { $0 as? RulesWindow }.first
     }
 
-    /// Shows the Rules window over the live window, which shows first, made the first time, on
-    /// `kind` when one is asked for, its page pushed over the kinds when they've folded into one.
-    /// While Reqly quits, nothing.
+    /// Shows the Rules window, on `kind` when one is asked for, its page pushed over the kinds
+    /// when they've folded into one: brought to the front while it's open, which it is only while
+    /// the live window shows, or else made, with the live window shown first. Not both brought
+    /// forward: GNOME lets a window take the focus only with a token from the window that has it,
+    /// which, once the live window has come forward, the Rules window couldn't get. While Reqly
+    /// quits, nothing.
     @discardableResult
     func showRules(on kind: RuleKind? = nil) -> RulesWindow? {
-        guard presentLive() != nil else { return nil }
-        let rules =
-            rulesWindow
-            ?? {
-                let made = RulesWindow(app: self)
-                addSecondary(made)
-                return made
-            }()
+        guard !isQuitting else { return nil }
+        let rules: RulesWindow
+        if let open = rulesWindow {
+            rules = open
+        } else {
+            guard presentLive() != nil else { return nil }
+            rules = RulesWindow(app: self)
+            addSecondary(rules)
+        }
         if let kind {
             rules.choose(kind, showingPage: true)
         }

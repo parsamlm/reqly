@@ -169,7 +169,7 @@ extension MainWindow {
         (error as? Problem)?.message ?? error.localizedDescription
     }
 
-    /// A composer on `draft`, over the live window, shown first.
+    /// A composer on `draft`, which belongs to the live window, shown first.
     private func openComposer(_ draft: RequestDraft) {
         guard app.presentLive() != nil else { return }
         let composer = ComposerWindow(app: app, draft: draft)

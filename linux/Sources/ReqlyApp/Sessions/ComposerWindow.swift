@@ -5,8 +5,8 @@ import Foundation
 import GtkBinding
 import ReqlyModel
 
-/// New Request, and Edit and Resend…: a window for one draft, over the live window, as the Mac's
-/// composer windows are. Beside each other, or one over the other up to 760 sp:
+/// New Request, and Edit and Resend…: a window for one draft, which belongs to the live window, as
+/// the Mac's composer windows are. Beside each other, or one over the other up to 760 sp:
 ///
 /// - "Request": the method, the URL, monospace, starting as "https://", and Send, linked, with
 ///   what's wrong with the URL under them, in red; the headers, each with a check that sends it,

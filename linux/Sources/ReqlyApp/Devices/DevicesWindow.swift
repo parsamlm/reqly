@@ -8,7 +8,7 @@ import LinuxApps
 
 /// The Devices window, as the Mac's, without its simulators: Phones and Tablets, and Android
 /// Emulators, two pages under a view switcher in the header bar, which goes to a bar at the
-/// window's bottom when it's narrower than 550 sp. It belongs to the live window, over it and
+/// window's bottom when it's narrower than 550 sp. It belongs to the live window, beside it and
 /// closed as it hides, and works on the live session. While the Phones and Tablets page shows,
 /// the devices and this computer's addresses are read again every 5 s, as it may join another
 /// network; while the Android Emulators page shows, adb is asked again every 10 s, as an emulator
@@ -151,7 +151,7 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
         if let page {
             adw_view_stack_set_visible_child_name(stack, page.rawValue)
         }
-        gtk_window_present(cast(window))
+        app.bringForward(window)
     }
 
     /// The page that shows.

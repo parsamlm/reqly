@@ -7,10 +7,10 @@ import GtkBinding
 import Presentation
 import ReqlyModel
 
-/// The script editor (gnome-design §4.4): a window of its own, "New Script" or "Edit Script", over
-/// the Rules window but never blocking it, so the live window's requests stay in reach. It opens at
-/// 860×720, as the Mac's sheet, or smaller than the screen, and goes down to 360×294. One per rule:
-/// Edit… brings it forward, and deleting the rule closes it.
+/// The script editor (gnome-design §4.4): a window of its own, "New Script" or "Edit Script", that
+/// belongs to the Rules window and goes with it, but never blocks it, so the live window's requests
+/// stay in reach. It opens at 860×720, as the Mac's sheet, or smaller than the screen, and goes
+/// down to 360×294. One per rule: Edit… brings it forward, and deleting the rule closes it.
 ///
 /// The header bar has Cancel and Save, an Examples menu with the Mac's six, and the Script
 /// Reference in a popover. Under it, the requests the script matches: Name, whose placeholder is
@@ -109,7 +109,6 @@ final class ScriptEditor: SecondaryWindow {
         let size = ScriptWords.openingSize(within: MainWindow.workArea())
         gtk_window_set_default_size(cast(window), Int32(size.width), Int32(size.height))
         gtk_widget_set_size_request(window, 360, 294)
-        gtk_window_set_destroy_with_parent(cast(window), 1)
 
         // The header bar: Cancel; Save, the Script Reference and the examples.
         header = adw_header_bar_new()
@@ -369,7 +368,7 @@ final class ScriptEditor: SecondaryWindow {
     /// Shows the window, or brings it to the front.
     func present() {
         guard !isGone else { return }
-        gtk_window_present(cast(window))
+        app.bringForward(window)
     }
 
     /// Closes the window, dropping what you changed.
