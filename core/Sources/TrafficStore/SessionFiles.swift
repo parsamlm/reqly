@@ -74,7 +74,7 @@ extension TrafficStore {
         do {
             let databaseURL = folder.appending(path: "traffic.sqlite")
             try FileManager.default.copyItem(at: file, to: databaseURL)
-            try? FileManager.default.setAttributes(writableCopy, ofItemAtPath: databaseURL.path(percentEncoded: false))
+            makeWritable(databaseURL.path(percentEncoded: false))
             try await checkSessionFile(at: databaseURL)
             let store = try TrafficStore(directory: folder, limits: limits, lock: lock)
             try await store.rebuildSearchIndex()
@@ -114,17 +114,18 @@ extension TrafficStore {
         return store
     }
 
-    /// What makes the session's copy of a file its own to change. Copying keeps the file's mode,
-    /// on Windows its read-only attribute, which stands for the mode's write bit there, and on the
-    /// Mac whether it's locked. But SQLite writes to the copy as the session opens it, so a file
-    /// that's read-only to you, such as one saved over a read-only file, which stays so, couldn't
-    /// be opened. Should this fail, opening says what SQLite couldn't do, as before.
-    private static var writableCopy: [FileAttributeKey: Any] {
+    /// Makes the session's copy of a file, at `path`, its own to change. Copying keeps the file's
+    /// mode, on Windows its read-only attribute, which stands for the mode's write bit there, and
+    /// on the Mac whether it's locked. But SQLite writes to the copy as the session opens it, so a
+    /// file that's read-only to you, such as one saved over a read-only file, which stays so,
+    /// couldn't be opened. The lock comes off first, by itself, as a locked file's mode can't
+    /// change, and a volume with no locks refuses to say so, which mustn't keep the mode as it is.
+    /// Should this fail, opening says what SQLite couldn't do, as before.
+    private static func makeWritable(_ path: String) {
         #if canImport(Darwin)
-            return [.posixPermissions: 0o600, .immutable: false]
-        #else
-            return [.posixPermissions: 0o600]
+            try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: path)
         #endif
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
     }
 
     /// Checks that the file is a session this Reqly can open, before anything changes it.

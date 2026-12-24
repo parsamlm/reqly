@@ -211,8 +211,8 @@ import Testing
         try Data(String(repeating: "An older, longer file. ", count: 400).utf8).write(to: url)
         #if !os(Windows)
             try FileManager.default.setAttributes([.posixPermissions: 0o640], ofItemAtPath: path)
+            let before = try FileManager.default.attributesOfItem(atPath: path)
         #endif
-        let before = try FileManager.default.attributesOfItem(atPath: path)
         let writer = try HARWriter(
             url: url, options: HARWriter.Options(), creatorVersion: "1.0", intoExistingFile: true)
         try writer.append(forecast())

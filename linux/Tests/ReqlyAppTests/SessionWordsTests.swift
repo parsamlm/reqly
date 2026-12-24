@@ -120,13 +120,18 @@ import Testing
     /// The copy an export writes into starts empty, with the old file's mode, so it's never
     /// readable by more people than the old file while it's written, yet always yours to write,
     /// and with the old file's group when it's one you may give; a new file's copy gets the
-    /// umask's, as HARWriter's own file did. A copy that's there already isn't made again.
+    /// umask's, as HARWriter's own file did. A copy that's there already isn't made again. The
+    /// umask may take more away, and other tests in this process change it for a moment as they
+    /// run, so a mode is checked for what it mustn't have and what it must.
     @Test func makesTheCopyAsPrivateAsTheOldFile() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "reqly-beside-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let mask = umask(0o022)
-        umask(mask)
+        // No more than `most`, and yours to read and write.
+        func hasAtMost(_ most: mode_t, _ file: URL) -> Bool {
+            let mode = status(of: file).st_mode & 0o777
+            return mode & ~most == 0 && mode & 0o600 == 0o600
+        }
         func status(of file: URL) -> stat {
             var info = stat()
             #expect(stat(file.path, &info) == 0)
@@ -138,14 +143,14 @@ import Testing
             #expect(chmod(target.path, old) == 0)
             let copy = BesideTheFile.copy(for: target)
             try BesideTheFile.make(copy, for: target)
-            #expect(status(of: copy).st_mode & 0o777 == made & ~mask)
+            #expect(hasAtMost(made, copy), "\(String(status(of: copy).st_mode & 0o777, radix: 8))")
             #expect(try Data(contentsOf: copy).isEmpty)
             #expect(throws: (any Error).self) { try BesideTheFile.make(copy, for: target) }
         }
         let fresh = folder.appending(path: "Fresh.har")
         let copy = BesideTheFile.copy(for: fresh)
         try BesideTheFile.make(copy, for: fresh)
-        #expect(status(of: copy).st_mode & 0o777 == 0o666 & ~mask)
+        #expect(hasAtMost(0o666, copy), "\(String(status(of: copy).st_mode & 0o777, radix: 8))")
 
         if let group = Self.anotherGroup {
             let shared = folder.appending(path: "Shared.har")
