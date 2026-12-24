@@ -54,7 +54,7 @@ final class App {
     private var closingFiles: [ObjectIdentifier: (session: SessionModel, close: Task<Void, Never>)] = [:]
     /// The session bus's shared connection, which GApplication uses too, kept for as long as
     /// Reqly runs, with its filter.
-    private var sessionBus: OpaquePointer?
+    private(set) var sessionBus: OpaquePointer?
     /// Reqly's client of your session manager, where there's one.
     private var sessionClient: SessionManagerClient?
     /// What `run` returns when GApplication itself has nothing to report: 1 once the self-check
@@ -64,6 +64,10 @@ final class App {
     /// notifications sent for it, or a test run's log lines in their place: see ``Attention``.
     var attended: Set<String> = []
     var notified: [Attention] = []
+    /// Who sends the notifications, chosen as the first is sent, and the desktop's server, where
+    /// Reqly sends to it itself: see ``NotificationServer``.
+    var notificationServer: NotificationServer?
+    var desktopNotifications: DesktopNotifications?
 
     init(options: Options) {
         self.options = options

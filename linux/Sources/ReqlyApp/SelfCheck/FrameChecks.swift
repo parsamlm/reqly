@@ -305,7 +305,8 @@ extension SelfCheck {
     /// Wayland wants: here on the X screen, where GTK and GLib must take the calls without a word,
     /// though only Wayland's display keeps the token. The file's window comes back to the front. A
     /// notification's action, run as the desktop runs it, brings the live window forward with the
-    /// desktop's own token, which GtkApplication gives the display: none is asked for.
+    /// desktop's own token, which GtkApplication gives the display: none is asked for. So does a
+    /// notification Reqly sends to the desktop's server itself: see ``checkDesktopNotifications``.
     private func checkLiveTrafficInFront(_ window: MainWindow, from file: MainWindow) async throws {
         gtk_window_present(cast(file.window))
         try await until("the file's window in front") { gtk_window_is_active(cast(file.window)) != 0 }
@@ -354,6 +355,110 @@ extension SelfCheck {
         gtk_window_present(cast(file.window))
         try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
         await settle()
+        try await checkDesktopNotifications(window, from: file)
+    }
+
+    /// Reqly's notifications where nobody serves GTK's, as on Plasma, Cinnamon and Xfce, sent to a
+    /// stand-in for the desktop's org.freedesktop.Notifications server, on a D-Bus of its own:
+    /// each from Reqly, by its name and desktop entry, with its default action, of normal
+    /// urgency, a paused request's until it's answered and a device's as long as the desktop's
+    /// others. Clicked, with Plasma's token first, the live window comes to the front from behind
+    /// the file's, the token kept on the display and none asked for. Each is closed as it's
+    /// withdrawn, even once it has expired, but not once you've dismissed it.
+    private func checkDesktopNotifications(_ window: MainWindow, from file: MainWindow) async throws {
+        let bus = try await ChildServer.bus(in: try scratchFolder("notifications"), activatable: [])
+        defer { bus.kill() }
+        let server = try NotificationsStandIn(address: bus.firstLine)
+        defer { server.stop() }
+        let connection = try NotificationsStandIn.connect(to: bus.firstLine)
+        defer {
+            g_dbus_connection_close_sync(connection, nil, nil)
+            g_object_unref(raw(connection))
+        }
+        let appID = string(g_application_get_application_id(cast(app.application))) ?? App.id
+        let notifications = DesktopNotifications(connection: connection, desktopEntry: appID) { [app] attention in
+            app.runNotificationAction(attention)
+        }
+        // Sends `attention`'s, and gives what the server got, once Reqly has its answer.
+        func sent(_ attention: Attention) async throws -> NotificationsStandIn.Notified {
+            notifications.send(attention)
+            try await until("\(attention.id)'s notification at the server", seconds: 5) {
+                notifications.serverID(of: attention.id) != nil
+            }
+            let id = notifications.serverID(of: attention.id)
+            return try present(server.notified.last { $0.id == id }, "the server has no \(attention.id)")
+        }
+
+        // A paused request's, clicked once its request has gone on.
+        let paused = Attention(.paused(ExchangeID(rawValue: .max), breakpoint: "API", message: "GET to 127.0.0.1"))
+        let pausedSent = try await sent(paused)
+        try require(pausedSent.appName == "Reqly", "the notification is from \(pausedSent.appName), not Reqly")
+        try require(
+            pausedSent.desktopEntry == appID,
+            "the notification's desktop entry is \(pausedSent.desktopEntry ?? "none")")
+        try require(
+            pausedSent.summary == paused.title && pausedSent.body == paused.body,
+            "the notification says \(pausedSent.summary): \(pausedSent.body)")
+        try require(pausedSent.actions == ["default", ""], "the notification's actions are \(pausedSent.actions)")
+        let urgency = pausedSent.urgency.map { String($0) } ?? "none"
+        try require(pausedSent.urgency == 1, "the notification's urgency is \(urgency), not normal")
+        try require(pausedSent.timeout == 0, "a paused request's notification goes after \(pausedSent.timeout) ms")
+        // Plasma's token, here as an X11 startup ID with X's time now, as GDK takes it.
+        typealias Time = @convention(c) (OpaquePointer?) -> UInt32
+        typealias StartupID = @convention(c) (OpaquePointer?) -> UnsafePointer<CChar>?
+        let display = gtk_widget_get_display(file.window)
+        let surface: OpaquePointer? = gtk_native_get_surface(cast(file.window)).map { cast($0) }
+        let time = Newer.lookup("gdk_x11_get_server_time", as: Time.self).map { $0(surface) } ?? 0
+        let token = "reqly-self-check-notification_TIME\(time)"
+        let asked = ActivationToken.asked
+        server.click(pausedSent.id, token: token)
+        try await until("the notification's click to bring the live window to the front") {
+            gtk_window_is_active(cast(window.window)) != 0
+        }
+        let asks = ActivationToken.asked - asked
+        try require(asks == 0, "the notification's click asked for \(asks) tokens, not the desktop's")
+        if typeName(raw(display)) == "GdkX11Display",
+            let startupID = Newer.lookup("gdk_x11_display_get_startup_notification_id", as: StartupID.self)
+        {
+            let kept = string(startupID(display))
+            try require(kept == token, "the display keeps \(kept ?? "no token"), not the click's \(token)")
+        }
+        notifications.withdraw(paused.id)
+        try await until("the paused request's notification to close", seconds: 5) {
+            server.closed.contains(pausedSent.id)
+        }
+        gtk_window_present(cast(file.window))
+        try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
+        await settle()
+
+        // A device's, which expires, then is withdrawn: Plasma's list keeps it until it's closed.
+        let device = Attention(deviceWaiting: "self-check", address: "192.0.2.1")
+        let deviceSent = try await sent(device)
+        try require(
+            deviceSent.timeout == -1, "a device's notification goes after \(deviceSent.timeout) ms, not the desktop's")
+        try require(deviceSent.urgency == 1 && deviceSent.desktopEntry == appID, "the device's notification's hints")
+        var heard = notifications.heard
+        server.close(deviceSent.id, reason: 1)
+        try await until("the server's word that it expired", seconds: 5) { notifications.heard > heard }
+        notifications.withdraw(device.id)
+        try await until("the expired notification to close", seconds: 5) { server.closed.contains(deviceSent.id) }
+
+        // One you dismissed, withdrawn: not closed again, as the next one's close comes after it would.
+        let dismissed = Attention(.paused(ExchangeID(rawValue: UInt64.max - 1), breakpoint: "API", message: ""))
+        let dismissedSent = try await sent(dismissed)
+        heard = notifications.heard
+        server.close(dismissedSent.id, reason: 2)
+        try await until("the server's word that it was dismissed", seconds: 5) { notifications.heard > heard }
+        notifications.withdraw(dismissed.id)
+        let last = Attention(.paused(ExchangeID(rawValue: UInt64.max - 2), breakpoint: "API", message: ""))
+        let lastSent = try await sent(last)
+        notifications.withdraw(last.id)
+        try await until("the last notification to close", seconds: 5) { server.closed.contains(lastSent.id) }
+        try require(!server.closed.contains(dismissedSent.id), "the notification you dismissed was closed again")
+        note(
+            "the desktop's notification server: from Reqly with its desktop entry, a paused request's until it's "
+                + "answered; clicked with a token, the live window came forward with it, none asked; each closed as "
+                + "withdrawn, an expired one too, a dismissed one not again")
     }
 
     /// Show Live Traffic chosen by Enter in the file window's main menu: nothing's asked for, and

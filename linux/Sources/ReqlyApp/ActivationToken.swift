@@ -53,6 +53,29 @@ enum ActivationToken {
         }
     }
 
+    /// Keeps `token`, which the desktop sent as you clicked one of Reqly's notifications, for the
+    /// window presented next, as GtkApplication keeps a launch's: on Wayland as the display's
+    /// activation token, and on X11 as its startup ID. GDK takes the time after "_TIME" in an X11
+    /// startup ID as your last click's, and none in its place as no time at all, which X11's
+    /// desktops would refuse a window's request for the focus with, so X11's is kept only with one.
+    static func keep(_ token: String) {
+        guard let display = gdk_display_get_default() else { return }
+        let backend = typeName(raw(display))
+        let function: String
+        if backend == "GdkWaylandDisplay" {
+            function = "gdk_wayland_display_set_startup_notification_id"
+        } else if backend == "GdkX11Display", token.contains("_TIME") {
+            function = "gdk_x11_display_set_startup_notification_id"
+        } else {
+            return
+        }
+        // Each backend's own, which isn't in the headers the app is built against.
+        typealias Keep = @convention(c) (OpaquePointer?, UnsafePointer<CChar>?) -> Void
+        if let keep = Newer.lookup(function, as: Keep.self) {
+            keep(display, token)
+        }
+    }
+
     // MARK: - A main menu's entry chosen by a key
 
     /// The key that went down last in a main menu, by its keycode, while it's down, and when it
