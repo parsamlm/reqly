@@ -10,6 +10,10 @@ import GtkBinding
 //   dialog that's open. Settings and Set Up HTTPS… are kept, and open again.
 // - GTK gives the focus to nothing when the widget that has it turns insensitive, as Continue and
 //   Remove Certificate… do while Reqly works.
+//
+// And screen readers can hear nothing of a dialog as it opens: the widget it focuses, such as an
+// alert's default button or Export…, takes the focus before GTK has realized it, and GTK tells
+// screen readers of a focus only on a realized widget, so Orca heard nothing until Tab.
 
 /// Presents a dialog the window keeps, over `window`, and gives it the keyboard's focus once it
 /// shows, if libadwaita didn't: in the second frame, as libadwaita does, to its first widget that
@@ -21,17 +25,53 @@ func presentKept(_ dialog: Widget, over window: Widget) {
     if gtk_widget_get_mapped(dialog) == 0 {
         adw_dialog_set_focus(cast(dialog), nil)
     }
+    presentHeard(dialog, over: window)
+}
+
+/// Presents `dialog` over `window`, and, in the second frame, as libadwaita gives it the focus,
+/// tells screen readers where the focus is in it, or gives it the focus if libadwaita didn't.
+@MainActor
+func presentHeard(_ dialog: Widget, over window: Widget) {
     adw_dialog_present(cast(dialog), window)
     // Added after libadwaita's own as the dialog showed, so it runs after it in each frame.
     var frames = 0
     tick(dialog) {
         frames += 1
         guard frames >= 2 else { return true }
-        if isVisibleDialog(dialog), !hasFocus(inside: dialog) {
+        guard isVisibleDialog(dialog) else { return false }
+        if let focus = shownFocus(of: dialog), isInside(focus, dialog) {
+            tellFocus(focus)
+        } else {
             gtk_widget_grab_focus(dialog)
         }
         return false
     }
+}
+
+/// Tells screen readers that `widget` has the keyboard's focus, which it took before GTK realized
+/// it. Orca says nothing again of a widget it has as the focus already.
+@MainActor
+private func tellFocus(_ widget: Widget) {
+    typealias Update = @convention(c) (UnsafeMutableRawPointer?, UInt32) -> Void
+    if gtk_get_minor_version() >= 18,
+        let update = Newer.lookup("gtk_accessible_update_platform_state", as: Update.self)
+    {
+        update(raw(widget), UInt32(GTK_ACCESSIBLE_PLATFORM_STATE_FOCUSED.rawValue))
+    } else if !LibraryVersion.adwaita(atLeast: 6), let root = gtk_widget_get_root(widget) {
+        // GTK 4.14 has no call for it, so the focus goes to nothing and back, which libadwaita 1.5
+        // keeps as the dialog's own focus without moving it.
+        gtk_root_set_focus(root, nil)
+        gtk_widget_grab_focus(widget)
+    }
+}
+
+/// Names an alert by its heading and describes it by its body, for screen readers, as
+/// libadwaita 1.6 and later do: libadwaita 1.5's say only "dialog".
+@MainActor
+func nameAlert(_ alert: Widget) {
+    guard !LibraryVersion.adwaita(atLeast: 6) else { return }
+    setAccessibleLabel(alert, string(adw_alert_dialog_get_heading(cast(alert))) ?? "")
+    setAccessibleDescription(alert, string(adw_alert_dialog_get_body(cast(alert))) ?? "")
 }
 
 /// Gives `widget` the keyboard's focus, while `dialog` is the dialog that shows and the focus is

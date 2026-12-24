@@ -141,17 +141,53 @@ extension SelfCheck {
         return try present(found, "no \(type) shows")
     }
 
-    /// Save Session… asks first, with "Hide Authorization Headers and Cookies" off, then GTK's file
-    /// dialog suggests "Reqly Session <stamp>.reqly"; a name chosen without the suffix gets it; the
-    /// session is saved there, hiding the secret, which the switch, remembered, asked for.
+    /// The words of the button with the keyboard's focus in `dialog`, which screen readers heard
+    /// take it, in `heard`, as the dialog opened: GTK tells them of the focus only on a widget it
+    /// has realized, and a dialog's button takes the focus before.
+    func requireFocusHeard(_ heard: [AccessibilityTree.Event], in dialog: Widget) throws -> String {
+        let focus = gtk_widget_get_root(dialog).flatMap { gtk_root_get_focus($0) }
+        let words = focus.flatMap {
+            gtk_widget_is_ancestor($0, dialog) != 0 && typeName(raw($0)) == "GtkButton"
+                ? string(gtk_button_get_label(cast($0))) : nil
+        }
+        let focused = heard.filter { $0.type == "object:state-changed:focused" && $0.detail1 == 1 }
+        let name = try present(
+            words, "the dialog opened with the focus on \(focus.map { typeName(raw($0)) } ?? "nothing")")
+        try require(
+            focused.contains { $0.role == "push button" && $0.name == name },
+            "as the dialog opened with the focus on “\(name)”, screen readers heard the focus go to "
+                + "\(focused.map { "\($0.role) “\($0.name)”" })")
+        return name
+    }
+
+    /// Save Session… asks first, with "Hide Authorization Headers and Cookies" off and Save… with
+    /// the focus, which screen readers hear as it opens, then GTK's file dialog suggests "Reqly
+    /// Session <stamp>.reqly"; a name chosen without the suffix gets it; the session is saved
+    /// there, hiding the secret, which the switch, remembered, asked for.
     private func checkSaveSession(_ window: MainWindow, in folder: URL) async throws {
-        g_action_group_activate_action(cast(window.window), "save-session", nil)
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 60, children: 60)
+        let heard = try await AccessibilityTree.events(["object:state-changed:focused"], seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            g_action_group_activate_action(cast(window.window), "save-session", nil)
+            try? await Task.sleep(for: .milliseconds(1500))
+        }
         let alert = try await shownDialog(over: window.window, "AdwAlertDialog")
+        let focus = try requireFocusHeard(heard, in: alert)
+        try require(focus == "Save…", "Save Session… opened with the focus on “\(focus)”")
         let heading = string(adw_alert_dialog_get_heading(cast(alert))) ?? ""
         let body = string(adw_alert_dialog_get_body(cast(alert))) ?? ""
         try require(
             heading == SessionWords.saveTitle && body == SessionWords.saveBody,
             "Save Session… asks “\(heading)”, “\(body)”")
+        if !LibraryVersion.adwaita(atLeast: 6) {
+            // Named by its heading and described by its body, which libadwaita 1.5 doesn't do.
+            let dialogs = try await AccessibilityTree.read(depth: 60, children: 60).nodes.filter { $0.role == "dialog" }
+            try require(
+                dialogs.contains { $0.name == heading && $0.description == body },
+                "screen readers have the dialogs as \(dialogs.map { $0.line.trimmingCharacters(in: .whitespaces) })")
+        }
         let hides = try present(
             allWidgets(under: alert).first { typeName(raw($0)) == "AdwSwitchRow" }, "Save Session… has no switch")
         let title = string(adw_preferences_row_get_title(cast(hides))) ?? ""
@@ -176,7 +212,7 @@ extension SelfCheck {
             FileManager.default.fileExists(atPath: file.path) && DetailsBlocks.lastToastWords == SessionWords.saved
         }
         try require(model.settings.hidesSecretsInSessions, "the switch wasn't remembered")
-        note("Save Session…: “\(heading)”, “\(body)”, with “\(title)” off; \(pictures)")
+        note("Save Session…: “\(heading)”, “\(body)”, with “\(title)” off, Save… heard with the focus; \(pictures)")
         note(
             "    then GTK's “\(chooserTitle)” from “\(name)”: Weatherly saved as Weatherly.reqly, “\(SessionWords.saved)”"
         )
@@ -343,16 +379,28 @@ extension SelfCheck {
     }
 
     /// Export as HAR… on the request the details show: "Selected request", chosen, and "All
-    /// requests in this list (62)", the switches on, the warning following the hide switch; GTK's
-    /// file dialog suggests "127.0.0.1 <stamp>.har"; the HAR file has the one request, and Reqly's
-    /// version as its creator's.
+    /// requests in this list (62)", the switches on, the warning following the hide switch, and
+    /// Export… with the focus, which screen readers hear as it opens; GTK's file dialog suggests
+    /// "127.0.0.1 <stamp>.har"; the HAR file has the one request, and Reqly's version as its
+    /// creator's.
     private func checkExportingARequest(_ window: MainWindow) async throws {
         let session = try await session()
         let summaries = await session.rows(await session.rowIDs().ids)
         let forecast = try present(summaries.first { $0.target == "/json?n=1" }, "there's no first forecast")
         window.list.select(id: forecast.id)
         try await until("the forecast's details") { window.details.shown == forecast.id }
-        let dialog = try await openExportDialog(window)
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 60, children: 60)
+        var opened: HARExportDialog?
+        let heard = try await AccessibilityTree.events(["object:state-changed:focused"], seconds: 6) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            opened = try? await self.openExportDialog(window)
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        let dialog = try present(opened, "Export as HAR… didn't open")
+        let focus = try requireFocusHeard(heard, in: dialog.dialog)
+        try require(focus == "Export…", "Export as HAR… opened with the focus on “\(focus)”")
         let title = string(adw_dialog_get_title(cast(dialog.dialog))) ?? ""
         let labels = shownLabels(under: dialog.dialog)
         let rows = allWidgets(under: dialog.dialog).filter { typeName(raw($0)) == "AdwActionRow" }
@@ -389,7 +437,9 @@ extension SelfCheck {
         let url = (entries.first?["request"] as? [String: Any])?["url"] as? String
         try require(url == forecast.url?.absoluteString, "the HAR file's request is \(url ?? "missing")")
         try require(DetailsBlocks.lastToastWords == SessionWords.exported, "no “\(SessionWords.exported)”")
-        note("Export as HAR… of a request: “\(rows.joined(separator: "”, “"))”, the selected one chosen; \(pictures)")
+        note(
+            "Export as HAR… of a request: “\(rows.joined(separator: "”, “"))”, the selected one chosen, Export… heard "
+                + "with the focus; \(pictures)")
         note("    then GTK's “\(chooserTitle)” from “\(name)”: one request, “\(SessionWords.exported)”")
     }
 

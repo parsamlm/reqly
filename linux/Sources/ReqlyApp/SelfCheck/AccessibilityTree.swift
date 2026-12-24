@@ -117,6 +117,8 @@ struct AccessibilityTree {
         var name: String
         /// What it carried, such as an announcement's words.
         var detail: String?
+        /// Its first number, such as 1 for a state that came on and 0 for one that went off.
+        var detail1: Int?
 
         /// Whether it says a toast of `words`: as Reqly does before libadwaita 1.7, or as
         /// libadwaita does from 1.7, "A toast appeared: Copied".

@@ -8,8 +8,8 @@
 # parent's, relations and attributes, and with --text its text. --depth stops that far down
 # (default 40), and --children lists at most that many children of each element (default 100),
 # though each says how many it has. The second prints each event of those kinds the app sends
-# within the seconds, such as object:announcement, one JSON object a line. Exits with 1 when the
-# app isn't on the bus.
+# within the seconds, such as object:announcement, one JSON object a line, with its first number,
+# such as 1 for a state that came on. Exits with 1 when the app isn't on the bus.
 import argparse
 import json
 import sys
@@ -87,6 +87,7 @@ def listen(pid, seconds, kinds):
                     "role": source.getRoleName(),
                     "name": source.name or "",
                     "detail": detail,
+                    "detail1": event.detail1,
                 },
                 ensure_ascii=False,
             ),

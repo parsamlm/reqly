@@ -456,6 +456,7 @@ final class SaveSessionQuestion {
         alert = cast(adw_alert_dialog_new(SessionWords.saveTitle, SessionWords.saveBody))
         // Kept for as long as its window is: see KeptDialogs.
         g_object_ref_sink(raw(alert))
+        nameAlert(alert)
         let rows = gtk_list_box_new()!
         gtk_widget_add_css_class(rows, "boxed-list")
         gtk_list_box_set_selection_mode(cast(rows), GTK_SELECTION_NONE)
@@ -495,6 +496,7 @@ enum ReplaceQuestion {
         adw_alert_dialog_set_response_appearance(cast(alert), "replace", ADW_RESPONSE_DESTRUCTIVE)
         adw_alert_dialog_set_default_response(cast(alert), "replace")
         adw_alert_dialog_set_close_response(cast(alert), "cancel")
+        nameAlert(alert)
         let answer = Answer()
         return await withCheckedContinuation { done in
             answer.done = done
@@ -508,7 +510,7 @@ enum ReplaceQuestion {
                     return false
                 }
             }
-            adw_dialog_present(cast(alert), window)
+            presentHeard(alert, over: window)
         }
     }
 
