@@ -2,10 +2,11 @@ import Foundation
 import NIOCore
 import NIOHTTP1
 import NIOPosix
-import ProxyEngine
 import ReqlyModel
 import Synchronization
 import Testing
+
+@testable import ProxyEngine
 
 enum TestError: Error {
     case connectionClosed
@@ -67,6 +68,31 @@ private let handedOutPorts = Mutex<Set<Int>>([])
 /// the ranges the system picks from for port 0 and for outgoing connections (32768 and up on
 /// Linux, 49152 and up on the Mac), so no other test's listener or connection takes it before
 /// the test listens on it.
+/// Listens on `port` of `host`, as another app would, waiting for it if a program that's starting
+/// holds the socket that just had it, as one of the tests' own may.
+func holdPort(_ port: Int, on host: String = "127.0.0.1") async throws -> any Channel {
+    try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+        .bindAllowingAMoment(host: host, port: port, waiting: .seconds(10))
+}
+
+/// The ports a server's listeners find in use, as it waits for each: see
+/// `ProxyServer.waitForPortsInUse(_:telling:)`.
+struct PortsRefused: Sendable {
+    let ports: AsyncStream<Int>
+    let tell: @Sendable (Int) -> Void
+
+    init() {
+        let (ports, continuation) = AsyncStream.makeStream(of: Int.self)
+        self.ports = ports
+        tell = { continuation.yield($0) }
+    }
+
+    /// Waits for a listener to find `port` in use.
+    func wait(for port: Int) async {
+        for await refused in ports where refused == port { return }
+    }
+}
+
 func freePort() async throws -> Int {
     for _ in 0..<200 {
         let port = Int.random(in: 20_000..<30_000)

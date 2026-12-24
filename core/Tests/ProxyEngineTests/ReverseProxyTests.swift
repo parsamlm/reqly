@@ -147,6 +147,102 @@ import Testing
                 == "Port 80 is in use by another app or reverse proxy.")
     }
 
+    /// A port a reverse proxy listened on, in use only for a moment once it let go, is waited for,
+    /// as the proxy's own is.
+    @Test func waitsForAPortInUseForAMoment() async throws {
+        try await withHarness { harness in
+            let port = try await freePort()
+            let proxy = ReverseProxy(localPort: port, serverURL: harness.originURL)
+            let refused = PortsRefused()
+            // Long enough for this test to let go of the port, however busy the computer is.
+            await harness.proxy.waitForPortsInUse(.seconds(10), telling: refused.tell)
+            #expect(await harness.proxy.setReverseProxies([proxy]).isEmpty)
+            #expect(await harness.proxy.setReverseProxies([]).isEmpty)
+            let holder = try await holdPort(port)
+            async let problems = harness.proxy.setReverseProxies([proxy])
+            await refused.wait(for: port)
+            try await holder.close()
+            #expect(await problems.isEmpty)
+            let response = try await withProxyConnection(port: port) { app in
+                try await app.send(.GET, "/hello", headers: ["Host": "localhost:\(port)"])
+            }
+            #expect(response.body == "hello")
+        }
+    }
+
+    /// A port another app has, which no reverse proxy listened on, isn't waited for: every change
+    /// would wait for it again.
+    @Test func saysAtOnceThatAnotherAppsPortIsInUse() async throws {
+        try await withHarness { harness in
+            let port = try await freePort()
+            let holder = try await holdPort(port)
+            defer { holder.close(promise: nil) }
+            let refused = PortsRefused()
+            await harness.proxy.waitForPortsInUse(.seconds(30), telling: refused.tell)
+            let proxy = ReverseProxy(localPort: port, serverURL: harness.originURL)
+            let started = ContinuousClock.now
+            #expect(await harness.proxy.setReverseProxies([proxy]) == [proxy.id: .portInUse(port)])
+            #expect(ContinuousClock.now - started < .seconds(15))
+        }
+    }
+
+    /// A change that comes while another waits for a port in use takes its turn after it, so the
+    /// last change is what listens, and the problems are its own.
+    @Test func listensAsTheLastOfOverlappingChangesSays() async throws {
+        try await withHarness { harness in
+            let busy = ReverseProxy(localPort: try await freePort(), serverURL: harness.originURL)
+            let earlier = ReverseProxy(localPort: try await freePort(), serverURL: harness.originURL)
+            let later = ReverseProxy(localPort: try await freePort(), serverURL: harness.originURL)
+            let refused = PortsRefused()
+            await harness.proxy.waitForPortsInUse(.seconds(1), telling: refused.tell)
+            // Once a reverse proxy's, so it's waited for, and then another app's.
+            #expect(await harness.proxy.setReverseProxies([busy]).isEmpty)
+            #expect(await harness.proxy.setReverseProxies([]).isEmpty)
+            let holder = try await holdPort(busy.localPort)
+            defer { holder.close(promise: nil) }
+            // The first change waits on the busy port while the second comes.
+            async let first = harness.proxy.setReverseProxies([busy, earlier])
+            await refused.wait(for: busy.localPort)
+            #expect(await harness.proxy.setReverseProxies([later]).isEmpty)
+            _ = await first
+            #expect(await harness.proxy.reverseProxyProblems.isEmpty)
+            await #expect(throws: (any Error).self) {
+                try await withProxyConnection(port: earlier.localPort) { app in
+                    try await app.send(.GET, "/hello")
+                }
+            }
+            let response = try await withProxyConnection(port: later.localPort) { app in
+                try await app.send(.GET, "/hello", headers: ["Host": "localhost:\(later.localPort)"])
+            }
+            #expect(response.body == "hello")
+        }
+    }
+
+    /// The proxy stopping while a change waits for a port in use leaves nothing listening.
+    @Test func listensOnNothingWhenItStopsDuringAChange() async throws {
+        try await withHarness { harness in
+            let busy = ReverseProxy(localPort: try await freePort(), serverURL: harness.originURL)
+            let opened = ReverseProxy(localPort: try await freePort(), serverURL: harness.originURL)
+            let refused = PortsRefused()
+            await harness.proxy.waitForPortsInUse(.seconds(1), telling: refused.tell)
+            #expect(await harness.proxy.setReverseProxies([busy]).isEmpty)
+            #expect(await harness.proxy.setReverseProxies([]).isEmpty)
+            let holder = try await holdPort(busy.localPort)
+            defer { holder.close(promise: nil) }
+            // The change waits on the busy port while the proxy stops.
+            async let changed = harness.proxy.setReverseProxies([busy, opened])
+            await refused.wait(for: busy.localPort)
+            await harness.proxy.stop()
+            _ = await changed
+            #expect(await harness.proxy.reverseProxyProblems.isEmpty)
+            await #expect(throws: (any Error).self) {
+                try await withProxyConnection(port: opened.localPort) { app in
+                    try await app.send(.GET, "/hello")
+                }
+            }
+        }
+    }
+
     @Test func stopsListeningWithTheProxy() async throws {
         let port = try await freePort()
         try await withHarness { harness in

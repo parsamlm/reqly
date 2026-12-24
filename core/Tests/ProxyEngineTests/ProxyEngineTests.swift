@@ -2,9 +2,10 @@ import Foundation
 import NIOCore
 import NIOHTTP1
 import NIOPosix
-import ProxyEngine
 import ReqlyModel
 import Testing
+
+@testable import ProxyEngine
 
 @Suite(.timeLimit(.minutes(1))) struct ForwardingTests {
     @Test func forwardsAGetAndReportsIt() async throws {
@@ -344,5 +345,48 @@ private final class GreetingHandler: ChannelInboundHandler {
         await server.stop()
         #expect(try await server.start(ProxyServer.Configuration(port: port)) == port)
         await server.stop()
+    }
+
+    /// A port in use only for a moment, as while a program that's starting holds a copy of the
+    /// socket that had it, is waited for.
+    @Test func waitsForAPortInUseForAMoment() async throws {
+        let port = try await freePort()
+        let holder = try await holdPort(port)
+        let server = ProxyServer()
+        let refused = PortsRefused()
+        // Long enough for this test to let go of the port, however busy the computer is.
+        await server.waitForPortsInUse(.seconds(10), telling: refused.tell)
+        async let started = server.start(ProxyServer.Configuration(port: port))
+        await refused.wait(for: port)
+        try await holder.close()
+        #expect(try await started == port)
+        await server.stop()
+    }
+
+    /// Stopping while the proxy moves to another address, and waits for its port there, stops it
+    /// once it's moved, or gone back, so it doesn't go on listening.
+    @Test func stopsAfterAMove() async throws {
+        #if os(Linux)
+            let elsewhere = "127.0.0.2"
+        #else
+            // The Mac's loopback has no other IPv4 address.
+            let elsewhere = "::1"
+        #endif
+        let server = ProxyServer()
+        let refused = PortsRefused()
+        // Long enough for stop() to come while the move waits, however busy the computer is.
+        await server.waitForPortsInUse(.seconds(1), telling: refused.tell)
+        let port = try await server.start(ProxyServer.Configuration(port: try await freePort()))
+        let holder = try await holdPort(port, on: elsewhere)
+        defer { holder.close(promise: nil) }
+        let moved = Task { try await server.listen(on: elsewhere) }
+        await refused.wait(for: port)
+        await server.stop()
+        // The port stayed in use there, so it went back first.
+        await #expect(throws: ProxyServer.ServerError.portInUse(port)) { try await moved.value }
+        #expect(await !server.isRunning)
+        await #expect(throws: (any Error).self) {
+            try await withProxyConnection(port: port) { app in try await app.send(.GET, "/") }
+        }
     }
 }
