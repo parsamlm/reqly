@@ -37,7 +37,23 @@ final class SearchBar {
         widget = gtk_search_bar_new()
         gtk_search_bar_set_child(cast(widget), clamp)
         gtk_search_bar_connect_entry(cast(widget), cast(entry))
+        Self.heardFromTheFirst(entry, in: widget)
         connect(entry, "search-changed") { [weak self] in self?.searchChanged() }
+    }
+
+    /// Makes sure screen readers hear `entry`, in the GtkSearchBar `bar`, take the keyboard's
+    /// focus the first time the bar opens, as they do the next times. The bar gives its entry the
+    /// focus as soon as it starts to reveal it, before the entry has ever been drawn, and GTK tells
+    /// screen readers nothing of a widget that hasn't been realized, so the first Ctrl+F was
+    /// silent. Realized as the bar first shows, closed, as GTK leaves it once it has opened and
+    /// closed, the entry and its text are heard from the first.
+    static func heardFromTheFirst(_ entry: Widget, in bar: Widget) {
+        connect(bar, "map") {
+            let text = gtk_editable_get_delegate(cast(entry)).map { cast($0) as Widget } ?? entry
+            if gtk_widget_get_realized(text) == 0 {
+                gtk_widget_realize(text)
+            }
+        }
     }
 
     /// Whether the bar shows.

@@ -392,6 +392,11 @@ extension SelfCheck {
         }
         await settle()
 
+        // Realized while it's closed, so screen readers hear it take the focus from the first time
+        // the search opens: see SearchBar.heardFromTheFirst.
+        let text = gtk_editable_get_delegate(cast(search.entry)).map { cast($0) as Widget } ?? search.entry
+        try require(
+            search.isOpen || gtk_widget_get_realized(text) != 0, "the search's field isn't realized while it's closed")
         try FakeInput.press("Control_L", "f", in: window.window)
         try await until("Ctrl+F to open the search, its field focused", seconds: 3) {
             search.isOpen && self.focusWidget.map { window.isInside($0, search.entry) } == true

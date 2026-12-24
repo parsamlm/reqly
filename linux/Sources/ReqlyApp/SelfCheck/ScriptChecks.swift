@@ -489,8 +489,9 @@ extension SelfCheck {
 
     // MARK: - Find
 
-    /// Ctrl+F opens the find bar; typing finds; Ctrl+G and Shift+Ctrl+G go on and back, round;
-    /// Escape closes only the find bar, then does nothing.
+    /// Ctrl+F opens the find bar, and screen readers hear its field take the focus from the first
+    /// time; typing finds; Ctrl+G and Shift+Ctrl+G go on and back, round; Escape closes only the
+    /// find bar, then does nothing.
     private func checkScriptFind() async throws {
         let (_, editor) = try await newScriptEditor()
         defer { editor.close() }
@@ -500,12 +501,29 @@ extension SelfCheck {
         gtk_text_buffer_place_cursor(editor.buffer, &start)
         gtk_widget_grab_focus(editor.view)
         await settle(editor.window)
-        try FakeInput.press("Control_L", "f", in: editor.window)
+        // GTK tells screen readers nothing of a widget it hasn't realized, and the bar gives its
+        // field the focus before the field first shows.
+        let text = gtk_editable_get_delegate(cast(editor.searchEntry)).map { cast($0) as Widget } ?? editor.searchEntry
+        try require(
+            gtk_search_bar_get_search_mode(cast(editor.searchBar)) == 0 && gtk_widget_get_realized(text) != 0,
+            "the find bar's field isn't realized before it first shows")
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 70, children: 200)
+        let focused = try await AccessibilityTree.events(["object:state-changed:focused"], seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            try? FakeInput.press("Control_L", "f", in: editor.window)
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
         try await until("Ctrl+F to open the find bar") {
             gtk_search_bar_get_search_mode(cast(editor.searchBar)) != 0 && gtk_widget_has_focus(editor.searchEntry) != 0
                 || gtk_root_get_focus(cast(editor.window)).map { gtk_widget_is_ancestor($0, editor.searchEntry) != 0 }
                     ?? false
         }
+        try require(
+            focused.contains { $0.name == "Find in Script" },
+            "the first Ctrl+F told screen readers of no focus in “Find in Script”: "
+                + "\(focused.map { "\($0.role) “\($0.name)”" })")
         RulesCheckKit.type("headers", in: editor.searchEntry)
         let found = { string(gtk_label_get_text(cast(editor.foundLabel))) ?? "" }
         try await until("the first match", seconds: 5) { editor.selectedText == "headers" && found() == "1 of 2" }
