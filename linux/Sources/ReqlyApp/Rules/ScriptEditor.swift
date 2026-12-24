@@ -172,6 +172,7 @@ final class ScriptEditor: SecondaryWindow {
         pathEntry = Self.entry("Path", placeholder: ScriptWords.anyPath, isCode: true)
         methodChoice = withCStrings(methods) { gtk_drop_down_new_from_strings($0) }
         setAccessibleLabel(methodChoice, "Method")
+        sayChoice(of: methodChoice)
         let labels = gtk_size_group_new(GTK_SIZE_GROUP_HORIZONTAL)!
         let nameField = Self.field("Name", nameEntry, labels)
         let methodField = Self.field("Method", methodChoice, labels)
@@ -251,6 +252,7 @@ final class ScriptEditor: SecondaryWindow {
         gtk_widget_set_hexpand(tryChoice, 1)
         setAccessibleLabel(tryChoice, "Request to Try It On")
         setAccessibleRelation(tryChoice, GTK_ACCESSIBLE_RELATION_LABELLED_BY, [tryLabel])
+        sayChoice(of: tryChoice)
         tryButton = gtk_button_new_with_label(ScriptWords.tryIt)
         let choiceLine = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8)!
         gtk_box_append(cast(choiceLine), tryChoice)

@@ -52,6 +52,7 @@ final class SlowNetworkPage {
         let names = withCStrings(SlowNetworkWords.profileNames(presets)) { gtk_string_list_new($0) }!
         adw_combo_row_set_model(cast(profileRow), cast(names))
         g_object_unref(raw(names))
+        sayChoice(of: profileRow)
         adw_preferences_group_add(cast(network), profileRow)
         downloadRow = Self.numberRow("Download", unit: "kbit/s", step: 10, zero: SlowNetworkWords.noLimit)
         uploadRow = Self.numberRow("Upload", unit: "kbit/s", step: 10, zero: SlowNetworkWords.noLimit)

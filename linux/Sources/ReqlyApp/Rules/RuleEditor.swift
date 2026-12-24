@@ -177,6 +177,7 @@ final class RuleEditor {
         let row = adw_combo_row_new()!
         adw_preferences_row_set_title(cast(row), title)
         setChoices(row, choices)
+        sayChoice(of: row)
         return row
     }
 

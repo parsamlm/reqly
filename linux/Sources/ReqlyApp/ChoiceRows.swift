@@ -52,3 +52,25 @@ enum ChoiceRows {
         setAccessibleState(row, GTK_ACCESSIBLE_STATE_CHECKED, .int(Int32(state.rawValue)))
     }
 }
+
+/// Has screen readers say the choice `widget` shows, an AdwComboRow or a GtkDropDown of strings,
+/// with its name, on GTK 4.14: Orca 46, its screen reader, says only the name there, as "Method
+/// combo box", while later ones say the choice too, so it's its description, as "Any", which
+/// follows the choice and the choices.
+@MainActor
+func sayChoice(of widget: Widget) {
+    guard gtk_get_minor_version() < 16 else { return }
+    let isRow = g_type_check_instance_is_a(cast(widget), adw_combo_row_get_type()) != 0
+    func show() {
+        let item: UnsafeMutableRawPointer? =
+            isRow ? adw_combo_row_get_selected_item(cast(widget)) : gtk_drop_down_get_selected_item(cast(widget))
+        let isString = item.map { g_type_check_instance_is_a(cast($0), gtk_string_object_get_type()) != 0 } ?? false
+        if isString, let words = string(gtk_string_object_get_string(cast(item))) {
+            setAccessibleDescription(widget, words)
+        } else {
+            gtk_accessible_reset_property(cast(widget), GTK_ACCESSIBLE_PROPERTY_DESCRIPTION)
+        }
+    }
+    connect(widget, "notify::selected-item") { show() }
+    show()
+}
