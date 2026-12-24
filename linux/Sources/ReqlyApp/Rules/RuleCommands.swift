@@ -1,4 +1,5 @@
 import CoreInterface
+import GtkBinding
 import Presentation
 import ReqlyModel
 
@@ -62,10 +63,19 @@ extension App {
     }
 
     /// A rule kind was turned on or off from the Rules menu or its shortcut. Turning on a kind
-    /// with no rules opens the Rules window on it, but for Slow Network, as on the Mac.
+    /// with no rules opens the Rules window on it, but for Slow Network, as on the Mac, with the
+    /// focus on the kind's switch, which says it's on. Otherwise screen readers hear what's true
+    /// now from the Reqly window you're in, as nothing where the focus is says so, but while the
+    /// Rules menu stays open, as Space on its entry leaves it, which says it's checked.
     func ruleKindSwitched(_ kind: RuleKind, isOn: Bool) {
-        guard isOn, kind != .slowNetwork, let rules = model.rules, !rules.set.rules.contains(where: { $0.kind == kind })
-        else { return }
-        showRules(on: kind)?.focusPage()
+        guard let rules = model.rules else { return }
+        if isOn, kind != .slowNetwork, !rules.set.rules.contains(where: { $0.kind == kind }) {
+            showRules(on: kind)?.focusPage()
+            return
+        }
+        if liveWindow?.showsRulesMenu != true, let window = activeReqlyWindow {
+            let words = RuleWords.switched(kind, isOn: rules.set.kindsOn.contains(kind), network: rules.set.network)
+            announce(window, words)
+        }
     }
 }

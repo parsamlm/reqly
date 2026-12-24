@@ -16,11 +16,12 @@ extension SelfCheck {
     ]
 
     /// The shortcuts have their actions; the Rules button and Shift+Ctrl+B turn Breakpoints on and
-    /// off, and the button says so; Keyboard Shortcuts opens over the window Ctrl+? is pressed in,
-    /// focused, and closes; the new actions wait behind a dialog; Shift+Ctrl+D runs Devices, not
-    /// GTK's Inspector; a file's window has no capture switch or Rules button, the Request menu's
-    /// entries in its rows' menu, and Show Live Traffic; Ctrl+W closes it, but not the live window;
-    /// the new events reach the app's model. GTK warns of nothing meanwhile.
+    /// off, and the button says so, and Shift+Ctrl+B and Shift+Ctrl+T to screen readers too;
+    /// Keyboard Shortcuts opens over the window Ctrl+? is pressed in, focused, and closes; the new
+    /// actions wait behind a dialog; Shift+Ctrl+D runs Devices, not GTK's Inspector; a file's window
+    /// has no capture switch or Rules button, the Request menu's entries in its rows' menu, and Show
+    /// Live Traffic; Ctrl+W closes it, but not the live window; the new events reach the app's model.
+    /// GTK warns of nothing meanwhile.
     func checkFrame() async throws {
         let window = window
         _ = try await session()
@@ -76,7 +77,9 @@ extension SelfCheck {
 
     /// The Rules button, in the list's header bar, opens the Rules menu; Breakpoints' switch and
     /// Shift+Ctrl+B turn the kind on and off in the live session, and the button's name and icon
-    /// follow. With no breakpoints, turning them on opens the Rules window on them.
+    /// follow. With no breakpoints, turning them on opens the Rules window on them. Screen readers
+    /// hear what Shift+Ctrl+B did, and Shift+Ctrl+T, which turns Slow Network on and off without
+    /// opening the Rules window.
     private func checkRulesButton(_ window: MainWindow) async throws {
         try await until("the live session's rules") { model.rules != nil }
         try require(
@@ -106,11 +109,41 @@ extension SelfCheck {
             status().description.contains("Breakpoints are on"),
             "the status line's sentences are “\(status().description)”")
         note("Breakpoints' switch: on, the button named \(name()), with \(icon); the status line: “\(status().text)”")
-        try FakeInput.press("Shift_L", "Control_L", "b", in: window.window)
-        try await until("Shift+Ctrl+B to turn Breakpoints off") { !breakpointsOn() }
+        // Screen readers hear what Shift+Ctrl+B did, from the window, as nothing where the focus
+        // is says it.
+        let network = model.rules?.set.network ?? NetworkConditions()
+        let off = RuleWords.switched(.breakpoint, isOn: false, network: network)
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            try? FakeInput.press("Shift_L", "Control_L", "b", in: window.window)
+            try? await until("Shift+Ctrl+B to turn Breakpoints off") { !breakpointsOn() }
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
+        try require(!breakpointsOn(), "Shift+Ctrl+B didn't turn Breakpoints off")
+        let said = heard.compactMap(\.detail)
+        try require(said.contains(off), "Shift+Ctrl+B said \(said), not “\(off)”")
         try await until("the Rules button to say so") { name() == "Rules" }
         try await until("the status line to say so") { !status().text.contains(words) }
-        note("Shift+Ctrl+B: off again, the button named \(name())")
+        note("Shift+Ctrl+B: off again, the button named \(name()), “\(off)” heard")
+        // And Shift+Ctrl+T, on with its profile, then off.
+        let slowOn = { self.model.rules?.set.kindsOn.contains(.slowNetwork) == true }
+        let slow = try await AccessibilityTree.events(["object:announcement"], seconds: 6) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            try? FakeInput.press("Shift_L", "Control_L", "t", in: window.window)
+            try? await until("Shift+Ctrl+T to turn Slow Network on") { slowOn() }
+            try? await Task.sleep(for: .milliseconds(700))
+            try? FakeInput.press("Shift_L", "Control_L", "t", in: window.window)
+            try? await until("Shift+Ctrl+T to turn Slow Network off") { !slowOn() }
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
+        try require(!slowOn(), "Shift+Ctrl+T didn't turn Slow Network on and off again")
+        let slowSaid = slow.compactMap(\.detail)
+        let switched = [true, false].map { RuleWords.switched(.slowNetwork, isOn: $0, network: network) }
+        try require(switched.allSatisfy { slowSaid.contains($0) }, "Shift+Ctrl+T said \(slowSaid), not \(switched)")
+        try require(app.rulesWindow == nil, "Shift+Ctrl+T opened the Rules window")
+        note("Shift+Ctrl+T: “\(switched.joined(separator: "”, then “"))”")
     }
 
     /// Keyboard Shortcuts, Ctrl+?, opens over the live window, and again, made anew each time,

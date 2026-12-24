@@ -85,6 +85,21 @@ import Testing
         #expect(RuleWords.spokenTag("Close", isOn: false) == "Close. Off")
     }
 
+    /// Shift+Ctrl+B, Shift+Ctrl+T and the Rules menu's switches say what's true now, with Slow
+    /// Network's profile while it's on.
+    @Test func saysWhatASwitchTurned() {
+        let network = NetworkConditions()
+        #expect(RuleWords.switched(.breakpoint, isOn: true, network: network) == "Breakpoints on")
+        #expect(RuleWords.switched(.breakpoint, isOn: false, network: network) == "Breakpoints off")
+        #expect(RuleWords.switched(.slowNetwork, isOn: true, network: network) == "Slow Network on, 3G")
+        #expect(
+            RuleWords.switched(.slowNetwork, isOn: true, network: NetworkConditions(profile: .lte))
+                == "Slow Network on, LTE")
+        #expect(RuleWords.switched(.slowNetwork, isOn: false, network: network) == "Slow Network off")
+        #expect(RuleWords.switched(.mapLocal, isOn: true, network: network) == "Map Local on")
+        #expect(RuleWords.switched(.script, isOn: false, network: network) == "Scripts off")
+    }
+
     /// Undo puts a deleted rule back after the rule that was before it, when it's still there;
     /// else before the one that was after it; else at its old place among its kind's, or last.
     @Test func putsADeletedRuleBack() throws {
