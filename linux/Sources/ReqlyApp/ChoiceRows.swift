@@ -71,6 +71,11 @@ func sayChoice(of widget: Widget) {
             gtk_accessible_reset_property(cast(widget), GTK_ACCESSIBLE_PROPERTY_DESCRIPTION)
         }
     }
+    if isRow {
+        // An action row's template describes it by its subtitle, which GTK 4.14 says in place of
+        // the description, and which these rows don't have.
+        gtk_accessible_reset_relation(cast(widget), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY)
+    }
     connect(widget, "notify::selected-item") { show() }
     show()
 }
