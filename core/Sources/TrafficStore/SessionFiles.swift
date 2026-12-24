@@ -74,6 +74,7 @@ extension TrafficStore {
         do {
             let databaseURL = folder.appending(path: "traffic.sqlite")
             try FileManager.default.copyItem(at: file, to: databaseURL)
+            try? FileManager.default.setAttributes(writableCopy, ofItemAtPath: databaseURL.path(percentEncoded: false))
             try await checkSessionFile(at: databaseURL)
             let store = try TrafficStore(directory: folder, limits: limits, lock: lock)
             try await store.rebuildSearchIndex()
@@ -111,6 +112,19 @@ extension TrafficStore {
             try await store.annotate(exchange.id, with: exchange.annotation)
         }
         return store
+    }
+
+    /// What makes the session's copy of a file its own to change. Copying keeps the file's mode,
+    /// on Windows its read-only attribute, which stands for the mode's write bit there, and on the
+    /// Mac whether it's locked. But SQLite writes to the copy as the session opens it, so a file
+    /// that's read-only to you, such as one saved over a read-only file, which stays so, couldn't
+    /// be opened. Should this fail, opening says what SQLite couldn't do, as before.
+    private static var writableCopy: [FileAttributeKey: Any] {
+        #if canImport(Darwin)
+            return [.posixPermissions: 0o600, .immutable: false]
+        #else
+            return [.posixPermissions: 0o600]
+        #endif
     }
 
     /// Checks that the file is a session this Reqly can open, before anything changes it.

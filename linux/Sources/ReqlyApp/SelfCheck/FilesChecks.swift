@@ -275,7 +275,9 @@ extension SelfCheck {
         return window
     }
 
-    /// Saving over a file leaves nothing else beside it, and keeps the file's permissions.
+    /// Saving over a file leaves nothing else beside it, and keeps the file's permissions. Saved
+    /// over a file that's read-only to you, the file stays read-only, and opens, in a window of
+    /// its own, with its requests. Root may write any file, so as root that opens either way.
     private func checkSavingOverAFile(_ window: MainWindow) async throws {
         let folder = try scratchFolder("over")
         let file = folder.appending(path: "Weatherly.reqly")
@@ -285,6 +287,18 @@ extension SelfCheck {
         try require(saved, "saving over the file failed")
         try requireAlone(file, mode: 0o640, startingWith: Data("SQLite format 3\0".utf8))
         note("saved over a file: nothing else beside it, its mode 640 kept")
+
+        let readOnly = try scratchFolder("over-read-only").appending(path: "Read-only.reqly")
+        try Data("an older file".utf8).write(to: readOnly)
+        try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: readOnly.path)
+        let savedOverReadOnly = await window.saveSession(to: readOnly, hidingSecrets: false)
+        try require(savedOverReadOnly, "saving over the read-only file failed")
+        try requireAlone(readOnly, mode: 0o444, startingWith: Data("SQLite format 3\0".utf8))
+        let rows = window.list.total
+        let opened = try await openInItsWindow(readOnly, rows: rows)
+        app.closeWindow(opened)
+        try await until("Read-only.reqly's window to close") { self.app.fileWindows.isEmpty }
+        note("saved over a read-only file: its mode 444 kept, and it opens with its \(rows) requests")
     }
 
     /// `file` is alone in its folder, but for `others`, with `mode`, and starts with `start`.
