@@ -395,12 +395,25 @@ extension SelfCheck {
         // Realized while it's closed, so screen readers hear it take the focus from the first time
         // the search opens: see SearchBar.heardFromTheFirst.
         let field = gtk_editable_get_delegate(cast(search.entry)).map { cast($0) as Widget } ?? search.entry
+        let wasOpen = search.isOpen
         try require(
-            search.isOpen || gtk_widget_get_realized(field) != 0, "the search's field isn't realized while it's closed")
-        try FakeInput.press("Control_L", "f", in: window.window)
+            wasOpen || gtk_widget_get_realized(field) != 0, "the search's field isn't realized while it's closed")
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 70, children: 200)
+        let focused = try await AccessibilityTree.events(["object:state-changed:focused"], seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            try? FakeInput.press("Control_L", "f", in: window.window)
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
         try await until("Ctrl+F to open the search, its field focused", seconds: 3) {
             search.isOpen && self.focusWidget.map { window.isInside($0, search.entry) } == true
         }
+        // As it opens, the field isn't shown yet, and GTK names it "" until it is.
+        try require(
+            wasOpen || focused.contains { $0.name == "Search requests" },
+            "the first Ctrl+F told screen readers of no focus in “Search requests”: "
+                + "\(focused.map { "\($0.role) “\($0.name)”" })")
         // Once the search has settled, screen readers in the field hear how many show, once.
         let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 5) {
             // The reader takes a moment to start listening.
