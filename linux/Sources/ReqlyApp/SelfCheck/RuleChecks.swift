@@ -461,12 +461,25 @@ extension SelfCheck {
             gtk_root_get_focus(cast(rules.window)).map { $0 == page.slots[1].row } ?? false
         }
 
-        // A drag: the closing rule, onto the top half of the first row, goes first.
+        // A drag: the closing rule, onto the top half of the first row, goes first. The copy's row
+        // has the focus, which goes straight to the dragged rule's row, not first after the copy
+        // to the last row, which screen readers would say too.
         await settle(rules.window)
+        var focusMoves: [Widget?] = []
+        let watch = connect(rules.window, "notify::focus-widget") {
+            focusMoves.append(gtk_root_get_focus(cast(rules.window)))
+        }
         try FakeInput.drag(page.slots[2].row, to: page.slots[0].row, at: 0.25)
         try await until("the drag to move the closing rule first", seconds: 5) {
             names() == [closed, blocked, "\(blocked) copy"]
         }
+        try await until("the dragged rule's row to have the focus") {
+            gtk_root_get_focus(cast(rules.window)).map { $0 == page.slots[0].row } ?? false
+        }
+        g_signal_handler_disconnect(raw(rules.window), watch)
+        try require(
+            !focusMoves.contains { $0 == page.slots[2].row },
+            "as the drag moved the copy's rule, the focus went with it to the last row first")
         note("rows: the switch, Duplicate, Move Up and a drag: \(names())")
 
         // Delete, with the Delete key, then a change, then Undo, which puts it back where it was.

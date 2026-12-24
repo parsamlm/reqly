@@ -17,7 +17,8 @@ import ReqlyModel
 /// the rule now in its place, and rows are added or taken away only at the end, so a row is never
 /// put somewhere else, which GTK 4.14 warns of once screen readers have read it, and a switch keeps
 /// the keyboard's focus as its rule changes. A row with the focus hands it to the row its rule
-/// moves to, as Move Up does, before it shows another rule.
+/// moves to, as Move Up does, or to the row of the rule a drag or Undo gives it to, before it shows
+/// another rule.
 @MainActor
 final class RuleListPage {
     let kind: RuleKind
@@ -39,6 +40,9 @@ final class RuleListPage {
     private var menuTarget: UUID?
     /// The place of the row the menu opened on, for when its rule has gone meanwhile.
     private var menuPlace = 0
+    /// The rule whose row a change of the page's own, such as a drag, gives the focus, while the
+    /// change is made: a row with the focus hands it straight there as the rules show.
+    private var pendingFocus: UUID?
     /// Whether the switches are being set to the rules, rather than by you.
     private var isShowing = false
     /// The rules of the kind, as the page last showed them.
@@ -165,15 +169,16 @@ final class RuleListPage {
         let mine = rules.set.rules.filter { $0.kind == kind }
         guard mine != shown || slots.count != mine.count else { return }
         shown = mine
+        // The row with the focus, and its rule, read before rows go, so the focus goes with its
+        // rule from a row that's taken away too, rather than out of the list. Screen readers say a
+        // new name of the element with the focus, so that row shows its new rule last, once the
+        // focus has gone with its rule, or to the rule a change of the page's own gives it to.
+        let focusedWidget = gtk_widget_get_root(list).flatMap { gtk_root_get_focus($0) }
+        let focusedRule = slots.first { $0.row == focusedWidget }?.rule.id
         while slots.count > mine.count, let last = slots.popLast() {
             gtk_list_box_remove(cast(list), last.row)
         }
-        // The row with the focus, and its rule. Screen readers say a new name of the element with
-        // the focus, so that row shows its new rule last, once the focus has gone with its rule.
-        let focused = gtk_widget_get_root(list).flatMap { root in
-            slots.first { gtk_root_get_focus(root) == $0.row }
-        }
-        let focusedRule = focused?.rule.id
+        let focused = slots.first { $0.row == focusedWidget }
         for (index, rule) in mine.enumerated() {
             if index < slots.count {
                 slots[index].rule = rule
@@ -187,11 +192,14 @@ final class RuleListPage {
                 fill(slot)
             }
         }
-        if let focused {
-            if let moved = slots.first(where: { $0.rule.id == focusedRule }), moved !== focused {
+        if let focusedRule {
+            let followed = pendingFocus ?? focusedRule
+            if let moved = slots.first(where: { $0.rule.id == followed }), moved !== focused {
                 gtk_widget_grab_focus(moved.row)
             }
-            fill(focused)
+            if let focused {
+                fill(focused)
+            }
         }
         gtk_widget_set_visible(emptyRow, cBool(mine.isEmpty))
     }
@@ -375,6 +383,19 @@ final class RuleListPage {
 
     // MARK: - Changes
 
+    /// Makes `change` to the rules. Meanwhile a row with the keyboard's focus hands it straight to
+    /// the row of the rule `id` as they show, rather than first to its own rule's row and then to
+    /// `id`'s, as screen readers would say both.
+    private func changeRules(
+        focusing id: UUID, _ change: @escaping @Sendable (SessionHost) async -> RulesState
+    ) async {
+        pendingFocus = id
+        await window?.changeRules(change)
+        if pendingFocus == id {
+            pendingFocus = nil
+        }
+    }
+
     /// Duplicate: a copy of the rule, "<name> copy", last among its kind's.
     func duplicate(_ id: UUID) {
         Task { [weak self] in
@@ -394,7 +415,7 @@ final class RuleListPage {
         guard shown.indices.contains(place) else { return }
         Task { [weak self] in
             guard let self else { return }
-            await window?.changeRules { await $0.moveRule(id, to: place) }
+            await changeRules(focusing: id) { await $0.moveRule(id, to: place) }
             // Said once the focus is on the rule's row, which says what it said before, so
             // screen readers hear where it went after the row.
             focus(id) { [weak self] place, count in
@@ -432,7 +453,7 @@ final class RuleListPage {
     func undo(_ rule: Rule, at place: RuleUndo.Place) {
         Task { [weak self] in
             guard let self else { return }
-            await window?.changeRules { session in
+            await changeRules(focusing: rule.id) { session in
                 let now = await session.rules().set
                 await session.setRules(RuleUndo.putBack(rule, at: place, into: now))
                 return await session.rules()
@@ -480,7 +501,7 @@ final class RuleListPage {
         let place = index + (after ? 1 : 0)
         Task { [weak self] in
             guard let self else { return }
-            await window?.changeRules { await $0.moveRule(id, to: place) }
+            await changeRules(focusing: id) { await $0.moveRule(id, to: place) }
             focus(id)
         }
         return true
