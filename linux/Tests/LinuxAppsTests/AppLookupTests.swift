@@ -154,21 +154,35 @@ import Testing
     }
 
     /// In an ssh login's scope, the command found with the socket is credited, as in a terminal's;
-    /// once it has ended, nothing is, though the login's sshd-session is still there. The tests
-    /// run as root, who can read every process's open files, so an sshd-session that hides its
-    /// own is only made up, in the test above.
+    /// once it has ended and its socket has closed, nothing is, though the login's sshd-session,
+    /// which hides its open files, is still there. A socket of the login's that's still open, which
+    /// no other process has, is the sshd-session's, as a port it forwards to Reqly. The tests run
+    /// as root, who can read every process's open files, so the sshd-session hides its own only
+    /// from the lookup.
     @Test func creditsAnSSHLoginsCommand() throws {
         let fixture = try Fixture()
         let lookup = try lookup(fixture)
         let login = try fixture.cgroup("/user.slice/user-1000.slice/session-7.scope", processes: [600, 601, 602])
         try fixture.process(600, program: nil, arguments: ["sshd-session: reqly@notty"], comm: "sshd-session")
+        let uid = getuid()
+        try fixture.write("proc/600/status", "Name:\tsshd-session\nUid:\t\(uid)\t\(uid)\t\(uid)\t\(uid)\n")
         try fixture.process(601, program: "/usr/bin/bash", arguments: ["bash"])
         try fixture.process(
             602, program: "/usr/bin/curl", arguments: ["curl", "http://127.0.0.1:8765/data.json"], sockets: [9201])
+        // As the login's user finds them: the sshd-session's open files can't be read.
+        let hidingSSHD = { (inode: UInt64, pids: [Int32], proc: String) -> (pid: Int32?, hidden: [Int32]) in
+            let found = Processes.holder(ofSocket: inode, among: pids.filter { $0 != 600 }, in: proc)
+            return (found.pid, found.hidden + pids.filter { $0 == 600 })
+        }
         let curl = Origin(source: Source(name: "curl", path: "/usr/bin/curl"))
-        #expect(lookup.origin(of: owner(9201, cgroup: login), isOpen: { false }) == curl)
-        // A socket no process has: curl has ended.
+        #expect(lookup.origin(of: owner(9201, cgroup: login), isOpen: { false }, findHolder: hidingSSHD) == curl)
+        // A socket no process shows, which has closed: curl has ended.
+        #expect(lookup.origin(of: owner(9202, cgroup: login), isOpen: { false }, findHolder: hidingSSHD) == nil)
         #expect(lookup.origin(of: owner(9202, cgroup: login), isOpen: { false }) == nil)
+        // One still open: the sshd-session is the only one that may have it.
+        #expect(
+            lookup.origin(of: owner(9203, cgroup: login), isOpen: { true }, findHolder: hidingSSHD)
+                == Origin(source: Source(name: "sshd-session: reqly@notty")))
     }
 
     @Test func walksCgroups() throws {

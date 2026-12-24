@@ -85,6 +85,16 @@ public final class AppLookup: Sendable {
     /// still open, as the kernel says when it's asked again: see
     /// ``creditedProcess(holder:hidden:isOpen:)``.
     public func origin(of owner: SocketOwner, isOpen: () -> Bool = { true }) -> Origin? {
+        origin(of: owner, isOpen: isOpen) { Processes.holder(ofSocket: $0, among: $1, in: $2) }
+    }
+
+    /// The same, with `findHolder` to find which of some processes, in a `/proc`, has a socket
+    /// open, and which hide their open files, as ``Processes/holder(ofSocket:among:in:)`` does, or
+    /// as the tests make up: they run as root, who can read every process's open files.
+    func origin(
+        of owner: SocketOwner, isOpen: () -> Bool,
+        findHolder: (_ inode: UInt64, _ among: [Int32], _ proc: String) -> (pid: Int32?, hidden: [Int32])
+    ) -> Origin? {
         let path = owner.cgroupID.flatMap { cgroups.path(of: $0, uid: owner.uid) }
         let unit = path.map(SystemdUnit.init(cgroupPath:)) ?? SystemdUnit(name: "", kind: .other)
         let members = path.map(cgroups.processes(in:)) ?? []
@@ -95,7 +105,7 @@ public final class AppLookup: Sendable {
         for pid in [likely, unit.pid].compactMap({ $0 }) + members.sorted() where !order.contains(pid) {
             order.append(pid)
         }
-        var (holder, hidden) = Processes.holder(ofSocket: owner.inode, among: order, in: proc)
+        var (holder, hidden) = findHolder(owner.inode, order, proc)
         hidden = Self.mayHold(hidden, uid: owner.uid, in: proc)
         // A socket keeps the cgroup it was made in, so its process may have moved since, as a
         // command started as a GNOME Terminal window opens does. Another user's processes can't
@@ -103,7 +113,7 @@ public final class AppLookup: Sendable {
         if holder == nil, hidden.isEmpty, owner.uid == getuid() || getuid() == 0 {
             let tried = Set(order)
             let rest = Processes.all(in: proc).filter { !tried.contains($0) }
-            holder = Processes.holder(ofSocket: owner.inode, among: rest, in: proc).pid
+            holder = findHolder(owner.inode, rest, proc).pid
         }
         if let holder, let id = owner.cgroupID {
             state.withLock { state in
