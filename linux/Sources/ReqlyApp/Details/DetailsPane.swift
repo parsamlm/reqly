@@ -492,7 +492,11 @@ final class DetailsPane {
             }
             editorLeftWithFocus = nil
         } else if hadEditorsFocus {
-            _ = focusTab()
+            // The pages' first widget, if no tab shows yet to take it, or More, so it stays in the
+            // pane rather than going to the window's first widget a frame later.
+            if !focusTab(), gtk_widget_child_focus(content, GTK_DIR_TAB_FORWARD) == 0 {
+                gtk_widget_grab_focus(menuButton)
+            }
             editorLeftWithFocus = shown
         }
         if !showsPages {

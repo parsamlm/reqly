@@ -325,7 +325,7 @@ extension SelfCheck {
     private func checkBothHeld(_ traffic: Traffic) async throws {
         let port = traffic.server.port
         let details = window.details
-        func focusIsIn(_ widget: Widget) -> Bool {
+        func liveFocusIsIn(_ widget: Widget) -> Bool {
             gtk_root_get_focus(cast(window.window)).map { window.isInside($0, widget) } ?? false
         }
         func focusName() -> String {
@@ -357,7 +357,7 @@ extension SelfCheck {
         try FakeInput.press("Control_L", "Return", in: window.window)
         let responses = try await responsesEditor(after: requests, of: request.id)
         try require(
-            focusIsIn(responses.widget),
+            liveFocusIsIn(responses.widget),
             "after Ctrl+Return in the request's editor, the focus is on \(focusName()), not in the response's")
         try FakeInput.press("Control_L", "Return", in: window.window)
         let answer = try await first.value
@@ -365,27 +365,27 @@ extension SelfCheck {
         try await until("the response's editor to go") { !details.showsPausedEditor }
         await afterAFewFrames()
         try require(
-            focusIsIn(details.switcher) || focusIsIn(details.switcherBar),
+            liveFocusIsIn(details.switcher) || liveFocusIsIn(details.switcherBar),
             "once the response went on, the focus is on \(focusName()), not on the page's tab")
 
         // Paused while the focus is elsewhere: it stays there, and a toast's Show gives it to the
         // editor. The sidebar's Main Menu, or the list's while the sidebar doesn't show.
         let elsewhere = gtk_widget_get_mapped(window.menuButton) != 0 ? window.menuButton : window.listMenuButton
         gtk_widget_grab_focus(elsewhere)
-        try require(focusIsIn(elsewhere), "Main Menu didn't take the focus")
+        try require(liveFocusIsIn(elsewhere), "Main Menu didn't take the focus")
         let second = sending(traffic.client, "http://127.0.0.1:\(port)/both/shown")
         let shown = try await held("the request to show") {
             $0.edit.part == .request && $0.edit.url.hasSuffix("/both/shown")
         }
         let shownEditor = try await liveEditor(of: shown.id)
         await afterAFewFrames()
-        try require(focusIsIn(elsewhere), "as a request paused, the focus left Main Menu for \(focusName())")
+        try require(liveFocusIsIn(elsewhere), "as a request paused, the focus left Main Menu for \(focusName())")
         app.show(Attention(paused: shown.id, shown.edit))
-        try await until("Show to give the paused editor the focus") { focusIsIn(shownEditor.widget) }
+        try await until("Show to give the paused editor the focus") { liveFocusIsIn(shownEditor.widget) }
         emit(raw(shownEditor.continueButton), "clicked")
         let shownResponses = try await responsesEditor(after: shownEditor, of: shown.id)
         try require(
-            focusIsIn(shownResponses.widget),
+            liveFocusIsIn(shownResponses.widget),
             "after Continue, the focus is on \(focusName()), not in the response's editor")
         emit(raw(shownResponses.continueButton), "clicked")
         _ = try await second.value
