@@ -10,8 +10,9 @@ import GtkBinding
 /// the next one: tinted, with the suggested button, which has the keyboard's focus as Welcome
 /// opens. The others keep plain buttons, so any order works. Under them, "You can change all of
 /// this later in Settings." and Skip for Now, or Get Started once every step is done. Screen
-/// readers hear each row as "Step 1, next: Capture your computer's traffic. …", and the same with
-/// its button. On a narrow window, libadwaita shows it as a bottom sheet.
+/// readers hear each step once, as "Step 1, next: Capture your computer's traffic. …": with its
+/// button, which takes the keyboard's focus in its row's place, or, for a step with none, as its
+/// row. On a narrow window, libadwaita shows it as a bottom sheet.
 @MainActor
 final class WelcomeDialog {
     /// The one that shows, while it does.
@@ -287,6 +288,13 @@ final class WelcomeDialog {
                     lostFocus = true
                 }
                 showAction(step, in: suffixes[index])
+                // One stop for each step, so screen readers hear its words once, not the row's and
+                // then its button's: the button, which says them too, or the row while there's none.
+                let button = buttons[step.kind]
+                gtk_widget_set_focusable(row, cBool(button == nil))
+                if let button, focus == row {
+                    gtk_widget_grab_focus(button)
+                }
             }
             if let button = buttons[step.kind] {
                 setAccessibleDescription(button, step.spoken)

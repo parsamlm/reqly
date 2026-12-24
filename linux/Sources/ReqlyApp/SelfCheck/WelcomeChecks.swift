@@ -147,6 +147,9 @@ extension SelfCheck {
             "AT-SPI doesn't read the row “\(steps[0].spoken)”")
         let spinners = tree.nodes.filter { ["Starting", "Stopping", "Checking"].contains($0.name) }
         try require(spinners.isEmpty, "a spinner shows, though nothing's under way: \(spinners.map(\.line))")
+        try require(
+            welcome.rows.allSatisfy { gtk_widget_get_focusable($0) != 0 },
+            "a step's row, with no button, takes no focus")
         note("step 1 says “\(problem)”, with no button or spinner, step 2 nothing; “Skip for Now” focused")
         note(
             "pictures: \(try await picturesInBothStyles(of: window.window, settling: window.window, "welcome-no-session"))"
@@ -185,6 +188,17 @@ extension SelfCheck {
         try require(
             welcome.steps[2].action == .none, "the hosts' step offers \(welcome.steps[2].action) before HTTPS")
         note("it shows as Reqly first opens, and your settings now say so: step 1 next, “Start Capturing” focused")
+        // One stop for each step: Tab goes from a step's button to the next step's, as the rows of
+        // steps with buttons take no focus, then to the hosts' row, as its step has none: OK-9.
+        let start = try present(welcome.buttons[.capture], "step 1 has no button")
+        let https = try present(welcome.buttons[.https], "step 2 has no button")
+        try FakeInput.press("Tab", in: window.window)
+        try await until("Tab to go to Set Up HTTPS…", seconds: 3) { self.focusWidget == https }
+        try FakeInput.press("Tab", in: window.window)
+        try await until("Tab to go to the hosts' row", seconds: 3) { self.focusWidget == welcome.rows[2] }
+        gtk_widget_grab_focus(start)
+        try await until("Start Capturing to have the focus again", seconds: 3) { self.focusWidget == start }
+        note("Tab: Start Capturing, then Set Up HTTPS…, then the hosts' row, a stop for each step")
         note("pictures: \(try await picturesInBothStyles(of: window.window, settling: window.window, "welcome-first"))")
         try await checkNarrowSteps(welcome)
 
@@ -296,7 +310,8 @@ extension SelfCheck {
     }
 
     /// Where each step stands, the button with the keyboard's focus, and what screen readers hear
-    /// of each row: its words, which the focused button also has, as its description.
+    /// of each row: its words, which its button also has, as its description, where it has one,
+    /// whose row then takes no focus, so they're heard once.
     private func expectSteps(
         _ welcome: WelcomeDialog, _ progress: [WelcomeProgress], focus label: String, spoken: String? = nil
     ) async throws {
@@ -311,8 +326,15 @@ extension SelfCheck {
         }
         await settle(window.window)
         let tree = try await AccessibilityTree.read(depth: 60, children: 40)
-        for step in welcome.steps {
-            try require(tree.nodes.contains { $0.name == step.spoken }, "AT-SPI doesn't read the row “\(step.spoken)”")
+        for (index, step) in welcome.steps.enumerated() {
+            let row = tree.nodes.first { $0.name == step.spoken && $0.role == "list item" }
+            try require(row != nil, "AT-SPI doesn't read the row “\(step.spoken)”")
+            let hasButton = welcome.buttons[step.kind] != nil
+            try require(
+                (gtk_widget_get_focusable(welcome.rows[index]) != 0) != hasButton && row?.has("focusable") != hasButton,
+                hasButton
+                    ? "step \(index + 1)'s row takes the focus, as its button does: \(row?.line ?? "")"
+                    : "step \(index + 1)'s row, with no button, takes no focus: \(row?.line ?? "")")
         }
         let focused = tree.nodes.first { $0.has("focused") }
         try require(focused?.name == label, "AT-SPI reads the focus as \(focused?.line ?? "nothing")")
