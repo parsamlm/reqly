@@ -10,7 +10,9 @@ import Presentation
 /// Allow Devices on This Network; the devices waiting for you, each with Don't Allow and Allow;
 /// while devices are allowed, the setup code and the proxy settings to enter on a device, or that
 /// this computer isn't on a network devices can reach; and the devices you let in, each with
-/// Forget. While ufw is on, a row says how to let Reqly's port through it.
+/// Forget. While ufw is on, a row says how to let Reqly's port through it. Under the setup code,
+/// whose page has the steps for Android, Your Android App… says how your own app's debug builds
+/// trust Reqly's certificate.
 ///
 /// It shows a ``State``, from the app's model as it changes, or one a check gives it with
 /// ``preview(_:)``, such as a setup code for a made-up address, since the real one shows only while
@@ -47,6 +49,10 @@ final class PhonesPage {
     let startCapturingButton: Widget
     let httpsRow: Widget
     let setUpHTTPSButton: Widget
+    /// Your own Android app's line, with Your Android App…, which goes under it while the window
+    /// is narrow.
+    let androidAppRow: ButtonsRow
+    let androidAppButton: Widget
     let proxyGroup: Widget
     let serverRow: Widget
     let portRow: Widget
@@ -74,6 +80,8 @@ final class PhonesPage {
     var onDecide: ((DevicesBook.Request, Bool) -> Void)?
     var onForget: ((DevicesState.Known) -> Void)?
     var onStartCapturing: (() -> Void)?
+    /// Runs as you press Your Android App….
+    var onAndroidApp: (() -> Void)?
     /// Runs as something is copied, to say so.
     var onCopied: (() -> Void)?
 
@@ -115,6 +123,10 @@ final class PhonesPage {
         gtk_actionable_set_action_name(cast(setUpHTTPSButton), "app.set-up-https")
         adw_action_row_add_suffix(cast(httpsRow), setUpHTTPSButton)
         adw_preferences_group_add(cast(setUpGroup), httpsRow)
+        androidAppButton = HTTPSWidgets.suffixButton(AndroidAppWords.button)
+        androidAppRow = ButtonsRow(buttons: [androidAppButton], isNarrow: false)
+        androidAppRow.show(title: AndroidAppWords.phonesLine, subtitle: "")
+        adw_preferences_group_add(cast(setUpGroup), androidAppRow.row)
 
         proxyGroup = adw_preferences_group_new()
         adw_preferences_group_set_title(cast(proxyGroup), DeviceWords.proxyTitle)
@@ -166,6 +178,7 @@ final class PhonesPage {
             onAllow?(adw_switch_row_get_active(cast(allowRow)) != 0)
         }
         connect(startCapturingButton, "clicked") { [weak self] in self?.onStartCapturing?() }
+        connect(androidAppButton, "clicked") { [weak self] in self?.onAndroidApp?() }
         code.onCopied = { [weak self] in self?.onCopied?() }
         show(State())
     }
@@ -265,11 +278,12 @@ final class PhonesPage {
         waitingButtonsRows = waitingButtonsRows.filter { key, _ in waiting.contains { $0.id == key } }
     }
 
-    /// Puts the code over its words, and each waiting device's buttons under its address, while the
-    /// window is narrow, or beside them.
+    /// Puts the code over its words, each waiting device's buttons under its address, and Your
+    /// Android App… under its line, while the window is narrow, or beside them.
     func narrow(_ isNarrow: Bool) {
         self.isNarrow = isNarrow
         code.narrow(isNarrow)
+        androidAppRow.narrow(isNarrow)
         for row in waitingButtonsRows.values {
             row.narrow(isNarrow)
         }

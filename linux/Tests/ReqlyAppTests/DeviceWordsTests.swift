@@ -85,6 +85,73 @@ import Testing
         #expect(EmulatorWords.changing("Pixel 8 API 35") == "Changing Pixel 8 API 35")
     }
 
+    @Test func saysHowYourAndroidAppTrustsReqly() {
+        #expect(AndroidAppWords.button == "Your Android App…")
+        #expect(AndroidAppWords.title == "Your Android App")
+        #expect(AndroidAppWords.phonesLine == "Your own Android app's debug builds can trust Reqly's certificate too.")
+        // Every app's words, the same as the Mac's and Windows'.
+        let words = [
+            AndroidAppWords.intro, AndroidAppWords.configTitle, AndroidAppWords.config, AndroidAppWords.manifestTitle,
+            AndroidAppWords.manifest, AndroidAppWords.runTitle, AndroidAppWords.run, AndroidAppWords.existingConfig,
+            AndroidAppWords.releaseTitle, AndroidAppWords.release, AndroidAppWords.pins, AndroidAppWords.more,
+        ].map(AndroidAppWords.plain)
+        #expect(
+            words == [
+                "Since Android 7, apps trust only the system's certificates. Your app's debug builds can trust Reqly's too, with a network security config. Release builds stay as they are.",
+                "Add the Config",
+                "Save this in your app's resources as res/xml/network_security_config.xml, such as in app/src/main/res/xml.",
+                "Name It in the Manifest",
+                "In AndroidManifest.xml, add this to the <application> element:",
+                "Run a Debug Build",
+                "Install Reqly's certificate on the device or emulator and point it at Reqly, then run your app's debug build.",
+                #"If your app has a network security config already, add <certificates src="user" /> to the trust anchors of its <debug-overrides>."#,
+                "Release Builds Too",
+                "To trust Reqly's certificate in release builds as well, use this config instead. Anyone who installs a certificate could then read your app's HTTPS, so keep it out of the builds you publish.",
+                "Pins your app checks in its own code, such as with OkHttp's CertificatePinner, still apply. Flutter's HTTP client uses neither Android's proxy setting nor these certificates.",
+                "More on reqly.net",
+            ])
+        #expect(AndroidAppWords.help == "https://reqly.net/docs/android-apps/")
+    }
+
+    @Test func showsTheCodeInYourAndroidAppsWordsInMonospace() {
+        #expect(
+            AndroidAppWords.markup(AndroidAppWords.config)
+                == "Save this in your app's resources as <tt>res/xml/network_security_config.xml</tt>, such as in <tt>app/src/main/res/xml</tt>."
+        )
+        #expect(
+            AndroidAppWords.markup(AndroidAppWords.existingConfig)
+                == #"If your app has a network security config already, add <tt>&lt;certificates src="user" /&gt;</tt> to the trust anchors of its <tt>&lt;debug-overrides&gt;</tt>."#
+        )
+        #expect(AndroidAppWords.markup("Fish & chips, <b>") == "Fish &amp; chips, &lt;b&gt;")
+        #expect(AndroidAppWords.plain(AndroidAppWords.intro) == AndroidAppWords.intro)
+    }
+
+    @Test func copiesTheCoresOwnSnippets() {
+        let snippets = AndroidAppWords.Snippet.allCases
+        #expect(
+            snippets.map(\.text) == [
+                AndroidAppConfig.debugBuilds, AndroidAppConfig.manifestAttribute, AndroidAppConfig.allBuilds,
+            ])
+        #expect(snippets.map(\.name) == ["network_security_config.xml", "Manifest Attribute", "Release Builds Config"])
+        #expect(
+            snippets.map(\.copy) == [
+                "Copy the Config", "Copy the Manifest Attribute", "Copy the Release Builds Config",
+            ])
+        // Copied as they are, with no line added at the end or lost.
+        #expect(snippets.allSatisfy { !$0.text.hasSuffix("\n") && !$0.text.hasPrefix("\n") })
+    }
+
+    @Test func colorsTheManifestAttributeAsItsElementDoes() {
+        let text = AndroidAppDialog.codeText(.manifestAttribute)
+        #expect(text.text == AndroidAppConfig.manifestAttribute)
+        // The attribute's name, then its value in quotes, as in the element.
+        #expect(text.runs.map(\.color) == [.literal, .string])
+        #expect(text.runs.first?.start == 0 && text.runs.last?.end == AndroidAppConfig.manifestAttribute.count)
+        let config = AndroidAppDialog.codeText(.config)
+        #expect(config.text == AndroidAppConfig.debugBuilds && config.isCode && !config.wraps)
+        #expect(config.runs.contains { $0.color == .number })
+    }
+
     @Test func notesDevicesThatCanConnectWhileCapturing() {
         let allowed = DevicesState(allowsNetworkDevices: true, known: [], waiting: [], addresses: [])
         #expect(DeviceNotes.notes(isCapturing: true, devices: allowed).map(\.text) == ["Devices can connect"])

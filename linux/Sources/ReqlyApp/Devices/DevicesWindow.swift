@@ -12,7 +12,8 @@ import LinuxApps
 /// closed as it hides, and works on the live session. While the Phones and Tablets page shows,
 /// the devices and this computer's addresses are read again every 5 s, as it may join another
 /// network; while the Android Emulators page shows, adb is asked again every 10 s, as an emulator
-/// that's starting up is ready a little later.
+/// that's starting up is ready a little later. Both pages' Your Android App… opens one dialog,
+/// which the window keeps.
 @MainActor
 final class DevicesWindow: SecondaryWindow, ShowsAttention {
     /// The window's pages.
@@ -44,6 +45,8 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
     let narrow: OpaquePointer
     let phones: PhonesPage
     let emulators: EmulatorsPage
+    /// Your Android App…, once it has opened.
+    private(set) var androidApp: AndroidAppDialog?
     private let toasts: Widget
     private var observer: Int?
     private var httpsObserver: Int?
@@ -132,10 +135,12 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
         phones.onForget = { [weak self] device in self?.forget(device) }
         phones.onStartCapturing = { [weak self] in self?.startCapturing() }
         phones.onCopied = { [weak self] in self?.toast("Copied") }
+        phones.onAndroidApp = { [weak self] in self?.showAndroidApp() }
         emulators.onRefresh = { [weak self] in self?.refreshEmulators() }
         emulators.onUseReqly = { [weak self] emulator, uses in self?.setUsesReqly(emulator, uses) }
         emulators.onCopyCertificate = { [weak self] emulator in self?.copyCertificate(to: emulator) }
         emulators.onCopied = { [weak self] in self?.toast("Copied") }
+        emulators.onAndroidApp = { [weak self] in self?.showAndroidApp() }
 
         connect(stack, "notify::visible-child-name") { [weak self] in self?.schedule() }
         connect(window, "map") { [weak self] in self?.schedule() }
@@ -171,6 +176,14 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
     ) {
         guard !isGone else { return }
         DetailsBlocks.toast(words, from: toasts, button: button, isUrgent: isUrgent, onButton: onButton)
+    }
+
+    /// Shows Your Android App… over the window, made the first time.
+    func showAndroidApp() {
+        guard !isGone else { return }
+        let dialog = androidApp ?? AndroidAppDialog()
+        androidApp = dialog
+        dialog.present(over: window)
     }
 
     /// The window went: it hears the app no more, and reads nothing more.

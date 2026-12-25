@@ -8,7 +8,8 @@ import GtkBinding
 /// capturing comes first; the emulators that run, each with its status, a spinner while Reqly
 /// changes it, Use Reqly or Stop Using Reqly, and Copy Certificate, which waits for HTTPS to be set
 /// up, with what happened last under it; adb's problem, in Linux's words when there's no adb, with
-/// the command that installs it; and the steps to install the certificate. Refresh asks adb again.
+/// the command that installs it; and the steps to install the certificate, with Your Android App…,
+/// which says how your own app's debug builds trust it. Refresh asks adb again.
 @MainActor
 final class EmulatorsPage {
     /// What the page shows.
@@ -34,6 +35,7 @@ final class EmulatorsPage {
     let problemRow: Widget
     let installButton: Widget
     let noneRow: Widget
+    let androidAppButton: Widget
     /// What it shows now.
     private(set) var shown = State()
     private let emulatorRows: KeyedRows
@@ -47,6 +49,8 @@ final class EmulatorsPage {
     var onCopyCertificate: ((AndroidEmulator) -> Void)?
     /// Runs as the command that installs adb is copied, to say so.
     var onCopied: (() -> Void)?
+    /// Runs as you press Your Android App….
+    var onAndroidApp: (() -> Void)?
 
     init() {
         page = adw_preferences_page_new()
@@ -82,6 +86,11 @@ final class EmulatorsPage {
         gtk_widget_add_css_class(optIn, "dim-label")
         gtk_widget_set_margin_top(optIn, 8)
         adw_preferences_group_add(cast(httpsGroup), optIn)
+        // After the note that says your own app can.
+        androidAppButton = gtk_button_new_with_label(AndroidAppWords.button)
+        gtk_widget_set_halign(androidAppButton, GTK_ALIGN_START)
+        gtk_widget_set_margin_top(androidAppButton, 12)
+        adw_preferences_group_add(cast(httpsGroup), androidAppButton)
 
         for group in [introGroup, runningGroup, httpsGroup] {
             adw_preferences_page_add(cast(page), cast(group))
@@ -91,6 +100,7 @@ final class EmulatorsPage {
         emulatorRows.fallbackFocus = { [weak self] in self?.refreshButton }
         connect(refreshButton, "clicked") { [weak self] in self?.onRefresh?() }
         connect(installButton, "clicked") { [weak self] in self?.onCopied?() }
+        connect(androidAppButton, "clicked") { [weak self] in self?.onAndroidApp?() }
         show(State())
     }
 

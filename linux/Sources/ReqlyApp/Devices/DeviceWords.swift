@@ -2,9 +2,9 @@ import CoreInterface
 import DeviceBridge
 import Foundation
 
-// What the Devices window, the question a device asks and the devices' status note say, in the
-// Mac's words with this computer for this Mac, apart from the windows, so the words have tests of
-// their own.
+// What the Devices window, its Your Android App… dialog, the question a device asks and the
+// devices' status note say, in the Mac's words with this computer for this Mac, apart from the
+// windows, so the words have tests of their own.
 
 /// The Phones and Tablets page's words.
 enum DeviceWords {
@@ -136,6 +136,81 @@ enum EmulatorWords {
     /// or the core's.
     static func problem(of emulators: Emulators) -> String? {
         emulators.hasAdb ? emulators.problem : adbMissing
+    }
+}
+
+/// Your Android App…'s words, from the Android Emulators page and the Phones and Tablets page: how
+/// your own Android app's debug builds trust Reqly's certificate, with the core's network security
+/// config and manifest attribute, as the Mac's and Windows' Devices windows say it. Code in the
+/// words is between backticks, which ``plain(_:)`` drops and ``markup(_:)`` shows in monospace.
+enum AndroidAppWords {
+    static let button = "Your Android App…"
+    static let title = "Your Android App"
+    /// The Phones and Tablets page's line, beside the button.
+    static let phonesLine = "Your own Android app's debug builds can trust Reqly's certificate too."
+
+    static let intro =
+        "Since Android 7, apps trust only the system's certificates. Your app's debug builds can trust Reqly's too, with a network security config. Release builds stay as they are."
+    static let configTitle = "Add the Config"
+    static let config =
+        "Save this in your app's resources as `\(AndroidAppConfig.path)`, such as in `app/src/main/res/xml`."
+    static let manifestTitle = "Name It in the Manifest"
+    static let manifest = "In `AndroidManifest.xml`, add this to the `<application>` element:"
+    static let runTitle = "Run a Debug Build"
+    static let run =
+        "Install Reqly's certificate on the device or emulator and point it at Reqly, then run your app's debug build."
+    static let existingConfig =
+        "If your app has a network security config already, add `\(AndroidAppConfig.userCertificates)` to the trust anchors of its `<debug-overrides>`."
+    static let releaseTitle = "Release Builds Too"
+    static let release =
+        "To trust Reqly's certificate in release builds as well, use this config instead. Anyone who installs a certificate could then read your app's HTTPS, so keep it out of the builds you publish."
+    static let pins =
+        "Pins your app checks in its own code, such as with OkHttp's CertificatePinner, still apply. Flutter's HTTP client uses neither Android's proxy setting nor these certificates."
+    static let more = "More on reqly.net"
+    static let help = AndroidAppConfig.help.absoluteString
+
+    /// A snippet the dialog shows, with Copy: the core's own text, what screen readers call its
+    /// code, and its Copy.
+    enum Snippet: CaseIterable {
+        case config, manifestAttribute, releaseBuilds
+
+        var text: String {
+            switch self {
+            case .config: AndroidAppConfig.debugBuilds
+            case .manifestAttribute: AndroidAppConfig.manifestAttribute
+            case .releaseBuilds: AndroidAppConfig.allBuilds
+            }
+        }
+
+        var name: String {
+            switch self {
+            case .config: AndroidAppConfig.path.split(separator: "/").last.map(String.init) ?? AndroidAppConfig.path
+            case .manifestAttribute: "Manifest Attribute"
+            case .releaseBuilds: "Release Builds Config"
+            }
+        }
+
+        var copy: String {
+            switch self {
+            case .config: "Copy the Config"
+            case .manifestAttribute: "Copy the Manifest Attribute"
+            case .releaseBuilds: "Copy the Release Builds Config"
+            }
+        }
+    }
+
+    /// `words` as they read, without the backticks around their code.
+    static func plain(_ words: String) -> String {
+        words.replacingOccurrences(of: "`", with: "")
+    }
+
+    /// `words` as Pango markup, their code in monospace.
+    static func markup(_ words: String) -> String {
+        words.split(separator: "`", omittingEmptySubsequences: false).enumerated().map { index, part in
+            let escaped = part.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+                .replacingOccurrences(of: ">", with: "&gt;")
+            return index.isMultiple(of: 2) ? escaped : "<tt>\(escaped)</tt>"
+        }.joined()
     }
 }
 
