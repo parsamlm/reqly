@@ -251,7 +251,16 @@ extension SelfCheck {
             try require(
                 rows.contains { $0.description == "Ctrl+N" },
                 "screen readers hear New Request in Keyboard Shortcuts as \(rows.map(\.line)), not with Ctrl+N")
-            note("Keyboard Shortcuts' rows say their keys: New Request, Ctrl+N")
+            // Only by those words: Orca 48 said the keys' caps in the row instead, "Ctrl" without
+            // the "?", and left the words out as too like them.
+            let row = tree.subtree { $0.role == "list item" && $0.name == "Keyboard Shortcuts" }
+            let caps = row.dropFirst().filter { !$0.name.isEmpty && $0.name != "Keyboard Shortcuts" }
+            try require(
+                row.first?.description == "Ctrl+?" && caps.isEmpty,
+                "screen readers hear Keyboard Shortcuts in Keyboard Shortcuts as \(row.map(\.line))")
+            note(
+                "Keyboard Shortcuts' rows say their keys: New Request, Ctrl+N; Keyboard Shortcuts, Ctrl+?, with no "
+                    + "key caps")
         }
         if closingWithControlW {
             try FakeInput.press("Control_L", "w", in: window)

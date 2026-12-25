@@ -177,6 +177,10 @@ enum ShortcutsDialog {
                 adw_preferences_row_set_title(cast(row), item.title)
                 let keys = gtk_shortcut_label_new(item.keys)!
                 gtk_widget_set_valign(keys, GTK_ALIGN_CENTER)
+                // Screen readers hear the keys only as the row's description: Orca 48 said the
+                // label's key caps in their place, as "Ctrl" for Ctrl+?, and left the description
+                // out as too like them.
+                setAccessibleHidden(keys, true)
                 adw_action_row_add_suffix(cast(row), keys)
                 // libadwaita describes the row by its subtitle, which hides a description of its
                 // own, and this row has none.
