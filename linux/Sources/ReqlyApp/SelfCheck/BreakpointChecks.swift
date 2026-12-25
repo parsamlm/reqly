@@ -13,6 +13,12 @@ extension SelfCheck {
         Part(name: "breakpoints", seconds: 300) { try await $0.checkBreakpoints() }
     ]
 
+    /// Toasts that slide past one another, in a copy of Reqly that the breakpoints part starts
+    /// with the memory it frees poisoned: see ``checkToastSlides()``.
+    static let toastSlidesParts: [Part] = [
+        Part(name: "toast-slides", seconds: 30) { try await $0.checkToastSlides() }
+    ]
+
     /// Breakpoints made in their editor hold requests and responses through Reqly. A request sent
     /// from the composer, held: its row selected and the paused editor in the live window's
     /// details, with its banner, its line, its fields and its headers; the same edit in the
@@ -28,7 +34,9 @@ extension SelfCheck {
     /// Show; a pause said once in the live window; a toast in Rules, Devices, a composer and the
     /// script editor, kept up while a screen reader runs, and gone as its request goes on; and
     /// capturing stopped with a request held, as the live window hides. GTK warns of nothing
-    /// meanwhile.
+    /// meanwhile. First, toasts that slide past one another, in a copy of Reqly whose freed memory
+    /// is poisoned, which says why it crashed, if it does, where the same toasts later in this run
+    /// would end it.
     func checkBreakpoints() async throws {
         // Wide enough for the details beside the list, where the paused editor shows by itself.
         var width: Int32 = 0
@@ -47,6 +55,7 @@ extension SelfCheck {
         defer { traffic.server.stop() }
         do {
             let steps: [(String, () async throws -> Void)] = [
+                ("toasts that slide, in a copy", { try await self.checkToastSlidesInACopy() }),
                 ("breakpoints from their editor", { try await self.makeBreakpoints(traffic) }),
                 ("a held request in both editors", { try await self.checkHeldRequest(traffic) }),
                 ("a held response", { try await self.checkHeldResponse(traffic) }),
@@ -779,7 +788,8 @@ extension SelfCheck {
         let editor = try present(found, "no script editor")
         await settle(editor.window)
         // Over each window you're in, the dialog that shows as its request pauses, if any, with
-        // whether it has toasts of its own, how it closes, and the dialog once it has, if it's kept.
+        // whether it has toasts of its own, how it closes, and the dialog once it has, if it's
+        // kept.
         typealias Over = (
             open: () async throws -> (Widget, hasToasts: Bool), close: () async throws -> Void, kept: () -> Widget?
         )
@@ -1127,5 +1137,49 @@ extension SelfCheck {
         await settle()
         note(
             String(format: "capturing stopped with a request held: it went in %.2f s, and its app \(outcome)", seconds))
+    }
+
+    /// The toasts the held-behind step starts with, Undo dismissed at once and Copied over it, in
+    /// a copy of Reqly in which glibc fills the memory Reqly frees and keeps none aside to hand out
+    /// again, as app.sh's --poison-freed-memory does, so a toast dismissed while libadwaita can
+    /// still write to it crashes the copy nearly every time, rather than this run now and then.
+    private func checkToastSlidesInACopy() async throws {
+        let lines = try await runInCopy(
+            ["toast-slides"], options: [], seconds: 45,
+            environment: ["MALLOC_PERTURB_": "165", "GLIBC_TUNABLES": "glibc.malloc.tcache_count=0"])
+        for line in lines where !line.hasSuffix("parts passed") {
+            note("in a copy with freed memory poisoned: \(line.trimmingCharacters(in: .whitespaces))")
+        }
+    }
+
+    /// libadwaita 1.5 to 1.9 lose track of a toast's slide in when a toast that shows at once moves
+    /// it aside: a toast that shows as another slides away slides in for 500 ms, and slides away
+    /// in 300, so moved aside within 200 ms, it's out of view before its slide in ends. Dismissed
+    /// then, it goes, and as the slide in ends, libadwaita writes to what it freed. Four times in
+    /// the live window: Undo, shown at once over Copied, dismissed at once, then Copied, shown at
+    /// once over it, as the held-behind step does in Rules. Undo slides away each time; once the
+    /// last Copied is closed, it doesn't show again, as it has gone.
+    func checkToastSlides() async throws {
+        let window = window
+        let ours = [RuleWords.deleted, "Copied"]
+        func shown() -> [String] { toastWords(in: window.window).filter { ours.contains($0) } }
+        try await until("the live window to show") { gtk_widget_get_mapped(window.window) != 0 }
+        await settle()
+        var copied = try present(window.toast("Copied", isUrgent: true), "no Copied toast")
+        try await until("Copied to show", seconds: 2) { shown() == ["Copied"] }
+        try? await Task.sleep(for: .milliseconds(400))
+        for round in 1...4 {
+            let undo = try present(window.toast(RuleWords.deleted, button: "Undo", isUrgent: true), "no Undo toast")
+            DetailsBlocks.dismiss(undo)
+            copied = try present(window.toast("Copied", isUrgent: true), "no Copied toast")
+            try require(shown().contains(RuleWords.deleted), "round \(round): Undo's toast didn't show")
+            try? await Task.sleep(for: .milliseconds(1200))
+            try require(shown() == ["Copied"], "round \(round): 1.2 s on, the toasts were \(shown())")
+        }
+        DetailsBlocks.dismiss(copied)
+        try await until("Copied to go", seconds: 2) { shown().isEmpty }
+        try? await Task.sleep(for: .milliseconds(600))
+        try require(shown().isEmpty, "once Copied went, \(shown()) showed")
+        note("four times, Undo shown at once, dismissed, and moved aside by Copied, which went, with Undo gone")
     }
 }
