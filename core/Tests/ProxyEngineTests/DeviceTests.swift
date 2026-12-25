@@ -189,6 +189,11 @@ import Testing
             let android = try #require(page.body.range(of: "<h2>Android</h2>"))
             let iPhone = try #require(page.body.range(of: "<h2>iPhone and iPad</h2>"))
             #expect(android.lowerBound < iPhone.lowerBound)
+            // Its note links to how your own app's debug builds can trust the certificate.
+            #expect(
+                page.body.contains(
+                    #"Debug builds of your own apps can: see <a href="https://reqly.net/docs/android-apps/">reqly.net/docs/android-apps</a>.</p>"#
+                ))
 
             #expect(certificate.status == 200)
             #expect(certificate.headers["Content-Type"] == ["application/x-x509-ca-cert"])
@@ -203,6 +208,8 @@ import Testing
             }
             #expect(response.status == 200)
             #expect(response.body.contains("Set up this device"))
+            // Before HTTPS is set up, the Android note still says how your own apps can opt in.
+            #expect(response.body.contains(#"<a href="https://reqly.net/docs/android-apps/">"#))
             #expect(!harness.log.events.contains { $0.requestHead != nil })
         }
     }

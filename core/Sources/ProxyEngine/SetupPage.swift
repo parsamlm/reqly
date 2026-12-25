@@ -15,6 +15,10 @@ struct SetupPage {
     /// The certificate's path. Both iOS and Android take it in DER.
     static let certificatePath = "/reqly-ca.crt"
 
+    /// reqly.net's page on how your own Android app's debug builds can trust Reqly's certificate,
+    /// the same as DeviceBridge's `AndroidAppConfig.help`.
+    static let androidAppsHelp = "https://reqly.net/docs/android-apps/"
+
     /// The Mac's address as the device reached it, such as `192.168.1.125`.
     let host: String
     let port: Int
@@ -91,10 +95,11 @@ struct SetupPage {
             ]
         }
         let iPhone = section("iPhone and iPad", iPhoneSteps)
+        let androidAppsLink = #"<a href="\#(escaped(Self.androidAppsHelp))">reqly.net/docs/android-apps</a>"#
         let android = section(
             "Android", androidSteps,
             note:
-                "On Android 7 and later, apps trust a certificate you install only if they opt in. Debug builds of your own apps can."
+                "On Android 7 and later, apps trust a certificate you install only if they opt in. Debug builds of your own apps can: see \(androidAppsLink)."
         )
         return """
             <!doctype html>
