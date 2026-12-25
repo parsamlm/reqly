@@ -412,6 +412,21 @@ extension SelfCheck {
             .compactMap { string(adw_preferences_row_get_title(cast($0))) }
         try require(title == SessionWords.exportTitle, "the dialog is titled \(title)")
         try require(labels.contains(SessionWords.exportIntro), "the dialog doesn't say what HAR files are: \(labels)")
+        // On libadwaita 1.5, screen readers hear what it's for as it opens, as they hear an
+        // alert's body: a dialog named by its title and described by it, which says its title
+        // only so, as Orca says a dialog's labels in place of its description.
+        if !LibraryVersion.adwaita(atLeast: 6) {
+            // GTK tells screen readers of an element only once they've read it, as Orca has.
+            _ = try await AccessibilityTree.read(depth: 60, children: 60)
+            let tree = try await AccessibilityTree.read(depth: 60, children: 60)
+            let dialogs = tree.nodes.filter { $0.role == "dialog" }
+            let titles = tree.nodes.filter { $0.role == "label" && $0.name == SessionWords.exportTitle }
+            try require(
+                dialogs.contains { $0.name == SessionWords.exportTitle && $0.description == SessionWords.exportIntro }
+                    && titles.isEmpty,
+                "screen readers have the dialogs as \(dialogs.map { $0.line.trimmingCharacters(in: .whitespaces) }), "
+                    + "with \(titles.count) labels “\(SessionWords.exportTitle)”")
+        }
         try require(
             rows.prefix(2) == [SessionWords.selectedRequest, SessionWords.allRequests(62)], "the dialog offers \(rows)")
         try require(dialog.choice == .selected, "the selected request isn't chosen")

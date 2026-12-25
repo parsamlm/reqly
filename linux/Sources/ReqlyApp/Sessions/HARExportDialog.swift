@@ -84,7 +84,15 @@ final class HARExportDialog {
         self.window = window
         self.session = session
 
-        dialog = cast(adw_dialog_new())
+        // Screen readers hear what it's for as it opens, as they hear an alert's body. libadwaita
+        // 1.5 names a dialog for them only by the title in its header bar, which Orca 46 says in
+        // place of a description, and says its group's description only as Tab comes to it; so
+        // there, as nameAlert has an alert, it's a dialog to them, which GTK sets only as it's
+        // made, named by its title and described by what it's for, its header bar's title left
+        // to its name.
+        let namesItself = !LibraryVersion.adwaita(atLeast: 6)
+        dialog =
+            namesItself ? makeWidget(adw_dialog_get_type(), role: GTK_ACCESSIBLE_ROLE_DIALOG) : cast(adw_dialog_new())
         // Kept for as long as its window is: see KeptDialogs.
         g_object_ref_sink(raw(dialog))
         adw_dialog_set_title(cast(dialog), SessionWords.exportTitle)
@@ -92,6 +100,13 @@ final class HARExportDialog {
         let header = adw_header_bar_new()!
         adw_header_bar_set_show_start_title_buttons(cast(header), 0)
         adw_header_bar_set_show_end_title_buttons(cast(header), 0)
+        if namesItself {
+            setAccessibleLabel(dialog, SessionWords.exportTitle)
+            setAccessibleDescription(dialog, SessionWords.exportIntro)
+            let title = adw_window_title_new(SessionWords.exportTitle, nil)!
+            setAccessibleHidden(title, true)
+            adw_header_bar_set_title_widget(cast(header), title)
+        }
         cancelButton = gtk_button_new_with_label("Cancel")
         exportButton = gtk_button_new_with_label("Export…")
         gtk_widget_add_css_class(exportButton, "suggested-action")
