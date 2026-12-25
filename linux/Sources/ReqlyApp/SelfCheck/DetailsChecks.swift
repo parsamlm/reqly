@@ -332,17 +332,22 @@ extension SelfCheck {
         ]
         let name = { (breakpoint: OpaquePointer?) in names.first { $0.0 == breakpoint }?.1 ?? "none" }
         // Each width after the first changes one breakpoint: the window's, or the details', which
-        // moves their tabs under the pages.
+        // moves their tabs under the pages. The chosen tab's, from the width the comment's steps
+        // end at, change only the window's.
         typealias Width = (pixels: Int32, breakpoint: OpaquePointer?, tabsUnder: Bool)
-        let layouts: [(text: Double, isOver: Bool, widths: [Width])] = [
+        let layouts: [(text: Double, isOver: Bool, widths: [Width], tabWidths: [Width])] = [
             (
                 1, true,
                 [
                     (620, window.columnsGo, false), (545, window.columnsGo, true), (620, window.columnsGo, false),
                     (700, window.sidebarFolds, false), (620, window.columnsGo, false),
-                ]
+                ],
+                [(700, window.sidebarFolds, false), (620, window.columnsGo, false)]
             ),
-            (0.8, false, [(1180, nil, true), (1080, window.listNarrows, true), (1180, nil, true)]),
+            (
+                0.8, false, [(1180, nil, true), (1080, window.listNarrows, true), (1180, nil, true)],
+                [(1080, window.listNarrows, true), (1180, nil, true)]
+            ),
         ]
         let words = "Written as the tabs move"
         for layout in layouts {
@@ -405,12 +410,29 @@ extension SelfCheck {
                 try require(
                     gtk_widget_get_visible(details.commentSection) == 0, "the comment still shows once it's gone")
             }
+            // The chosen tab, in the header bar over the list and under the pages beside it, keeps
+            // it too as only the window's breakpoint changes.
+            try require(details.focusTab(), "the details' tab doesn't take the focus")
+            await settle()
+            let tab = try present(focusWidget, "nothing has the focus")
+            let tabs = layout.tabWidths[0].tabsUnder ? details.switcherBar : details.switcher
+            try require(
+                window.isInside(tab, tabs), "\(place), the \(focusType) has the focus, not a tab where the tabs are")
+            g_object_ref(raw(tab))
+            defer { g_object_unref(raw(tab)) }
+            for shown in layout.tabWidths {
+                try await resizeWindow(window.window, to: shown.pixels, text: layout.text)
+                try check(shown)
+                try require(
+                    focusWidget == tab, "at \(shown.pixels) px, \(place), the \(focusType) has the focus, not the tab")
+            }
         }
         note(
             "comment: Add Comment's field, empty and with words, keeps the focus as the details' tabs go under the "
                 + "pages at 545 px and back at 620 over the list, and as the window's 640 sp breakpoint changes at "
                 + "700 and back, and beside the list, the text at 0.8, its 1400 sp one at 1080 and back at 1180: its "
-                + "section shown, nothing saved till you leave it")
+                + "section shown, nothing saved till you leave it; and so does the chosen tab, in the header bar at "
+                + "700 and 620 over the list, and under the pages at 1080 and 1180 beside it")
         // Folded away under the details again, the list would go to its newest row as rows come
         // only once it shows, as GTK runs its frame callbacks only then: so it shows first, at the
         // window's own size, as it did before.

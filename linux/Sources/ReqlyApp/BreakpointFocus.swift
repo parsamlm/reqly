@@ -41,6 +41,28 @@ final class BreakpointFocus {
         connect(bin, "notify::current-breakpoint") { [weak self] in self?.changed() }
     }
 
+    /// Watches the breakpoint bin `window`, an AdwApplicationWindow or an AdwWindow, holds its
+    /// content in, whose breakpoints are the window's, keeping a focus in it for which `keeps` is
+    /// true; or none, for a window without one.
+    convenience init?(window: Widget, keeps: @escaping (Widget) -> Bool = { _ in true }) {
+        guard let bin = Self.bin(of: window) else { return nil }
+        self.init(bin, keeps: keeps)
+    }
+
+    /// The breakpoint bin libadwaita holds `window`'s content in, on 1.5, 1.7 and 1.9 alike.
+    static func bin(of window: Widget) -> Widget? {
+        var content: Widget?
+        if g_type_check_instance_is_a(cast(window), adw_application_window_get_type()) != 0 {
+            content = adw_application_window_get_content(cast(window))
+        } else if g_type_check_instance_is_a(cast(window), adw_window_get_type()) != 0 {
+            content = adw_window_get_content(cast(window))
+        }
+        guard let content, let bin = gtk_widget_get_parent(content),
+            g_type_check_instance_is_a(cast(bin), adw_breakpoint_bin_get_type()) != 0
+        else { return nil }
+        return bin
+    }
+
     /// Whether the focus goes back to a widget in `ancestor` once the bin shows what it holds.
     func keeps(in ancestor: Widget) -> Bool {
         var isIn = false

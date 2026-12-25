@@ -175,7 +175,8 @@ final class DetailsPane {
     /// for them to show ends once they move again.
     private var tabMoves = 0
     /// Give the focus back to the widget in the pane that had it, rather than a tab, as the tabs
-    /// move, and as the window's own breakpoints change: see tabsMoved() and keepFocus(in:).
+    /// move, and to the one that had it, a tab too, as the window's own breakpoints change: see
+    /// tabsMoved() and keepFocus(in:).
     private var keptFocus: [BreakpointFocus] = []
     /// What the pane hears from its session and HTTPS, until it goes, as a composer's does before
     /// the live session.
@@ -331,7 +332,11 @@ final class DetailsPane {
         // The tabs move as the breakpoint's setters show and hide them.
         connect(switcher, "notify::visible") { [weak self] in self?.tabsMoved() }
         connect(switcherBar, "notify::reveal") { [weak self] in self?.tabsMoved() }
-        keepFocus(through: widget)
+        // A focus on a tab goes to the tab that shows, as the tabs move: see tabsMoved().
+        keepFocus(through: widget) { [weak self] focus in
+            guard let self else { return false }
+            return !Self.isInside(focus, switcher) && !Self.isInside(focus, switcherBar)
+        }
         listener = model.listen { [weak self] event in
             guard let self, let shown, case .rows(_, _, _, let steps) = event else { return }
             // A live request changes as it goes, and one a filter hides sends no change.
@@ -1143,24 +1148,27 @@ final class DetailsPane {
 
     /// As `window`'s own breakpoints change, the focus in the pane goes back to its widget too, as
     /// when the tabs move: the window's breakpoint bin hides all it holds for that frame, the pane
-    /// with it. Where the change folds the pane away, as when a composer's response goes under its
-    /// request, the widget doesn't show, and what leaving it does happens once the window shows
-    /// again.
+    /// with it. So does a focus on the chosen tab, unless the tabs moved as the pane was laid out
+    /// for the window's change, just before it, as tabsMoved() has that one. Where the change folds
+    /// the pane away, as when a composer's response goes under its request, the widget doesn't
+    /// show, and what leaving it does happens once the window shows again.
     func keepFocus(in window: Widget) {
-        guard let content = adw_application_window_get_content(cast(window)), let bin = gtk_widget_get_parent(content),
-            g_type_check_instance_is_a(cast(bin), adw_breakpoint_bin_get_type()) != 0
-        else { return }
-        keepFocus(through: bin)
+        guard let bin = BreakpointFocus.bin(of: window) else { return }
+        keepFocus(through: bin) { [weak self] focus in
+            guard let self else { return false }
+            return !(Self.isInside(focus, switcher) && gtk_widget_get_visible(switcher) == 0)
+                && !(Self.isInside(focus, switcherBar) && adw_view_switcher_bar_get_reveal(cast(switcherBar)) == 0)
+        }
     }
 
-    /// Gives the focus in the pane back to its widget, but for a tab's, as `bin`'s breakpoint
-    /// changes. What the comment field, the paused editor and a live page do as the focus leaves
-    /// them waits while their widget waits to have the focus back, and happens once each wait has
-    /// ended, if the focus didn't come back.
-    private func keepFocus(through bin: Widget) {
+    /// Gives the focus in the pane back to its widget, for which `keeps` is true, as `bin`'s
+    /// breakpoint changes. What the comment field, the paused editor and a live page do as the
+    /// focus leaves them waits while their widget waits to have the focus back, and happens once
+    /// each wait has ended, if the focus didn't come back.
+    private func keepFocus(through bin: Widget, keeps: @escaping (Widget) -> Bool) {
         let kept = BreakpointFocus(bin) { [weak self] focus in
             guard let self else { return false }
-            return Self.isInside(focus, widget) && !Self.isInside(focus, switcher) && !Self.isInside(focus, switcherBar)
+            return Self.isInside(focus, widget) && keeps(focus)
         }
         kept.onEnd = { [weak self] in
             guard let self else { return }

@@ -22,6 +22,7 @@ extension SelfCheck {
         try await withoutComplaints("Allow Devices on This Network") { try await checkAllowSwitch() }
         try await withoutComplaints("a device you let in") { try await checkKnownDevice() }
         try await withoutComplaints("the setup code") { try await checkSetupCode() }
+        try await withoutComplaints("the focus as the window narrows") { try await checkDevicesFocusAsItNarrows() }
         try await withoutComplaints("a device that asks") { try await checkDeviceQuestion() }
         try await withoutComplaints("a question whose device stops waiting") { try await checkQuestionFollows() }
         try await withoutComplaints("Waiting for You") { try await checkWaitingInDevices() }
@@ -294,6 +295,35 @@ extension SelfCheck {
             "the setup code for \(url): \(code.size) modules, \(perModule) px each, sharp (\(dark) black pixels, "
                 + "none grey), “QR code for \(url)” an image for screen readers; \(wide); "
                 + narrow.joined(separator: "; "))
+    }
+
+    /// Allow Devices on This Network keeps the keyboard's focus as the window narrows to 520
+    /// pixels, past 550 sp, and widens back to 880, as the window's breakpoint hides all it holds
+    /// for a frame.
+    private func checkDevicesFocusAsItNarrows() async throws {
+        let devices = try await openDevicesWindow()
+        let phones = devices.phones
+        let focus = { gtk_root_get_focus(cast(devices.window)) }
+        try await resizeWindow(devices.window, to: 880)
+        gtk_widget_grab_focus(phones.allowRow)
+        try await until("Allow Devices on This Network to have the focus", seconds: 3) {
+            focus().map { $0 == phones.allowRow || gtk_widget_is_ancestor($0, phones.allowRow) != 0 } == true
+        }
+        let had = try present(focus(), "nothing has the focus")
+        for (pixels, isNarrow) in [(Int32(520), true), (880, false)] {
+            try await resizeWindow(devices.window, to: pixels)
+            let narrows = adw_application_window_get_current_breakpoint(cast(devices.window)) == devices.narrow
+            try require(
+                narrows == isNarrow, "at \(pixels) pixels, the window's breakpoint \(narrows ? "applies" : "doesn't")")
+            let now = focus()
+            try require(
+                now == had,
+                "at \(pixels) pixels, the \(now.map { typeName(raw($0)) } ?? "nothing") has the focus, not Allow "
+                    + "Devices on This Network")
+        }
+        note(
+            "the focus as the window narrows: Allow Devices on This Network kept it at 520 pixels, past 550 sp, and "
+                + "back at 880")
     }
 
     /// The pixels of a PNG that are black, and those that are neither black nor white.
