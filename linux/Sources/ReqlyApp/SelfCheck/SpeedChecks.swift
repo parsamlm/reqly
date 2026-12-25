@@ -1054,6 +1054,7 @@ private struct SpeedLine: CustomStringConvertible {
         let waits = lines.compactMap(\.waits)
         if var worst = waits.max(by: { $0.longest < $1.longest }) {
             worst.over100 = waits.map(\.over100).max() ?? 0
+            worst.over200 = waits.map(\.over200).max() ?? 0
             line.waits = worst
         }
         return line

@@ -259,7 +259,17 @@ extension SelfCheck {
         try await Task.sleep(for: .milliseconds(50))
         let heldUp = watch.waits(from: held)
         note("thread watch: held for 150 ms, it saw \(heldUp)")
-        try require(heldUp.longest >= 120 && heldUp.over100 >= 1, "held up for 150 ms, the watch saw \(heldUp)")
+        try require(
+            heldUp.longest >= 120 && heldUp.over100 >= 1 && heldUp.over200 == 0,
+            "held up for 150 ms, the watch saw \(heldUp), \(heldUp.over200) over 200 ms")
+        let longer = monotonicMicroseconds()
+        usleep(250_000)
+        try await Task.sleep(for: .milliseconds(50))
+        let heldLonger = watch.waits(from: longer)
+        note("thread watch: held for 250 ms, it saw \(heldLonger), \(heldLonger.over200) over 200 ms")
+        try require(
+            heldLonger.longest >= 220 && heldLonger.over200 >= 1,
+            "held up for 250 ms, the watch saw \(heldLonger), \(heldLonger.over200) over 200 ms")
     }
 
     // MARK: - In copies of Reqly
