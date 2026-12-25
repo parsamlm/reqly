@@ -16,19 +16,25 @@ namespace Reqly.Devices;
 public sealed class AndroidAppDialog
 {
     private readonly ContentDialog dialog;
+    private readonly StackPanel content = new() { Spacing = 12, Padding = new Thickness(0, 0, 12, 0) };
+    /// <summary>The dialog's own scroller, which scrolls its content in a short window.</summary>
+    private readonly ScrollViewer scroller;
     private readonly Expander releaseBuilds;
+    /// <summary>What Release builds too shows when it's open: the words and the config.</summary>
+    private readonly StackPanel release = new() { Spacing = 12 };
+    /// <summary>Whether opening Release builds too scrolls it into view smoothly: it does, except for the self-check's picture.</summary>
+    private bool scrollsSmoothly = true;
     private readonly Action<string> copy;
     /// <summary>What the dialog says, in order, for the self-check.</summary>
     private readonly List<string> words = [];
-    /// <summary>The code blocks, by their names for screen readers, for the self-check.</summary>
-    private readonly List<(string Name, string Snippet, TextBlock Text, ScrollViewer Scroller)> blocks = [];
+    /// <summary>The code blocks, by their names for screen readers, and whether each is in Release builds too, for the self-check.</summary>
+    private readonly List<(string Name, ScrollViewer Scroller, bool IsInReleaseBuilds)> blocks = [];
     /// <summary>The Copy buttons, by their names for screen readers, and what pressing one does.</summary>
     private readonly Dictionary<string, (Button Button, Func<Task> Press)> copies = [];
 
     public AndroidAppDialog(XamlRoot root, Action<string> copy)
     {
         this.copy = copy;
-        var content = new StackPanel { Spacing = 12, Padding = new Thickness(0, 0, 12, 0) };
         content.Children.Add(Paragraph("Since Android 7, apps trust only the system's certificates. Your app's debug builds can trust Reqly's too, with a network security config. Release builds stay as they are."));
 
         content.Children.Add(Heading("Add the config"));
@@ -49,9 +55,8 @@ public sealed class AndroidAppDialog
         // builds you don't publish.
         const string releaseTitle = "Release builds too";
         words.Add(releaseTitle);
-        var release = new StackPanel { Spacing = 12 };
         release.Children.Add(Paragraph("To trust Reqly's certificate in release builds as well, use this config instead. Anyone who installs a certificate could then read your app's HTTPS, so keep it out of the builds you publish."));
-        release.Children.Add(Code(AndroidAppConfig.AllBuilds, "Release builds config", "Copy the release builds config"));
+        release.Children.Add(Code(AndroidAppConfig.AllBuilds, "Release builds config", "Copy the release builds config", isInReleaseBuilds: true));
         releaseBuilds = new Expander
         {
             Header = new TextBlock { Text = releaseTitle, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] },
@@ -62,6 +67,8 @@ public sealed class AndroidAppDialog
             Margin = new Thickness(0, 8, 0, 0),
         };
         AutomationProperties.SetName(releaseBuilds, releaseTitle);
+        // It's at the dialog's bottom edge, where its config would open out of sight.
+        releaseBuilds.Expanding += (_, _) => BringReleaseBuildsIntoView();
         content.Children.Add(releaseBuilds);
 
         var footer = new StackPanel { Spacing = 4, Margin = new Thickness(0, 4, 0, 0) };
@@ -73,13 +80,14 @@ public sealed class AndroidAppDialog
         footer.Children.Add(new HyperlinkButton { Content = more, NavigateUri = AndroidAppConfig.Help, Padding = new Thickness(0) });
         content.Children.Add(footer);
 
+        // Its own scroller, as About's license has, so the dialog fits a short window.
+        scroller = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         dialog = new ContentDialog
         {
             XamlRoot = root,
             Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
             Title = "Your Android app",
-            // Its own scroller, as About's license has, so the dialog fits a short window.
-            Content = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+            Content = scroller,
             CloseButtonText = "Close",
             DefaultButton = ContentDialogButton.Close,
         };
@@ -133,8 +141,54 @@ public sealed class AndroidAppDialog
 
     public void Hide() => dialog.Hide();
 
-    /// <summary>Opens Release builds too, for the self-check.</summary>
-    public void ShowReleaseBuilds() => releaseBuilds.IsExpanded = true;
+    /// <summary>Whether the dialog shows, as one of its window's open popups, for the self-check.</summary>
+    public bool IsOpen =>
+        dialog.XamlRoot is { } root && Microsoft.UI.Xaml.Media.VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(popup => popup.Child == dialog);
+
+    /// <summary>
+    /// Opens Release builds too, for the self-check, scrolling it into view at once rather than
+    /// smoothly, so the picture shows where it ends up.
+    /// </summary>
+    public void ShowReleaseBuilds()
+    {
+        scrollsSmoothly = false;
+        releaseBuilds.IsExpanded = true;
+    }
+
+    /// <summary>Whether Release builds too is open with all of its config in the dialog's view, for the self-check.</summary>
+    public bool ShowsReleaseBuilds()
+    {
+        if (!releaseBuilds.IsExpanded || release.ActualHeight == 0)
+        {
+            return false;
+        }
+        var bounds = release.TransformToVisual(scroller).TransformBounds(new Windows.Foundation.Rect(0, 0, release.ActualWidth, release.ActualHeight));
+        return bounds.Top >= -0.5 && bounds.Bottom <= scroller.ViewportHeight + 0.5;
+    }
+
+    /// <summary>
+    /// Scrolls Release builds too into view once it's laid out open, as at the dialog's bottom edge
+    /// its config would open out of sight, with nothing you can see changing.
+    /// </summary>
+    private void BringReleaseBuildsIntoView()
+    {
+        void Bring(object? sender, object e)
+        {
+            if (!releaseBuilds.IsExpanded)
+            {
+                releaseBuilds.LayoutUpdated -= Bring;
+                return;
+            }
+            // Until then, it's laid out closed, only as tall as its title.
+            if (release.ActualHeight == 0 || releaseBuilds.ActualHeight <= release.ActualHeight)
+            {
+                return;
+            }
+            releaseBuilds.LayoutUpdated -= Bring;
+            releaseBuilds.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = scrollsSmoothly });
+        }
+        releaseBuilds.LayoutUpdated += Bring;
+    }
 
     /// <summary>
     /// Presses the Copy button with this name for screen readers, as a click does, for the
@@ -150,17 +204,20 @@ public sealed class AndroidAppDialog
         return found.Button.Content as string ?? "";
     }
 
-    /// <summary>What the dialog says, and its code blocks, for the self-check.</summary>
+    /// <summary>What the dialog says, and its code blocks, by their names for screen readers, for the self-check.</summary>
     public string Describe() =>
-        $"{dialog.Title} · {string.Join(" | ", words)} · code: " +
-        string.Join(", ", blocks.Select(block => $"{block.Name} ({(block.Text.Text == block.Snippet ? "shows the snippet" : "shows something else")})")) +
-        $" · {dialog.CloseButtonText}";
+        $"{dialog.Title} · {string.Join(" | ", words)} · code: {string.Join(", ", blocks.Select(block => block.Name))} · {dialog.CloseButtonText}";
 
-    /// <summary>How wide the code blocks are, and whether each one scrolls sideways, for the self-check.</summary>
+    /// <summary>
+    /// How wide the dialog's content is, how much of it is in view, how wide the code blocks are,
+    /// and whether each one scrolls sideways, for the self-check. The dialog's own size would be
+    /// the whole window's, as it covers the window.
+    /// </summary>
     public string Sizes() =>
-        $"dialog {dialog.ActualWidth:0}×{dialog.ActualHeight:0} · " +
+        $"content {content.ActualWidth:0} wide, {scroller.ViewportHeight:0} of {scroller.ExtentHeight:0} high in view, scrolled to {scroller.VerticalOffset:0} · " +
         string.Join(", ", blocks.Select(block =>
-            $"{block.Name} {block.Scroller.ViewportWidth:0} wide, {(block.Scroller.ExtentWidth > block.Scroller.ViewportWidth + 0.5 ? $"scrolls sideways to {block.Scroller.ExtentWidth:0}" : "fits")}"));
+            block.IsInReleaseBuilds && !releaseBuilds.IsExpanded ? $"{block.Name} closed"
+            : $"{block.Name} {block.Scroller.ViewportWidth:0} wide, {(block.Scroller.ExtentWidth > block.Scroller.ViewportWidth + 0.5 ? $"scrolls sideways to {block.Scroller.ExtentWidth:0}" : "fits")}"));
 
     private TextBlock Heading(string text)
     {
@@ -188,7 +245,7 @@ public sealed class AndroidAppDialog
             {
                 continue;
             }
-            var run = new Run { Text = parts[index] };
+            var run = new Run { Text = index % 2 == 1 ? Unbroken(parts[index]) : parts[index] };
             if (index % 2 == 1)
             {
                 run.FontFamily = Blocks.Mono;
@@ -200,10 +257,18 @@ public sealed class AndroidAppDialog
     }
 
     /// <summary>
+    /// A file's name or a bit of code that a line doesn't break at its spaces or after its -, as the
+    /// Mac's sheet keeps it, nor after its /, where Windows breaks a line too, so a path doesn't look
+    /// like two names. One too long for a whole line still breaks, as the paragraph wraps.
+    /// </summary>
+    private static string Unbroken(string code) =>
+        code.Replace(" ", "\u00A0").Replace("/", "/\u2060").Replace("-", "-\u2060");
+
+    /// <summary>
     /// A snippet in monospace, which you can select, in a box that scrolls sideways rather than
     /// wrap its lines, and its Copy button beside it.
     /// </summary>
-    private Grid Code(string snippet, string name, string copyName)
+    private Grid Code(string snippet, string name, string copyName, bool isInReleaseBuilds = false)
     {
         var text = new TextBlock
         {
@@ -223,7 +288,7 @@ public sealed class AndroidAppDialog
             VerticalScrollMode = ScrollMode.Disabled,
         };
         AutomationProperties.SetName(scroller, name);
-        blocks.Add((name, snippet, text, scroller));
+        blocks.Add((name, scroller, isInReleaseBuilds));
         var frame = new Border
         {
             Background = Blocks.Resource("ControlFillColorSecondaryBrush"),
@@ -246,7 +311,8 @@ public sealed class AndroidAppDialog
     /// </summary>
     private Button CopyButton(string name, string snippet)
     {
-        var button = new Button { Content = "Copy", VerticalAlignment = VerticalAlignment.Top };
+        // As wide as Copied, so the button and the code beside it keep their widths as it changes.
+        var button = new Button { Content = "Copy", MinWidth = 84, VerticalAlignment = VerticalAlignment.Top };
         AutomationProperties.SetName(button, name);
         var presses = 0;
         async Task PressAsync()
@@ -254,7 +320,8 @@ public sealed class AndroidAppDialog
             copy(snippet);
             var press = ++presses;
             button.Content = "Copied";
-            FrameworkElementAutomationPeer.FromElement(button)?.RaiseNotificationEvent(
+            // The button's peer, made now if a screen reader hasn't asked for it yet.
+            (FrameworkElementAutomationPeer.FromElement(button) ?? FrameworkElementAutomationPeer.CreatePeerForElement(button))?.RaiseNotificationEvent(
                 AutomationNotificationKind.ActionCompleted, AutomationNotificationProcessing.ImportantMostRecent, "Copied", "copy");
             await Task.Delay(TimeSpan.FromSeconds(2));
             // Unless it was pressed again since.

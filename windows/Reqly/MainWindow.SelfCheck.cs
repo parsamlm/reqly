@@ -721,10 +721,11 @@ public sealed partial class MainWindow
         if (FindButton(preview, "Your Android app…") is { } android)
         {
             new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(android).Invoke();
-            var opened = await WaitForAsync(() => Devices.AndroidAppDialog.Showing is not null, 5);
-            Log($"your Android app from the phones page: {(opened ? "it opened" : "it didn't open")}");
-            Devices.AndroidAppDialog.Showing?.Hide();
-            await WaitForAsync(() => Devices.AndroidAppDialog.Showing is null, 5);
+            var opened = await WaitForAsync(() => Devices.AndroidAppDialog.Showing?.IsOpen == true, 5);
+            var shown = Devices.AndroidAppDialog.Showing;
+            shown?.Hide();
+            var closed = await WaitForAsync(() => shown?.IsOpen != true && Devices.AndroidAppDialog.Showing is null, 5);
+            Log($"your Android app from the phones page: {(opened ? "it opened" : "it didn't open")}, {(closed ? "and closed" : "and stayed open")}");
         }
         else
         {
@@ -747,14 +748,18 @@ public sealed partial class MainWindow
             Log("your Android app: not checked");
             return;
         }
+        // The window's size in DIPs, which are pixels only at 100% scaling.
+        string WindowSize() => $"{root.Size.Width:0}×{root.Size.Height:0} at {root.RasterizationScale:0.##}× scaling";
         var dialog = new Devices.AndroidAppDialog(root, CopySnippet);
         var showing = dialog.ShowAsync();
+        var opened = await WaitForAsync(() => dialog.IsOpen, 5);
         await Task.Delay(1000);
-        Log($"your Android app: {dialog.Describe()}");
-        Log($"  at {window.AppWindow.ClientSize.Width}×{window.AppWindow.ClientSize.Height}: {dialog.Sizes()}");
+        Log($"your Android app: {(opened ? "open" : "not open")} · {dialog.Describe()}");
+        Log($"  at {WindowSize()}: {dialog.Sizes()}");
         await SaveScreenshotAsync(dialog.View, path + ".android-app.png");
         dialog.ShowReleaseBuilds();
-        await Task.Delay(700);
+        await Task.Delay(1000);
+        Log($"  Release builds too, opened: {(dialog.ShowsReleaseBuilds() ? "its config is in view" : "its config is out of view")} · {dialog.Sizes()}");
         await SaveScreenshotAsync(dialog.View, path + ".android-app-release.png");
         (string Name, string Snippet)[] snippets =
         [
@@ -771,14 +776,20 @@ public sealed partial class MainWindow
                 : "copied nothing";
             Log($"  {name}: {copied} · the button says {says}");
         }
+        // A narrow window, 400×640 DIPs whatever the PC's scaling, as ResizeClient counts pixels.
+        // The Devices window has no smallest size, as none of Reqly's windows has. This leaves the
+        // dialog a little more than a ContentDialog's narrowest, 320 DIPs, below which every
+        // ContentDialog is cut off at its sides.
         var size = window.AppWindow.Size;
-        window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(560, 640));
+        var scale = root.RasterizationScale;
+        window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32((int)Math.Round(400 * scale), (int)Math.Round(640 * scale)));
         await Task.Delay(1000);
-        Log($"  at {window.AppWindow.ClientSize.Width}×{window.AppWindow.ClientSize.Height}: {dialog.Sizes()}");
+        Log($"  at {WindowSize()}: {dialog.Sizes()}");
         await SaveScreenshotAsync(dialog.View, path + ".android-app-narrow.png");
         dialog.Hide();
         await showing;
-        Log($"  closing it: {(Devices.AndroidAppDialog.Showing is null ? "closed" : "still open")}");
+        var closed = await WaitForAsync(() => !dialog.IsOpen, 5);
+        Log($"  closing it: {(closed ? "closed" : "still open")}");
         window.AppWindow.Resize(size);
     }
 
