@@ -15,6 +15,8 @@ final class ThreadWatch {
         var longest: Double
         /// How many were over 100 ms, which you'd notice.
         var over100: Int
+        /// How many were over 200 ms.
+        var over200 = 0
         /// How many ticks there were.
         var ticks: Int
 
@@ -56,6 +58,7 @@ final class ThreadWatch {
             let wait = Double(ticks[index] - ticks[index - 1]) / 1000 - 16
             waits.longest = max(waits.longest, wait)
             waits.over100 += wait > 100 ? 1 : 0
+            waits.over200 += wait > 200 ? 1 : 0
             waits.ticks += 1
             if ticks[index] > end { break }
         }
