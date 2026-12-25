@@ -114,9 +114,10 @@ protocol ShowsAttention: AnyObject {
 extension MainWindow: ShowsAttention {
     /// Whether the live window shows `attention` itself: its banners do, under the list's header
     /// bar, while the list's pane shows, and so does the paused editor, while the details show the
-    /// request held. A narrow window's details over the list hide the banners.
+    /// request held, or are about to, as its row is selected once it shows. A narrow window's
+    /// details over the list hide the banners.
     func shows(_ attention: Attention) -> Bool {
-        if case .paused(let id, _, _) = attention.subject, details.shown == id,
+        if case .paused(let id, _, _) = attention.subject, details.shown == id || list.awaitedID == id,
             gtk_widget_get_mapped(details.widget) != 0
         {
             return true

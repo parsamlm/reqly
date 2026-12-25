@@ -26,9 +26,11 @@ final class Banner {
     /// or none. Screen readers hear `title` as it shows, and again only once it has changed, while
     /// its window is the active one. Behind the window you're in, it says nothing: what needs you
     /// comes as a toast in that window, or as a notification, which the live window's banners
-    /// would only say again, a paused request twice more. Nor are its words said once you come to
-    /// its window, unless they change: you heard them from the toast, whose Show brings you there,
-    /// or you find them there, as a problem the Rules window shows while you're in another window.
+    /// would only say again, a paused request twice more. Nor does it say anything while its pane
+    /// is out of view, as the live window's list is under its details when narrow: a toast says
+    /// it then. Nor are its words said once you come to its window, unless they change: you heard
+    /// them from the toast, whose Show brings you there, or you find them there, as a problem the
+    /// Rules window shows while you're in another window.
     func show(_ title: String, button: String? = nil, onButton: (@MainActor () -> Void)? = nil) {
         self.onButton = onButton
         adw_banner_set_button_label(cast(widget), button)
@@ -38,7 +40,8 @@ final class Banner {
         adw_banner_set_revealed(cast(widget), 1)
         // From its window, as GTK says nothing from a widget that's only now coming into view.
         if let window = gtk_widget_get_root(widget).map({ cast($0) as Widget }),
-            gtk_window_is_active(cast(window)) != 0
+            gtk_window_is_active(cast(window)) != 0,
+            gtk_widget_get_parent(widget).map({ gtk_widget_get_mapped($0) != 0 }) ?? false
         {
             announce(window, title)
         }

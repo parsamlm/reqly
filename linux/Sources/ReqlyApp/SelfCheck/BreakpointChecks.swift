@@ -24,8 +24,8 @@ extension SelfCheck {
     /// Request; two held, each shown in turn, the banner saying two are held; one hidden by the
     /// search, shown at once; Continue All, with Ctrl+Alt+Return from the composer's window; Clear
     /// while held, the editor gone within 8 s, as Windows checks; a narrow window's banner and
-    /// Show; and capturing stopped with a request held, as the live window hides. GTK warns of
-    /// nothing meanwhile.
+    /// Show; a pause said once in the live window; and capturing stopped with a request held, as
+    /// the live window hides. GTK warns of nothing meanwhile.
     func checkBreakpoints() async throws {
         // Wide enough for the details beside the list, where the paused editor shows by itself.
         var width: Int32 = 0
@@ -54,6 +54,7 @@ extension SelfCheck {
                 ("Continue All", { try await self.checkContinueAll(traffic) }),
                 ("Clear while held", { try await self.checkClearWhileHeld(traffic) }),
                 ("a narrow window", { try await self.checkNarrowWhileHeld(traffic) }),
+                ("said once in the live window", { try await self.checkSaidOnce(traffic) }),
                 ("capturing stopped while held", { try await self.checkStopWhileHeld(traffic) }),
             ]
             for (name, step) in steps {
@@ -608,6 +609,99 @@ extension SelfCheck {
         note(
             "narrow: the row selected, the details left under the list, “\(title)” with Show beside it, which showed the editor"
         )
+    }
+
+    // MARK: - Said once
+
+    /// A request that pauses while the live window is the one you're in is said once, by its
+    /// paused editor as its row is selected: not by the list's banner a moment before; nor, in a
+    /// window whose details show another request over the list, by a toast there too, as the
+    /// paused editor takes that request's place. While the details over the list show another
+    /// held request's editor, a toast says it, with Show, and the list's banner, out of view, says
+    /// nothing.
+    private func checkSaidOnce(_ traffic: Traffic) async throws {
+        let session = try await session()
+        let port = traffic.server.port
+        let title = "Request paused by breakpoint “Held”"
+        var toasted = false
+        // What screen readers hear as each of `paths` pauses in turn, each shown by its editor or
+        // said by a toast, and whether a toast showed in the live window.
+        func heardAsTheyPause(_ paths: [String]) async throws -> [String] {
+            var failure: (any Error)?
+            let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 5) {
+                do {
+                    var pending: [Task<ProxyClient.Response, any Error>] = []
+                    for path in paths {
+                        pending.append(self.sending(traffic.client, "http://127.0.0.1:\(port)\(path)"))
+                        let paused = try await self.held(path) { $0.edit.url.hasSuffix(path) }
+                        try await self.until("\(path)'s editor to show, or a toast") {
+                            let shown = (self.window.details.pausedEditor as? PausedEditor).map {
+                                $0.id == paused.id && gtk_widget_get_mapped($0.widget) != 0
+                            }
+                            return shown == true || self.toastWords(in: self.window.window).contains(title)
+                        }
+                    }
+                    // What it says as it shows comes a moment after.
+                    try? await Task.sleep(for: .milliseconds(600))
+                    toasted = self.toastWords(in: self.window.window).contains(title)
+                    await session.continueAllPaused()
+                    for request in pending {
+                        _ = try await request.value
+                    }
+                } catch {
+                    failure = error
+                }
+            }
+            if let failure {
+                throw failure
+            }
+            return heard.compactMap(\.detail).filter { $0.localizedCaseInsensitiveContains("paused") }
+        }
+        gtk_window_present(cast(window.window))
+        try FakeInput.focus(window.window)
+        try await until("the live window in front") { gtk_window_is_active(cast(self.window.window)) != 0 }
+        await settle()
+        let beside = try await heardAsTheyPause(["/held/said"])
+        try require(
+            beside == [title] && !toasted, "as a request paused, the live window said \(beside), toasted: \(toasted)")
+
+        // The details over the list, showing a request that isn't held.
+        var width: Int32 = 0
+        var height: Int32 = 0
+        gtk_window_get_default_size(cast(window.window), &width, &height)
+        defer { gtk_window_set_default_size(cast(window.window), width, height) }
+        gtk_window_set_default_size(cast(window.window), 900, height)
+        try await until("the details to fold under the list") {
+            adw_navigation_split_view_get_collapsed(self.window.inner) != 0
+        }
+        func showOverTheList() async throws {
+            let other = try await newestRequest(session) { $0.state.isFinished }
+            window.list.select(id: other.id)
+            adw_navigation_split_view_set_show_content(window.inner, 1)
+            try await until("the details to show another request over the list") {
+                self.window.details.shown == other.id && gtk_widget_get_mapped(self.window.listPane) == 0
+            }
+            await settle()
+        }
+        try await showOverTheList()
+        let over = try await heardAsTheyPause(["/held/said-over"])
+        try require(
+            over == [title] && !toasted,
+            "as a request paused with another's details over the list, the live window said \(over), toasted: "
+                + "\(toasted)")
+        // And over another held request's editor.
+        try await showOverTheList()
+        let overHeld = try await heardAsTheyPause(["/held/said-first", "/held/said-second"])
+        adw_navigation_split_view_set_show_content(window.inner, 0)
+        await settle()
+        try require(
+            overHeld.count == 2 && overHeld[0] == title && overHeld[1] != title && overHeld[1].contains(title)
+                && toasted,
+            "as a request paused over another held request's editor, the live window said \(overHeld), toasted: "
+                + "\(toasted)")
+        note(
+            "a pause in the live window, beside the list and over it: said once, “\(title)”, by its editor; over "
+                + "another's editor, by a toast: “\(overHeld[1])”")
     }
 
     // MARK: - Capturing stops
