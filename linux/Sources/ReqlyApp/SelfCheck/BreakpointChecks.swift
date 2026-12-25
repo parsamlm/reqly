@@ -90,12 +90,20 @@ extension SelfCheck {
 
     // MARK: - Helpers
 
-    /// The live window's paused editor, once its details show `id` held.
+    /// The live window's paused editor, once its details show `id` held. Fails at once once `id`
+    /// is held no more, as when its app gave up waiting for an answer, rather than wait out the
+    /// part for an editor that won't show.
     private func liveEditor(of id: ExchangeID) async throws -> PausedEditor {
         let details = window.details
+        var isHeld = true
         try await until("the live window's details to show the paused editor of #\(id.rawValue)") {
-            details.shown == id && (details.pausedEditor as? PausedEditor)?.id == id
+            isHeld = self.model.paused.contains { $0.id == id }
+            return !isHeld || details.shown == id && (details.pausedEditor as? PausedEditor)?.id == id
         }
+        try require(
+            isHeld,
+            "#\(id.rawValue) went on before the live window's details showed its paused editor: its app may have "
+                + "given up waiting for it")
         return try present(details.pausedEditor as? PausedEditor, "the paused editor isn't one")
     }
 
@@ -803,14 +811,15 @@ extension SelfCheck {
                     "\(name)'s toast says \(DetailsBlocks.lastToastWords ?? "nothing"), for \(timeout ?? 1) s, not "
                         + "\(expected)")
                 try require(RulesCheckKit.toastButton("Show", in: shown) != nil, "\(name)'s toast has no Show")
-                if index == 1 {
-                    try await checkToastOverAKeptOne(title, in: devices)
-                }
                 let live = try await liveEditor(of: paused.id)
                 emit(raw(live.continueButton), "clicked")
                 _ = try await pending.value
                 try await until("\(name)'s toast to go as its request went on", seconds: 2) {
                     !self.toastWords(in: shown).contains(title)
+                }
+                // Once its request has gone on, as its app waits only so long for an answer.
+                if index == 1 {
+                    try await checkToastOverAKeptOne(in: devices)
                 }
                 seen.append("\(name) \(timeout ?? 1) s")
             }
@@ -831,8 +840,8 @@ extension SelfCheck {
         note(
             "held behind another window: a toast with Show, gone as its request went on, in \(seen.joined(separator: ", "))"
                 + " (0 s: until it's used or closed, with a screen reader); Undo's 0 s and Copied's 5 s with one; "
-                + "Copied shown and heard at once over Devices' kept toast, which came back after it, and Copied "
-                + "not, once Undo over it was closed; \(byCommand)")
+                + "Copied shown and heard at once over Undo's kept toast in Devices, which came back after it, and "
+                + "Copied not, once a device's toast over it was closed; \(byCommand)")
     }
 
     /// Orca run by a command, as `orca --replace`, leaves the accessibility bus's word as it was,
@@ -873,17 +882,28 @@ extension SelfCheck {
         return "with Orca run by a command, Undo's toast 0 s, and 5 s once it ended"
     }
 
-    /// With a screen reader, a toast that comes while `title`'s stays in Devices shows and is
-    /// heard at once, rather than wait behind it unseen, and `title`'s shows again after it. A
-    /// toast without a button that one takes the place of doesn't come back: Copied over another
-    /// Copied takes its place with `title`'s not showing between them, and once a toast that stays,
-    /// Undo, comes over Copied and is closed, `title`'s shows again, not Copied.
-    private func checkToastOverAKeptOne(_ title: String, in devices: DevicesWindow) async throws {
+    /// With a screen reader, a toast that comes while one that stays shows in Devices, Undo's,
+    /// shows and is heard at once, rather than wait behind it unseen, and Undo's shows again after
+    /// it. A toast without a button that one takes the place of doesn't come back: Copied over
+    /// another Copied takes its place with Undo's not showing between them, and once a toast that
+    /// stays, a device's with Review…, comes over Copied and is closed, Undo's shows again, not
+    /// Copied.
+    private func checkToastOverAKeptOne(in devices: DevicesWindow) async throws {
+        let kept = RuleWords.deleted
+        let undo = try present(DetailsBlocks.toast(kept, from: devices.toasts, button: "Undo"), "no Undo toast")
+        g_object_ref(raw(undo))
+        defer {
+            DetailsBlocks.dismiss(undo)
+            g_object_unref(raw(undo))
+        }
+        try await until("Undo's toast to show in Devices", seconds: 2) {
+            self.toastWords(in: devices.window).contains(kept)
+        }
         var shownOver = false
         let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 2) {
             guard let copied = DetailsBlocks.toast("Copied", from: devices.toasts) else { return }
             do {
-                try await self.until("Copied to show over \(title)", seconds: 2) {
+                try await self.until("Copied to show over Undo's toast", seconds: 2) {
                     self.toastWords(in: devices.window).contains("Copied")
                 }
                 shownOver = true
@@ -892,36 +912,39 @@ extension SelfCheck {
         }
         let said = heard.contains { $0.saysToast("Copied") }
         try require(shownOver && said, "over Devices' kept toast, Copied showed: \(shownOver), heard: \(said)")
-        try await until("\(title) to show again in Devices", seconds: 2) {
+        try await until("Undo's toast to show again in Devices", seconds: 2) {
             let words = self.toastWords(in: devices.window)
-            return words.contains(title) && !words.contains("Copied")
+            return words.contains(kept) && !words.contains("Copied")
         }
 
         // Copied, and again once the one that showed at once is past libadwaita's slide.
         DetailsBlocks.toast("Copied", from: devices.toasts)
-        try await until("\(title) to slide away under Copied", seconds: 2) {
-            !self.toastWords(in: devices.window).contains(title)
+        try await until("Undo's toast to slide away under Copied", seconds: 2) {
+            !self.toastWords(in: devices.window).contains(kept)
         }
         try? await Task.sleep(for: .milliseconds(600))
         DetailsBlocks.toast("Copied", from: devices.toasts)
-        let showedBetween = toastWords(in: devices.window).contains(title)
-        // Undo over Copied, closed once Copied has slid away under it.
-        let undo = try present(
-            DetailsBlocks.toast(RuleWords.deleted, from: devices.toasts, button: "Undo"), "no Undo toast")
-        try await until("Copied to slide away under Undo", seconds: 2) {
+        let showedBetween = toastWords(in: devices.window).contains(kept)
+        // A device's toast over Copied, closed once Copied has slid away under it.
+        let device = Attention(deviceWaiting: "self-check", address: "192.0.2.1")
+        let review = try present(
+            DetailsBlocks.toast(device.title, from: devices.toasts, button: device.button), "no device's toast")
+        try await until("Copied to slide away under the device's toast", seconds: 2) {
             !self.toastWords(in: devices.window).contains("Copied")
         }
-        DetailsBlocks.dismiss(undo)
+        DetailsBlocks.dismiss(review)
         var cameBack: [String] = []
-        try await until("a toast to show again as Undo's went", seconds: 2) {
+        try await until("a toast to show again as the device's went", seconds: 2) {
             let words = self.toastWords(in: devices.window)
-            cameBack = words.filter { $0 == title || $0 == "Copied" }
-            return !words.contains(RuleWords.deleted) && !cameBack.isEmpty
+            cameBack = words.filter { $0 == kept || $0 == "Copied" }
+            return !words.contains(device.title) && !cameBack.isEmpty
         }
         try require(
-            !showedBetween && cameBack == [title],
-            "in Devices, \(title) showed between two Copied: \(showedBetween); as Undo's toast went, \(cameBack) "
-                + "showed again")
+            !showedBetween && cameBack == [kept],
+            "in Devices, Undo's toast showed between two Copied: \(showedBetween); as the device's toast went, "
+                + "\(cameBack) showed again")
+        DetailsBlocks.dismiss(undo)
+        try await until("Undo's toast to go", seconds: 2) { !self.toastWords(in: devices.window).contains(kept) }
     }
 
     /// Says on the accessibility bus whether a screen reader runs, as the desktop does as you turn
