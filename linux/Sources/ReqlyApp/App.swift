@@ -269,13 +269,13 @@ final class App {
     /// the front, as every command for the live session does first, and returns it; while Reqly
     /// quits, nothing. Shown behind another Reqly window, which asked for it, it gets a token to
     /// come to the front with first: see ``ActivationToken``. For a launch or a notification's
-    /// action, `fromDesktop`, the display already keeps what the window comes forward with, so no
+    /// action, `fromDesktop`, the display keeps what the desktop gave for it, if anything, so no
     /// token is asked for here, as one would name a Reqly window you didn't click, whichever is
-    /// active. A launch's token, and the token of a click on a notification GTK sent,
-    /// GtkApplication gives the display. For a click on one Reqly sent to the desktop's own
-    /// server, ``DesktopNotifications`` keeps the token the server sent with it, as Plasma's does,
-    /// or on X11, when it sent none, as Cinnamon's, or one with no time in it, X's time as the
-    /// click comes: see ``ActivationToken/keepTimeNow()``.
+    /// active. GtkApplication gives the display a launch's token, and the token of a click on a
+    /// notification GLib sent. For a click on one Reqly sent to the desktop's own server,
+    /// ``DesktopNotifications`` keeps the token that server sent, as Plasma's does. On X11, when
+    /// it sent none, as Cinnamon's, or one with no time in it, it keeps X's time as the click
+    /// comes instead: see ``ActivationToken/keepTimeNow()``.
     @discardableResult
     func presentLive(fromDesktop: Bool = false) -> MainWindow? {
         guard !isQuitting else { return nil }

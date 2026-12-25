@@ -405,8 +405,10 @@ extension SelfCheck {
     /// Wayland wants: here on the X screen, where GTK and GLib must take the calls without a word,
     /// though only Wayland's display keeps the token. The file's window comes back to the front. A
     /// notification's action, run as the desktop runs it, brings the live window forward with the
-    /// desktop's own token, which GtkApplication gives the display: none is asked for. So does a
-    /// notification Reqly sends to the desktop's server itself: see ``checkDesktopNotifications``.
+    /// desktop's own token, which GtkApplication gives the display: none is asked for. A
+    /// notification Reqly sends to the desktop's server itself comes forward with the token that
+    /// server sent, or on X11, when there's none X11 can take, with X's time: see
+    /// ``checkDesktopNotifications``.
     private func checkLiveTrafficInFront(_ window: MainWindow, from file: MainWindow) async throws {
         gtk_window_present(cast(file.window))
         try await until("the file's window in front") { gtk_window_is_active(cast(file.window)) != 0 }
