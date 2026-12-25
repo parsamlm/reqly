@@ -54,12 +54,13 @@ enum ChoiceRows {
 }
 
 /// Has screen readers say the choice `widget` shows, an AdwComboRow or a GtkDropDown of strings,
-/// with its name, on GTK 4.14: Orca 46, its screen reader, says only the name there, as "Method
-/// combo box", while later ones say the choice too, so it's its description, as "Any", which
-/// follows the choice and the choices.
+/// with its name, before GTK 4.22, which gives them a combo box's value itself, as 4.14 and 4.18
+/// don't: Orca 46 says only the name on GTK 4.14, as "Method combo box", and Orca 48 the row's
+/// title in the value's place on 4.18, as "Method combo box Method", so it's its description, as
+/// "Any", which follows the choice and the choices. On 4.22 Orca says "Method combo box Any".
 @MainActor
 func sayChoice(of widget: Widget) {
-    guard gtk_get_minor_version() < 16 else { return }
+    guard gtk_get_minor_version() < 22 else { return }
     let isRow = g_type_check_instance_is_a(cast(widget), adw_combo_row_get_type()) != 0
     func show() {
         let item: UnsafeMutableRawPointer? =
