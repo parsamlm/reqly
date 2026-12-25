@@ -50,6 +50,12 @@ GListModel *reqly_numbers_new(guint count);
 /// Makes the list `count` long, adding or taking numbers at its end.
 void reqly_numbers_set_count(GListModel *numbers, guint count);
 
+/// A new row that chooses one of a few, as ChoiceRows makes them: an AdwActionRow that screen
+/// readers call a radio button, whose activatable widget is its check, and one of the rows of
+/// `group`, the group's first row, or NULL for the first itself. Tab and Shift+Tab stop once in
+/// the group, on the row whose check is on (choice.c).
+GtkWidget *reqly_choice_row_new(GtkWidget *group);
+
 /// Whether this is the process's main thread: its thread ID is the process's.
 gboolean reqly_is_main_thread(void);
 

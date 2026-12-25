@@ -228,7 +228,8 @@ extension SelfCheck {
 
     /// The rows of `titles`, which choose one of them, as screen readers have them once `chosen`
     /// is chosen: radio buttons called by their titles, in order, the chosen one checked, with no
-    /// check box, and their `checks` no Tab stops of their own. Gives them in a line, for a note.
+    /// check box, described by nothing, which GTK 4.14 said as their name again, and their
+    /// `checks` no Tab stops of their own. Gives them in a line, for a note.
     func requireChoiceRows(_ titles: [String], chosen: String, checks: [Widget]) async throws -> String {
         try require(
             checks.count == titles.count && checks.allSatisfy { gtk_widget_get_can_focus($0) == 0 },
@@ -241,7 +242,79 @@ extension SelfCheck {
         let said = rows.map { "\($0.role) “\($0.name)”" + ($0.has("checked") ? ", checked" : "") }
         let expected = titles.map { "radio button “\($0)”" + ($0 == chosen ? ", checked" : "") }
         try require(said == expected, "screen readers have the choices as \(said)")
+        let described = rows.filter { !$0.description.isEmpty || $0.relations["described-by"] != nil }
+        try require(
+            described.isEmpty,
+            "screen readers have the choices described: "
+                + described.map { "“\($0.name)” by “\($0.description)”, \($0.relations["described-by"] ?? [])" }
+                .joined(separator: "; "))
         return said.joined(separator: "; ")
+    }
+
+    /// Tab and the arrows in `rows`, which choose one of them with their `checks`, in `window`, as
+    /// in GTK's own radio buttons: one Tab stop, the chosen row, whichever it is, which Tab comes
+    /// to from `before` and leaves for what follows the group with that row chosen, `after`, and
+    /// Shift+Tab back; Down and Up choose the row after or before, with the focus, and stay at the
+    /// ends rather than leave the group. Ends with the first row chosen and the focus back where
+    /// it was, and gives what it did, for a note.
+    func requireChoiceKeys(
+        _ rows: [Widget], checks: [Widget], before: Widget, after: (Int) -> Widget, in window: Widget
+    ) async throws -> String {
+        let focus = { gtk_root_get_focus(cast(window)).map { cast($0) as Widget } }
+        let start = focus()
+        let isIn = { (focus: Widget, widget: Widget) in focus == widget || gtk_widget_is_ancestor(focus, widget) != 0 }
+        let has = { (widget: Widget) in focus().map { isIn($0, widget) } ?? false }
+        let chosen = { checks.firstIndex { gtk_check_button_get_active(cast($0)) != 0 } }
+        let title = { (index: Int) in string(adw_preferences_row_get_title(cast(rows[index]))) ?? "" }
+        // Where the focus is, and what's chosen, for a failure.
+        func state() -> String {
+            let row = focus().flatMap { focus in rows.firstIndex { isIn(focus, $0) } }
+            let place = row.map { "“\(title($0))”" } ?? focus().map { typeName(raw($0)) } ?? "nothing"
+            return "\(place), with “\(chosen().map(title) ?? "none")” chosen"
+        }
+        func expect(_ what: String, _ condition: () -> Bool) async throws {
+            do {
+                try await until(what, seconds: 3, condition)
+            } catch {
+                throw Failure("\(what), but the focus went to \(state())")
+            }
+        }
+        for index in [rows.count - 1, 0] {
+            let name = title(index)
+            gtk_check_button_set_active(cast(checks[index]), 1)
+            gtk_widget_grab_focus(before)
+            try await expect("the focus to go before the choices") { has(before) }
+            await settle(window)
+            try FakeInput.press("Tab", in: window)
+            try await expect("Tab to come to “\(name)”, chosen") { focus() == rows[index] }
+            try FakeInput.press("Tab", in: window)
+            try await expect("Tab to leave the choices from “\(name)”") { has(after(index)) }
+            try FakeInput.press("Shift_L", "Tab", in: window)
+            try await expect("Shift+Tab to come back to “\(name)”, chosen") { focus() == rows[index] }
+            try FakeInput.press("Shift_L", "Tab", in: window)
+            try await expect("Shift+Tab to leave the choices from “\(name)”") { has(before) }
+        }
+        gtk_widget_grab_focus(rows[0])
+        try await expect("the focus to go to “\(title(0))”") { focus() == rows[0] }
+        for index in rows.indices.dropFirst() {
+            try FakeInput.press("Down", in: window)
+            try await expect("Down to choose “\(title(index))”") { focus() == rows[index] && chosen() == index }
+        }
+        let last = rows.count - 1
+        try FakeInput.press("Down", in: window)
+        await settle(window)
+        try require(focus() == rows[last] && chosen() == last, "Down on the last choice went to \(state())")
+        for index in rows.indices.dropLast().reversed() {
+            try FakeInput.press("Up", in: window)
+            try await expect("Up to choose “\(title(index))”") { focus() == rows[index] && chosen() == index }
+        }
+        try FakeInput.press("Up", in: window)
+        await settle(window)
+        try require(focus() == rows[0] && chosen() == 0, "Up on the first choice went to \(state())")
+        if let start {
+            gtk_widget_grab_focus(start)
+        }
+        return "one Tab stop, the chosen row, either way; Down and Up choose, staying at the ends"
     }
 
     /// Map Local from a file, Block with a status and by closing, Map Remote and Rewrite, each made
@@ -308,9 +381,16 @@ extension SelfCheck {
         let status = try present(editor.kindRows["block-status"], "Block has no Status")
         gtk_check_button_set_active(cast(editor.kindRows["closing"]), 1)
         try await until("the status to turn off") { gtk_widget_get_sensitive(status) == 0 }
+        let checks = [editor.kindRows["with-status"], editor.kindRows["closing"]].compactMap { $0 }
         let ways = try await requireChoiceRows(
-            [RuleWords.withAStatus, RuleWords.byClosing], chosen: RuleWords.byClosing,
-            checks: [editor.kindRows["with-status"], editor.kindRows["closing"]].compactMap { $0 })
+            [RuleWords.withAStatus, RuleWords.byClosing], chosen: RuleWords.byClosing, checks: checks)
+        // One Tab stop, which goes on to Status with a status, and the arrows choose.
+        let cancel = editor.cancelButton
+        let keys = try await requireChoiceKeys(
+            [editor.kindRows["with-status-row"], editor.kindRows["closing-row"]].compactMap { $0 }, checks: checks,
+            before: editor.methodRow, after: { $0 == 0 ? status : cancel }, in: rules.window)
+        gtk_check_button_set_active(cast(checks[1]), 1)
+        try await until("the status to turn off again") { gtk_widget_get_sensitive(status) == 0 }
         try await picturesInBothStyles("rule-editor-block", of: rules.window, settling: rules.window)
         _ = try await save(editor, in: rules, kind: .block)
         do {
@@ -319,7 +399,7 @@ extension SelfCheck {
         } catch is Loopback.Failed {}
         note(
             "Block: “\(blocked.name)”, 451 typed, then Ctrl+Return, answered 451, and the closing one closed the "
-                + "connection; its ways, as screen readers have them: \(ways)")
+                + "connection; its ways, as screen readers have them: \(ways); by keys: \(keys)")
 
         // Map Remote, to another of the server's paths, the query kept.
         (rules, editor) = try await newRuleEditor(.mapRemote)
