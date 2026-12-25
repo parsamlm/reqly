@@ -74,8 +74,8 @@ final class MainWindow {
     let menu: OpaquePointer
     /// Under the list's header bar, in the live window: a request a breakpoint holds, while the
     /// details don't show it, and a device that waits to be let in.
-    let pausedBanner = Banner()
-    let deviceBanner = Banner()
+    let pausedBanner = Banner(quietOutOfView: true)
+    let deviceBanner = Banner(quietOutOfView: true)
     let sidebar: Sidebar
     let search: SearchBar
     let filters: FilterBar
