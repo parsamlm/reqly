@@ -258,7 +258,8 @@ extension SelfCheck {
     /// ends rather than leave the group, Home and End choose the first and the last, and the
     /// list's other keys, such as Page Down, leave the focus on the chosen row; in `after`, when
     /// it's a row of the same list, such as Block's Status, the list's Down keys leave the focus
-    /// there, and its Up keys put it on the chosen row, through no other; a click on a row or its
+    /// there, and its Up keys put it on the chosen row, through no other, after Tab and after a
+    /// click on its title, which puts the list's cursor on it; a click on a row or its
     /// check chooses the row, with the focus. Ends with the first row chosen and the focus back
     /// where it was, and gives what it did, for a note.
     func requireChoiceKeys(
@@ -363,11 +364,25 @@ extension SelfCheck {
                 ("Shift+Page Down on the keypad", true, { try FakeInput.press("Shift_L", "KP_Next", in: window) }),
                 ("Ctrl+Up", false, { try FakeInput.press("Control_L", "Up", in: window) }),
             ]
-            for (keys, isDown, press) in fromPast {
+            // After a click on the row's title too, which puts the list's cursor on the row.
+            let titleLabel = Self.widgets(under: past).first {
+                typeName(raw($0)) == "GtkLabel" && string(gtk_label_get_text(cast($0))) == name
+            }
+            let clicked: [(keys: String, isDown: Bool, press: () throws -> Void)] = [
+                ("Ctrl+Up, after a click on its title", false, { try FakeInput.press("Control_L", "Up", in: window) }),
+                ("Shift+Up, after a click on its title", false, { try FakeInput.press("Shift_L", "Up", in: window) }),
+            ]
+            for (keys, isDown, press) in fromPast + (titleLabel == nil ? [] : clicked) {
                 gtk_widget_grab_focus(rows[0])
                 try await expect("the focus to go to “\(title(0))”") { focus() == rows[0] }
-                try FakeInput.press("Tab", in: window)
-                try await expect("Tab to go on to \(name) from “\(title(0))”") { has(past) }
+                if let titleLabel, keys.hasSuffix("after a click on its title") {
+                    try FakeInput.click(titleLabel)
+                    try await expect("a click on \(name)'s title to go to \(name)") { has(past) }
+                    await settle(window)
+                } else {
+                    try FakeInput.press("Tab", in: window)
+                    try await expect("Tab to go on to \(name) from “\(title(0))”") { has(past) }
+                }
                 var went: [String] = []
                 let watch = connect(window, "notify::focus-widget") { went.append(place()) }
                 try press()
@@ -380,7 +395,9 @@ extension SelfCheck {
                     "\(keys) in \(name), with “\(title(0))” chosen, moved the focus to "
                         + (went.isEmpty ? "nothing" : went.joined(separator: ", then ")) + ", ending on \(state())")
             }
-            pastNote = ", nor do the list's keys in \(name), where the Down ones do nothing"
+            pastNote =
+                ", nor do the list's keys in \(name), where the Down ones do nothing"
+                + (titleLabel == nil ? "" : ", after Tab and after a click on its title")
         }
         // A click on a row's check chooses the row, and the focus goes with it, as it would to one
         // of GTK's own radio buttons, and so does a click on the row.
