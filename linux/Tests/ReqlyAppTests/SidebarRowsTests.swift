@@ -55,24 +55,24 @@ import Testing
             ])
     }
 
-    /// Two apps with the same name and program each have their own icon, by their IDs: the
-    /// requests Reqly sends itself, which have none, and a script inside Reqly's folder, which
-    /// Reqly's desktop entry is credited with.
+    /// Two apps with the same name and program each have their own icon, by their IDs: such as
+    /// the requests Reqly sent itself in a session an older Reqly saved, which have none, and
+    /// those it sends now, which have its desktop ID.
     @Test func tellsAppsOfTheSameNameAndProgramApartByTheirIDs() {
         let program = "/home/you/reqly/reqly"
-        let composer = Source(name: "Reqly", path: program)
-        let script = Source(name: "Reqly", bundleID: "net.reqly.Reqly", path: program)
+        let older = Source(name: "Reqly", path: program)
+        let now = Source(name: "Reqly", bundleID: "net.reqly.Reqly", path: program)
         let sidebar = CoreInterface.Sidebar(
             total: 3, pinned: 0,
             apps: [
                 Self.row("app\u{1F}\u{1F}Reqly\u{1F}\(program)\u{1F}", "Reqly", 1, path: program),
                 Self.row(
                     "app\u{1F}\u{1F}Reqly\u{1F}\(program)\u{1F}net.reqly.Reqly", "Reqly", 2, path: program,
-                    bundleID: script.bundleID),
+                    bundleID: now.bundleID),
             ],
-            hosts: [], devices: [], methods: ["GET"], sources: [composer, script])
+            hosts: [], devices: [], methods: ["GET"], sources: [older, now])
         let rows = SidebarRows(sidebar, counts: SidebarRows.counts(of: sidebar), chosen: "all", folded: [])
-        #expect(rows.sections[1].dropFirst().map(\.source) == [composer, script])
+        #expect(rows.sections[1].dropFirst().map(\.source) == [older, now])
     }
 
     @Test func saysHostsShowUpWhileThereAreNone() {

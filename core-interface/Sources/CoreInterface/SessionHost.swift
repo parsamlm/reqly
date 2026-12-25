@@ -20,9 +20,6 @@ public actor SessionHost {
     /// More rows than this joining at once are sent as every row instead.
     static let resetThreshold = 10_000
 
-    /// Reqly itself, as the app that sent the requests you write and resend.
-    static let reqly = Source(name: "Reqly", path: CommandLine.arguments.first)
-
     public nonisolated let capture: CaptureSession
     /// The `.proto` files bodies are read with, which every session shares.
     public nonisolated let protobuf: ProtobufLibrary
@@ -488,7 +485,7 @@ public actor SessionHost {
     /// Sends a request you wrote, straight to its server, and records it like any other.
     public func send(_ draft: RequestDraft) async throws(Problem) -> ExchangeID {
         let request = try draft.request()
-        return await capture.send(request, from: Self.reqly)
+        return await capture.send(request, from: system.reqly)
     }
 
     /// Sends a request again, as the app sent it.
@@ -497,7 +494,7 @@ public actor SessionHost {
         guard let request = OutgoingRequest(resending: exchange.request, body: exchange.requestBody) else {
             throw Problem(.notAvailable, "This request can't be sent again.")
         }
-        return await capture.send(request, from: Self.reqly)
+        return await capture.send(request, from: system.reqly)
     }
 
     /// An exchange with a request to read: not an encrypted connection.

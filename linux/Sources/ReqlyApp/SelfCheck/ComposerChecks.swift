@@ -2,6 +2,7 @@ import CGtk
 import CoreInterface
 import Foundation
 import GtkBinding
+import LinuxApps
 import ReqlyModel
 
 extension SelfCheck {
@@ -95,8 +96,9 @@ extension SelfCheck {
     }
 
     /// A POST to the test server, with X-Weather sent and X-Left-Out switched off, and a body: it
-    /// goes through the live session as Reqly's request, with exactly those, its details show, the
-    /// title follows the URL, and screen readers hear its status. Every control has its name.
+    /// goes through the live session as Reqly's request, with exactly those, in one row of the
+    /// sidebar's Apps with Reqly's icon, its details show, the title follows the URL, and screen
+    /// readers hear its status. Every control has its name.
     private func checkSending(_ composer: ComposerWindow, to server: TestServer) async throws {
         let post = try present(composer.methods.firstIndex(of: "POST"), "the composer offers no POST")
         gtk_drop_down_set_selected(cast(composer.methodChoice), UInt32(post))
@@ -151,6 +153,18 @@ extension SelfCheck {
         try await until("the live window's row for it") { self.window.list.total == 1 }
         let said = heard.compactMap(\.detail)
         try require(said.contains("200 OK"), "screen readers heard \(said), not its status")
+        // Reqly is the app, by its desktop ID and program, in one row of the sidebar's Apps, with
+        // Reqly's icon, as on the Mac.
+        let program = try FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe")
+        let reqly = Source(name: "Reqly", bundleID: Crediting.reqlyID, path: program)
+        try await until("the sidebar's Apps to show it") { self.window.sidebar.rows.sections[1].count == 2 }
+        let apps = window.sidebar.rows.sections[1].dropFirst()
+        try require(
+            summary.source == reqly && apps.map(\.source) == [reqly],
+            "it's from \(summary.source.map { "\($0.name) \($0.bundleID ?? "with no ID")" } ?? "no app"), and the "
+                + "sidebar's Apps are \(apps.map { "\($0.name) \($0.source?.bundleID ?? "with no ID")" })")
+        let icon = try await icon(for: reqly, in: window.list.icons)
+        try require(themedNames(icon).first == Crediting.reqlyID, "Reqly's row's icon names \(themedNames(icon))")
 
         let tree = try await AccessibilityTree.read()
         let nodes = tree.subtree { $0.role == "frame" && $0.name == "POST /json" }
@@ -182,7 +196,8 @@ extension SelfCheck {
         try require(!toastWords(in: window.window).contains("Copied"), "the live window said “Copied” too")
         note(
             "Ctrl+Return: POST /json, X-Weather sent and X-Left-Out not, the body as written, 200 from Reqly, "
-                + "its details beside, “200 OK” heard; every control named; \(pictures)")
+                + "in its own Apps row with its icon, its details beside, “200 OK” heard; every control named; "
+                + pictures)
         note("    Shift+Ctrl+C and the details' Copy Response Body copy, and say “Copied” in the composer")
 
         // Remove Header: the row goes, and the focus goes to the one before's name.

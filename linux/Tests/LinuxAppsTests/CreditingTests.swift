@@ -129,6 +129,208 @@ import Testing
                 == Source(name: "Tweaks", bundleID: "org.gnome.tweaks", path: fixture.path("/usr/bin/gnome-tweaks")))
     }
 
+    /// An app a wrapper starts with the system's interpreter, from the app's own folder, is the
+    /// app, by the folder its script is in: in the app's own unit, as GNOME starts apps, and in a
+    /// login's, where Cinnamon on X11, Xfce and MATE leave the apps their menus start. So is a
+    /// helper script an app keeps in its folder, as VS Code does, from a terminal too.
+    @Test func creditsAnInterpretersScriptToTheAppWhoseFolderItIsIn() throws {
+        let fixture = try Fixture()
+        try fixture.write("/opt/ghidra/ghidraRun", "#!/bin/bash\n", executable: true)
+        try fixture.write("/opt/foo/foo", "#!/bin/sh\n", executable: true)
+        try fixture.write(
+            "/usr/share/applications/ghidra.desktop",
+            "[Desktop Entry]\nType=Application\nName=Ghidra\nExec=\(fixture.path("/opt/ghidra/ghidraRun"))")
+        try fixture.write(
+            "/usr/share/applications/foo.desktop",
+            "[Desktop Entry]\nType=Application\nName=Foo\nExec=\(fixture.path("/opt/foo/foo"))")
+        let entries = try entries(fixture)
+        let java = "/usr/lib/jvm/java-21-openjdk-amd64/bin/java"
+        let jar = fixture.path("/opt/ghidra/Ghidra/Framework/Utility/lib/Utility.jar")
+        let ghidra = process(java, [java, "-Xmx2g", "-cp", jar, "ghidra.Ghidra"])
+        let foo = process("/usr/bin/python3.12", ["python3", fixture.path("/opt/foo/lib/main.py")])
+        let apps = [
+            (ghidra, "ghidra", Source(name: "Ghidra", bundleID: "ghidra", path: fixture.path("/opt/ghidra/ghidraRun"))),
+            (foo, "foo", Source(name: "Foo", bundleID: "foo", path: fixture.path("/opt/foo/foo"))),
+        ]
+        let login = SystemdUnit(cgroupPath: "/user.slice/user-1000.slice/session-5.scope")
+        for (process, id, app) in apps {
+            let own = SystemdUnit(cgroupPath: user + "/app-gnome-\(id)-77.scope")
+            for unit in [login, own] {
+                #expect(
+                    Crediting.source(unit: unit, process: process, leader: "/usr/bin/bash", entries: entries) == app,
+                    "\(unit.name)")
+            }
+        }
+
+        let script = try fixture.write("/usr/share/code/resources/app/helper.py", "")
+        let python = process("/usr/bin/python3.12", ["python3", script])
+        let vscode = Source(name: "Visual Studio Code", bundleID: "code", path: fixture.path("/usr/share/code/code"))
+        let code = SystemdUnit(cgroupPath: user + "/app-gnome-code-4000.scope")
+        #expect(Crediting.source(unit: code, process: python, leader: vscode.path, entries: entries) == vscode)
+        let terminal = SystemdUnit(
+            cgroupPath: user + "/app-org.gnome.Terminal.slice/vte-spawn-9a7e2a23-1d3f-480b-99d3-4aed76c39d2b.scope")
+        #expect(Crediting.source(unit: terminal, process: python, leader: "/usr/bin/bash", entries: entries) == vscode)
+    }
+
+    /// Reqly is only its own program, as the requests you write never come through its port: a
+    /// script or a program you keep beside Reqly's is itself, wherever it's run from, Reqly's own
+    /// unit too. Reqly's program is the one it runs, with links followed, as the requests you
+    /// write name it, though its entry names a link to it, even a link with another name. That's
+    /// so in another app's unit too, as VS Code's holds what you run in its terminal.
+    @Test func creditsToReqlyOnlyItsOwnProgram() throws {
+        let fixture = try Fixture()
+        let folder = fixture.path("/home/you/reqly-s5")
+        try fixture.write("/home/you/reqly-s5/reqly", "", executable: true)
+        try fixture.link("/home/you/bin/reqly", to: folder + "/reqly")
+        try fixture.write("/home/you/reqly-s5/ua/ws/wsclient.py", "")
+        try fixture.write("/home/you/reqly-s5/tools/client", "", executable: true)
+        try fixture.write(
+            "/usr/share/applications/net.reqly.Reqly.desktop",
+            "[Desktop Entry]\nType=Application\nName=Reqly\nExec=\"\(fixture.path("/home/you/bin/reqly"))\" %F")
+        let entries = try entries(fixture)
+        #expect(entries.entry(id: "net.reqly.Reqly")?.program == fixture.path("/home/you/bin/reqly"))
+        let itself = Source(name: "python3.12", path: "/usr/bin/python3.12")
+        let reqly = Source(name: "Reqly", bundleID: "net.reqly.Reqly", path: folder + "/reqly")
+        let units = [
+            SystemdUnit(
+                cgroupPath: user + "/app-org.gnome.Terminal.slice/vte-spawn-9a7e2a23-1d3f-480b-99d3-4aed76c39d2b.scope"),
+            SystemdUnit(cgroupPath: "/user.slice/user-1000.slice/session-20.scope"),
+            SystemdUnit(cgroupPath: user + "/s5-wsclient.service"),
+            SystemdUnit(cgroupPath: user + "/app-gnome-net.reqly.Reqly-5000.scope"),
+        ]
+        for unit in units {
+            for client in [folder + "/ws.py", folder + "/ua/ws/wsclient.py"] {
+                let source = Crediting.source(
+                    unit: unit, process: process("/usr/bin/python3.12", ["python3", "-u", client]),
+                    leader: "/usr/bin/python3.12", entries: entries)
+                #expect(source == itself, "\(unit.name): \(client)")
+            }
+            let client = folder + "/tools/client"
+            #expect(
+                Crediting.source(unit: unit, process: process(client), leader: client, entries: entries)
+                    == Source(name: "client", path: client), "\(unit.name)")
+            #expect(
+                Crediting.source(unit: unit, process: process(folder + "/reqly"), leader: nil, entries: entries)
+                    == reqly, "\(unit.name)")
+        }
+
+        // The entry names a link to a program of another name, such as one with its version.
+        let other = try Fixture()
+        let versioned = try other.write("/home/you/reqly-s5/reqly-1.2", "", executable: true)
+        try other.link("/home/you/bin/reqly", to: versioned)
+        try other.write(
+            "/usr/share/applications/net.reqly.Reqly.desktop",
+            "[Desktop Entry]\nType=Application\nName=Reqly\nExec=\"\(other.path("/home/you/bin/reqly"))\" %F")
+        let linked = try self.entries(other)
+        let code = SystemdUnit(cgroupPath: user + "/app-gnome-code-4000.scope")
+        let vscode = other.path("/usr/share/code/code")
+        for (unit, leader) in units.map({ ($0, versioned) }) + [(code, vscode)] {
+            #expect(
+                Crediting.source(unit: unit, process: process(versioned), leader: leader, entries: linked)
+                    == Source(name: "Reqly", bundleID: "net.reqly.Reqly", path: versioned), "\(unit.name)")
+        }
+    }
+
+    /// Any copy of Reqly is Reqly, by its desktop ID, as on the Mac, even one its entry doesn't
+    /// name: `~/.local/bin`'s when the entry names `reqly` with no folder, as the package's does,
+    /// and the search path has none, as a desktop's may not; a build folder's while the entry
+    /// names the one you put in a folder of your own; and the Reqly that's running, whatever its
+    /// program is called. So it is in another app's unit, as VS Code's holds what you run in its
+    /// terminal. A script or a program you keep in Reqly's folder is still itself, and so is a
+    /// script with the name of Reqly's program, which an interpreter runs, given with its folder
+    /// or without, as `python3 -m reqly` is.
+    @Test func creditsAnyCopyOfReqlyToReqly() throws {
+        let running = try #require(Processes.program(of: getpid()))
+        for exec in ["reqly", "/home/you/reqly-s5/reqly"] {
+            let fixture = try Fixture()
+            let folder = fixture.path("/home/you/reqly-s5")
+            try fixture.write("/home/you/reqly-s5/reqly", "", executable: true)
+            let local = try fixture.write("/home/you/.local/bin/reqly", "", executable: true)
+            let build = try fixture.write(
+                "/home/you/Projects/Reqly/linux/.build/aarch64-unknown-linux-gnu/debug/reqly", "", executable: true)
+            let client = try fixture.write("/home/you/reqly-s5/tools/client", "", executable: true)
+            // A script named like Reqly's program: its name is the script's, its program python3.
+            let named = try fixture.write("/home/you/reqly-s5/tools/reqly", "#!/usr/bin/python3\n", executable: true)
+            let namedScript = RunningProcess(
+                pid: 12, path: "/usr/bin/python3.12", name: "reqly", arguments: ["python3", named])
+            let namedItself = Source(name: "reqly", path: "/usr/bin/python3.12")
+            // Scripts named reqly with no folder, which match the package's Exec=reqly by name.
+            let interpreted = [
+                (["python3", "-m", "reqly"], "python3", "/usr/bin/python3.12"),
+                (["python3", "reqly"], "python3", "/usr/bin/python3.12"),
+                (["node", "reqly"], "node", "/usr/bin/node"),
+            ].map { arguments, name, path in
+                (RunningProcess(pid: 13, path: path, name: name, arguments: arguments), Source(name: name, path: path))
+            }
+            let program = exec.hasPrefix("/") ? fixture.path(exec) : exec
+            try fixture.write(
+                "/usr/share/applications/net.reqly.Reqly.desktop",
+                "[Desktop Entry]\nType=Application\nName=Reqly\nExec=\(program) %F")
+            let entries = try entries(fixture)
+            #expect(entries.entry(id: "net.reqly.Reqly")?.program == program)
+            // Started through a link named reqly to a program of another name.
+            let itself = RunningProcess(pid: getpid(), path: running, name: "reqly", arguments: ["reqly"])
+            let units = [
+                SystemdUnit(
+                    cgroupPath: user
+                        + "/app-org.gnome.Terminal.slice/vte-spawn-9a7e2a23-1d3f-480b-99d3-4aed76c39d2b.scope"),
+                SystemdUnit(cgroupPath: "/user.slice/user-1000.slice/session-20.scope"),
+                SystemdUnit(cgroupPath: user + "/app-gnome-net.reqly.Reqly-5000.scope"),
+            ]
+            for unit in units {
+                for copy in [process(local), process(build), itself] {
+                    #expect(
+                        Crediting.source(unit: unit, process: copy, leader: nil, entries: entries)
+                            == Source(name: "Reqly", bundleID: "net.reqly.Reqly", path: copy.path),
+                        "\(exec), \(unit.name): \(copy.path ?? "?")")
+                }
+                let script = process("/usr/bin/python3.12", ["python3", "-u", folder + "/ws.py"])
+                #expect(
+                    Crediting.source(unit: unit, process: script, leader: script.path, entries: entries)
+                        == Source(name: "python3.12", path: "/usr/bin/python3.12"), "\(exec), \(unit.name)")
+                #expect(
+                    Crediting.source(unit: unit, process: process(client), leader: client, entries: entries)
+                        == Source(name: "client", path: client), "\(exec), \(unit.name)")
+                #expect(
+                    Crediting.source(unit: unit, process: namedScript, leader: namedScript.path, entries: entries)
+                        == namedItself, "\(exec), \(unit.name)")
+                for (script, itself) in interpreted {
+                    #expect(
+                        Crediting.source(unit: unit, process: script, leader: script.path, entries: entries) == itself,
+                        "\(exec), \(unit.name): \(script.arguments)")
+                }
+            }
+
+            // VS Code's terminal runs what you start from it in VS Code's unit.
+            let code = SystemdUnit(cgroupPath: user + "/app-gnome-code-4000.scope")
+            let vscode = Source(
+                name: "Visual Studio Code", bundleID: "code", path: fixture.path("/usr/share/code/code"))
+            for copy in [process(local), process(build), itself] {
+                #expect(
+                    Crediting.source(unit: code, process: copy, leader: vscode.path, entries: entries)
+                        == Source(name: "Reqly", bundleID: "net.reqly.Reqly", path: copy.path),
+                    "\(exec), \(code.name): \(copy.path ?? "?")")
+            }
+            let script = process("/usr/bin/python3.12", ["python3", "-u", folder + "/ws.py"])
+            #expect(
+                Crediting.source(unit: code, process: script, leader: vscode.path, entries: entries)
+                    == Source(name: "python3.12", path: "/usr/bin/python3.12"), "\(exec)")
+            #expect(
+                Crediting.source(unit: code, process: namedScript, leader: vscode.path, entries: entries)
+                    == namedItself, "\(exec)")
+            for (script, itself) in interpreted {
+                #expect(
+                    Crediting.source(unit: code, process: script, leader: vscode.path, entries: entries) == itself,
+                    "\(exec): \(script.arguments)")
+            }
+            // A program outside a bin folder that VS Code started is VS Code's, as before, though
+            // it's in Reqly's folder.
+            #expect(
+                Crediting.source(unit: code, process: process(client), leader: vscode.path, entries: entries)
+                    == vscode, "\(exec)")
+        }
+    }
+
     @Test func creditsSnapsAndFlatpaks() throws {
         let fixture = try Fixture()
         let entries = try entries(fixture)
