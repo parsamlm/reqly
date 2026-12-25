@@ -227,11 +227,11 @@ enum RuleActions {
         case (.request(let before, let beforeBody), .request(let after, let afterBody)):
             if after.method != before.method { changed.append("the method") }
             if after.url != before.url { changed.append("the URL") }
-            if after.headers != before.headers { changed.append("the headers") }
+            if unframed(after.headers) != unframed(before.headers) { changed.append("the headers") }
             if afterBody != beforeBody { changed.append("the body") }
         case (.response(let before, let beforeBody), .response(let after, let afterBody)):
             if after.status != before.status || after.reason != before.reason { changed.append("the status") }
-            if after.headers != before.headers { changed.append("the headers") }
+            if unframed(after.headers) != unframed(before.headers) { changed.append("the headers") }
             if afterBody != beforeBody { changed.append("the body") }
         default:
             return nil
@@ -239,6 +239,12 @@ enum RuleActions {
         guard let last = changed.last else { return nil }
         let list = changed.count == 1 ? last : changed.dropLast().joined(separator: ", ") + " and " + last
         return "You changed \(list)."
+    }
+
+    /// The headers without Content-Length and Transfer-Encoding. Reqly sets those from the body
+    /// as the message goes on, so the paused editors leave them out.
+    private static func unframed(_ headers: Headers) -> [HeaderField] {
+        headers.filter { !["content-length", "transfer-encoding"].contains($0.name.lowercased()) }
     }
 
     /// One report for each rule, with everything it did.

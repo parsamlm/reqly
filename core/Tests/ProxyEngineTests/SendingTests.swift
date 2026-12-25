@@ -1,4 +1,5 @@
 import Foundation
+import Presentation
 import ProxyEngine
 import ReqlyModel
 import Testing
@@ -144,6 +145,28 @@ import Testing
                 events.compactMap(\.appliedRule).map(\.detail) == [
                     "Paused the request.", "You changed the body.", "Paused the response.", "You changed the status.",
                 ])
+        }
+    }
+
+    @Test func saysNothingOfAPauseThatGoesOnAsItWas() async throws {
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                RuleSet(
+                    rules: [Rule(name: "Hold", match: RequestMatch(path: "/echo"), action: .breakpoint(.both))],
+                    kindsOn: [.breakpoint]))
+            let ids = harness.proxy.send(
+                OutgoingRequest(
+                    method: "POST", url: try #require(URL(string: "\(harness.originURL)/echo")), body: Data("ping".utf8)
+                ))
+            // Each part goes on as Reqly's paused editors give it back, without its Content-Length.
+            for held in 1...2 {
+                let events = try await harness.log.wait { $0.compactMap(\.paused).count == held }
+                let message = try #require(events.compactMap(\.paused).last?.1)
+                harness.proxy.decide(ids.exchange, .resume(try PausedEdit(message, breakpoint: "Hold").edited()))
+            }
+            let events = try await harness.log.wait(until: closed(ids.connection))
+            #expect(events.compactMap(\.failure).isEmpty)
+            #expect(events.compactMap(\.appliedRule).map(\.detail) == ["Paused the request.", "Paused the response."])
         }
     }
 

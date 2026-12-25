@@ -1,5 +1,6 @@
 import Foundation
 import NIOHTTP1
+import Presentation
 import ProxyEngine
 import ReqlyModel
 import Testing
@@ -190,6 +191,57 @@ import Testing
                     "Paused the response.", "You changed the status and the body.",
                 ])
         }
+    }
+
+    /// What a breakpoint holding both parts of a request to `path` says, when each part goes on
+    /// as Reqly's paused editors give it back after `editing` it. The editors leave out the
+    /// headers Reqly sets from the body, such as Content-Length.
+    func notes(
+        _ method: HTTPMethod, _ path: String, body: String? = nil, editing: (inout PausedEdit) -> Void
+    ) async throws -> [String] {
+        var notes: [String] = []
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(Rule(name: "Hold", match: RequestMatch(path: path), action: .breakpoint(.both))))
+            async let response = withProxyConnection(port: harness.proxyPort) { app in
+                try await app.send(method, "\(harness.originURL)\(path)", headers: ["X-Test": "sent"], body: body)
+            }
+            for held in 1...2 {
+                let events = try await harness.log.wait { $0.compactMap(\.paused).count == held }
+                let (exchange, message) = try #require(events.compactMap(\.paused).last)
+                var edit = PausedEdit(message, breakpoint: "Hold")
+                editing(&edit)
+                harness.proxy.decide(exchange, .resume(try edit.edited()))
+            }
+            #expect(try await response.status == 200)
+            let later = try await harness.log.wait { $0.contains(where: \.isResponseEnd) }
+            notes = later.compactMap(\.appliedRule).map(\.detail)
+        }
+        return notes
+    }
+
+    @Test func saysNothingOfAMessageThatGoesOnAsItWas() async throws {
+        // The request and the response have a Content-Length, and the next response is chunked.
+        let echoed = try await notes(.POST, "/echo", body: "ping") { _ in }
+        #expect(echoed == ["Paused the request.", "Paused the response."])
+        let chunked = try await notes(.GET, "/chunked") { _ in }
+        #expect(chunked == ["Paused the request.", "Paused the response."])
+    }
+
+    @Test func saysWhatYouChangedInTheEditors() async throws {
+        let header = try await notes(.POST, "/echo", body: "ping") { edit in
+            // X-Test on the request, X-Method on the response.
+            for index in edit.headers.indices where edit.headers[index].name.hasPrefix("X-") {
+                edit.headers[index].value = "edited"
+            }
+        }
+        #expect(
+            header == [
+                "Paused the request.", "You changed the headers.", "Paused the response.", "You changed the headers.",
+            ])
+        let body = try await notes(.POST, "/echo", body: "ping") { $0.body += "!" }
+        #expect(
+            body == ["Paused the request.", "You changed the body.", "Paused the response.", "You changed the body."])
     }
 
     @Test func cancelsARequestAtABreakpoint() async throws {
