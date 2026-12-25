@@ -19,10 +19,12 @@ extension SelfCheck {
     /// edited or not; every control has its name; the window's title waits while you type in the
     /// URL; narrowed to 1000 pixels, where the response's tabs go under its pages, and widened back
     /// to 1180, a focus on its chosen page's tab goes with them, and one on a widget in its Overview
-    /// or Response page stays there; narrow, the response's page comes over the request's as it's
-    /// sent, and Show Response brings it back, its tab focused, also the first time since the
-    /// composer narrowed from 1000 pixels, and at 360 pixels, with the text at 1.25 too, everything
-    /// fits; Ctrl+W closes it. GTK warns of nothing meanwhile.
+    /// or Response page stays there, the tab's and Overview's also with the frame in which the tabs
+    /// move 700 ms slow, and one in the URL stays there as the request's header rows go one over
+    /// the other and back; narrow, the response's page comes over the request's as it's sent, and
+    /// Show Response brings it back, its tab focused, also the first time since the composer
+    /// narrowed from 1000 pixels, and at 360 pixels, with the text at 1.25 too, everything fits;
+    /// Ctrl+W closes it. GTK warns of nothing meanwhile.
     func checkComposer() async throws {
         let window = window
         _ = try await emptyTheList()
@@ -275,13 +277,40 @@ extension SelfCheck {
     }
 
     /// What has the composer's keyboard focus, for a step that failed as it should have stayed on a
-    /// widget in its details: as ``focusWords(_:)`` has it, and for a widget that isn't a tab, where.
+    /// widget: as ``focusWords(_:)`` has it, and for a widget that isn't a tab, where, in the
+    /// response or the request.
     private func otherFocusWords(_ composer: ComposerWindow) -> String {
         guard let focus = gtk_root_get_focus(cast(composer.window)), !tabHasFocus(composer) else {
             return focusWords(composer)
         }
-        let place = gtk_widget_is_ancestor(focus, composer.details.widget) != 0 ? "elsewhere in" : "outside"
-        return "a \(typeName(raw(focus))) \(place) the response"
+        let request = gtk_widget_get_ancestor(composer.urlEntry, adw_breakpoint_bin_get_type())
+        let place =
+            gtk_widget_is_ancestor(focus, composer.details.widget) != 0
+            ? "in the response"
+            : request.map { gtk_widget_is_ancestor(focus, $0) != 0 } == true
+                ? "in the request" : "outside the request and the response"
+        return "a \(typeName(raw(focus))) \(place)"
+    }
+
+    /// The composer at `width` pixels, as ``resizeWindow(_:to:text:)`` has it, but with the frame in
+    /// which the response's breakpoint changes 700 ms slow, as on a slow computer: the next frame
+    /// comes that much later than the change.
+    private func resizeHeldUp(_ composer: ComposerWindow, to width: Int32) async throws {
+        let bin = composer.details.widget
+        let hold = HoldUp()
+        // After the pane's own handlers, which note the change.
+        hold.handler = connect(bin, "notify::current-breakpoint") {
+            g_signal_handler_disconnect(raw(bin), hold.handler)
+            hold.isHeld = true
+            g_usleep(700_000)
+        }
+        defer {
+            if !hold.isHeld {
+                g_signal_handler_disconnect(raw(bin), hold.handler)
+            }
+        }
+        try await resizeWindow(composer.window, to: width)
+        try require(hold.isHeld, "at \(width) pixels, the response's breakpoint didn't change")
     }
 
     /// The live session's request `id`, once it's answered or failed.
@@ -398,7 +427,9 @@ extension SelfCheck {
 
     /// Narrowed until the response's tabs go under its pages, and widened again, a focus on its
     /// chosen page's tab goes with them, and one on a widget in its Overview page, or in its
-    /// Response page, stays there; narrow, the response's page comes over the request's as
+    /// Response page, stays there, the tab's and Overview's also with the frame in which the tabs
+    /// move 700 ms slow; and one in the request's URL stays there as its header rows go one over
+    /// the other in the same frame, and back; narrow, the response's page comes over the request's as
     /// it's sent, and once you've gone back, Show Response, which shows only then, brings it again,
     /// its page's tab focused, also the first time since the composer narrowed from where the
     /// response's tabs were under its pages; at 360 pixels, with the text at 1 and 1.25, everything
@@ -439,8 +470,20 @@ extension SelfCheck {
             chosenTabHasFocus(composer, in: details.switcher),
             "as the composer widened, the focus on the response's Timing tab went to \(focusWords(composer)), "
                 + "not its tab in the header bar")
+        // And so once more with the frame in which the tabs move 700 ms slow.
+        try await resizeHeldUp(composer, to: 1000)
+        try require(
+            chosenTabHasFocus(composer, in: details.switcherBar),
+            "as the composer narrowed, that frame slow, the focus on the response's Timing tab went to "
+                + "\(focusWords(composer)), not its tab under the pages")
+        try await resizeHeldUp(composer, to: 1180)
+        try require(
+            chosenTabHasFocus(composer, in: details.switcher),
+            "as the composer widened, that frame slow, the focus on the response's Timing tab went to "
+                + "\(focusWords(composer)), not its tab in the header bar")
         // A focus in a page, rather than on a tab, stays on its widget as the tabs move either way:
-        // Overview's first widget that takes it, and Response's.
+        // Overview's first widget that takes it, also with the frame in which the tabs move 700 ms
+        // slow, and Response's.
         var kept: [String] = []
         for page in [DetailsPane.Page.overview, .response] {
             details.show(page: page)
@@ -457,8 +500,16 @@ extension SelfCheck {
                 gtk_widget_is_ancestor(focus, box) != 0,
                 "the response's \(page.title) page's \(typeName(raw(first))) doesn't take the focus")
             let name = "the \(typeName(raw(focus))) in the response's \(page.title) page"
-            for (width, way) in [(Int32(1000), "narrowed"), (1180, "widened")] {
-                try await resizeWindow(composer.window, to: width)
+            var ways: [(Int32, String, Bool)] = [(1000, "narrowed", false), (1180, "widened", false)]
+            if page == .overview {
+                ways += [(1000, "narrowed, that frame slow,", true), (1180, "widened, that frame slow,", true)]
+            }
+            for (width, way, isLate) in ways {
+                if isLate {
+                    try await resizeHeldUp(composer, to: width)
+                } else {
+                    try await resizeWindow(composer.window, to: width)
+                }
                 let isNarrow = adw_breakpoint_bin_get_current_breakpoint(cast(details.widget)) == details.narrow
                 try require(
                     isNarrow == (width == 1000),
@@ -469,6 +520,26 @@ extension SelfCheck {
                         + otherFocusWords(composer))
             }
             kept.append(name)
+        }
+        // And one in the request's URL as its header rows go one over the other at 1000 pixels and
+        // back at 1180, in the frame in which the response's tabs move.
+        gtk_widget_grab_focus(composer.urlEntry)
+        await settle(composer.window)
+        let url = try present(gtk_root_get_focus(cast(composer.window)), "nothing has the composer's focus")
+        try require(
+            gtk_widget_is_ancestor(url, composer.urlEntry) != 0,
+            "the URL doesn't take the focus: the \(typeName(raw(url))) has it")
+        let row = try present(composer.headerRows.first, "the composer has no headers")
+        for (width, way) in [(Int32(1000), "narrowed"), (1180, "widened")] {
+            try await resizeWindow(composer.window, to: width)
+            let isNarrow = gtk_orientable_get_orientation(cast(row.box)) == GTK_ORIENTATION_VERTICAL
+            try require(
+                isNarrow == (width == 1000),
+                "at \(width) pixels, a header's value is \(isNarrow ? "under" : "beside") its name")
+            try require(
+                gtk_root_get_focus(cast(composer.window)) == url,
+                "as the composer \(way) to \(width) pixels, the focus on the \(typeName(raw(url))) in the URL went to "
+                    + otherFocusWords(composer))
         }
         details.show(page: .overview)
         await settle(composer.window)
@@ -525,11 +596,19 @@ extension SelfCheck {
         }
         note(
             "narrow: from 1180 pixels to 1000 and back, a focus on the response's Timing tab goes with the tabs, "
-                + "under its pages and back in its header bar, and one on \(kept.joined(separator: " and on ")) "
-                + "stays there; "
+                + "under its pages and back in its header bar, also with the frame in which they move 700 ms "
+                + "slow, and one on \(kept.joined(separator: " and on ")) stays there, the first also with that "
+                + "frame slow, and one on the \(typeName(raw(url))) in the URL, as the header rows narrow and widen; "
                 + "from 1000 to 700, the first Show Response gives the focus to the tab in the header bar; "
                 + "at 700, Send brings the response over the request, and Show Response brings it back; "
                 + "at 360 it fits; "
                 + pictures.joined(separator: ", "))
     }
+}
+
+/// A frame slowed as a breakpoint changes: its handler's ID, and whether it was.
+@MainActor
+private final class HoldUp {
+    var handler: UInt = 0
+    var isHeld = false
 }

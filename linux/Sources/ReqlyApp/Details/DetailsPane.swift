@@ -170,6 +170,9 @@ final class DetailsPane {
     /// How many times the tabs moved between the header bar and the bottom of the pages, so a wait
     /// for them to show ends once they move again.
     private var tabMoves = 0
+    /// Gives the focus back to the widget in the pane that had it, rather than a tab, as the tabs
+    /// move: see tabsMoved().
+    private var keptFocus: BreakpointFocus?
     /// What the pane hears from its session and HTTPS, until it goes, as a composer's does before
     /// the live session.
     private var listener: Int?
@@ -324,6 +327,13 @@ final class DetailsPane {
         // The tabs move as the breakpoint's setters show and hide them.
         connect(switcher, "notify::visible") { [weak self] in self?.tabsMoved() }
         connect(switcherBar, "notify::reveal") { [weak self] in self?.tabsMoved() }
+        keptFocus = BreakpointFocus(widget) { [weak self] focus in
+            guard let self else { return false }
+            return !Self.isInside(focus, switcher) && !Self.isInside(focus, switcherBar)
+        }
+        // A page that waited for the focus to leave it, but for the focus that goes back to it, is
+        // built once the wait is over, if the focus has left it by then.
+        keptFocus?.onEnd = { [weak self] in self?.focusMoved() }
         listener = model.listen { [weak self] event in
             guard let self, let shown, case .rows(_, _, _, let steps) = event else { return }
             // A live request changes as it goes, and one a filter hides sends no change.
@@ -679,7 +689,8 @@ final class DetailsPane {
     }
 
     /// The keyboard's focus moved, as the window hears: a page that waited for it to leave is built
-    /// now, and a message's row it left says its place.
+    /// now, and a message's row it left says its place. GTK and libadwaita move the focus out of the
+    /// pane for a frame as the tabs move, and a page whose widget has it again then still waits.
     func focusMoved() {
         messagesPage?.focusMoved()
         guard let page = waiting else { return }
@@ -689,15 +700,17 @@ final class DetailsPane {
             return
         }
         let focus = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
-        guard focus.map({ gtk_widget_is_ancestor($0, box) == 0 }) ?? true else { return }
+        guard focus.map({ gtk_widget_is_ancestor($0, box) == 0 }) ?? true, keptFocus?.keeps(in: box) != true
+        else { return }
         waiting = nil
         refresh(page)
     }
 
     /// Builds `page` with `build` from `what`, unless it showed `what` already, or unless it
-    /// `waitsForFocus` while the live request it shows has the keyboard's focus in it. Built again
-    /// for the same request, the page stays where it was scrolled to, and the widget in the place
-    /// of the one that had the focus has it. A body's view stays as it was, as `build` puts it back.
+    /// `waitsForFocus` while the live request it shows has the keyboard's focus in it, or will have
+    /// it again once the pane shows what it holds as the tabs move. Built again for the same
+    /// request, the page stays where it was scrolled to, and the widget in the place of the one that
+    /// had the focus has it. A body's view stays as it was, as `build` puts it back.
     private func rebuild<What: Hashable>(
         _ page: Page, showing what: What, _ build: (What, Widget) -> Void, _ waitsForFocus: Bool
     ) {
@@ -706,7 +719,7 @@ final class DetailsPane {
         let isSameRequest = built[page] != nil
         let focus = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
         if waitsForFocus, isSameRequest, summary?.state.isFinished == false,
-            let focus, gtk_widget_is_ancestor(focus, box) != 0
+            focus.map({ gtk_widget_is_ancestor($0, box) != 0 }) == true || keptFocus?.keeps(in: box) == true
         {
             waiting = page
             return
@@ -1094,57 +1107,27 @@ final class DetailsPane {
     /// the focus. Laid out again, as its window narrows or widens, the pane hides what it holds for
     /// the frame in which the tabs move, as libadwaita's breakpoint bin does, and GTK and libadwaita
     /// move the focus that was in it meanwhile, in the pane or out of it: a focus that was on a tab
-    /// goes there first, and then to the tab that shows, once it shows, if that's within half a
-    /// second and the tabs haven't moved again; and one elsewhere in the pane goes back to its
-    /// widget once the pane shows again: see keepFocus(_:).
+    /// goes wherever they move it, and then to the tab that shows, once it shows, if that's within
+    /// half a second of the next frame and the tabs haven't moved again; and one elsewhere in the
+    /// pane goes back to its widget once the pane shows again, as ``BreakpointFocus`` has it.
     private func tabsMoved() {
         tabMoves += 1
-        guard let focus = gtk_widget_get_root(widget).flatMap({ gtk_root_get_focus($0) }) else { return }
-        guard Self.isInside(focus, switcher) || Self.isInside(focus, switcherBar) else {
-            keepFocus(focus)
-            return
-        }
+        guard let focus = gtk_widget_get_root(widget).flatMap({ gtk_root_get_focus($0) }),
+            Self.isInside(focus, switcher) || Self.isInside(focus, switcherBar)
+        else { return }
         let hid =
             (Self.isInside(focus, switcher) && gtk_widget_get_visible(switcher) == 0)
             || (Self.isInside(focus, switcherBar) && adw_view_switcher_bar_get_reveal(cast(switcherBar)) == 0)
         guard hid, !focusTab(), gtk_widget_get_mapped(widget) != 0 else { return }
         let move = tabMoves
-        let until = monotonicMicroseconds() + 500_000
+        // From the next frame, however late it comes.
+        var until: Int?
         tick(widget) { [weak self] in
-            guard let self, tabMoves == move, monotonicMicroseconds() < until else { return false }
-            return !focusTab()
-        }
-    }
-
-    /// The tabs moved while `focus`, in the pane but not on a tab, had the keyboard's focus. If the
-    /// pane was laid out before, and hides what it holds for this frame, `focus` has the focus
-    /// again on the next, once the pane shows what it holds, if it shows then and the focus is in
-    /// the pane, or nowhere, rather than somewhere outside it. GTK moves the focus out of what the
-    /// pane hides as the frame ends, asking the pane for it on the way, and libadwaita gives it to
-    /// another widget in the pane as it shows again: 1.5 and 1.7 always, and 1.9, which keeps the
-    /// widget to give it back to, once something asks the pane for the focus. `focus` is held weakly
-    /// till then, and has the focus as the window gives it, without selecting the text of a field or
-    /// a label, as grabbing it would.
-    private func keepFocus(_ focus: Widget) {
-        guard Self.isInside(focus, widget), gtk_widget_get_mapped(widget) != 0,
-            let held = adw_breakpoint_bin_get_child(cast(widget)), gtk_widget_get_child_visible(held) == 0
-        else { return }
-        let kept = WeakWidget(focus)
-        let move = tabMoves
-        let until = monotonicMicroseconds() + 500_000
-        tick(widget) { [weak self] in
-            guard let self, tabMoves == move, monotonicMicroseconds() < until,
-                let held = adw_breakpoint_bin_get_child(cast(widget)), let root = gtk_widget_get_root(widget)
-            else { return false }
-            // The breakpoint bin shows what it holds again in its own tick, just before this one.
-            guard gtk_widget_get_child_visible(held) != 0 else { return true }
-            let now = gtk_root_get_focus(root)
-            kept.with { kept in
-                if now != kept, now.map({ Self.isInside($0, widget) }) ?? true, gtk_widget_get_mapped(kept) != 0 {
-                    gtk_root_set_focus(root, kept)
-                }
-            }
-            return false
+            guard let self, tabMoves == move, !focusTab() else { return false }
+            let now = monotonicMicroseconds()
+            let deadline = until ?? now + 500_000
+            until = deadline
+            return now < deadline
         }
     }
 
@@ -1188,26 +1171,4 @@ final class DetailsPane {
 @MainActor
 private final class HandlerID {
     var id: UInt = 0
-}
-
-/// A widget held weakly, as GObject's weak references hold one: gone once the widget is.
-private final class WeakWidget {
-    private let reference = UnsafeMutablePointer<GWeakRef>.allocate(capacity: 1)
-
-    init(_ widget: Widget) {
-        reference.initialize(to: GWeakRef())
-        g_weak_ref_init(reference, raw(widget))
-    }
-
-    deinit {
-        g_weak_ref_clear(reference)
-        reference.deallocate()
-    }
-
-    /// Runs `body` with the widget, held meanwhile, unless it has gone.
-    func with(_ body: (Widget) -> Void) {
-        guard let object = g_weak_ref_get(reference) else { return }
-        body(cast(object))
-        g_object_unref(object)
-    }
 }

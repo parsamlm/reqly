@@ -19,10 +19,10 @@ extension SelfCheck {
     /// Enter and on leaving the field, and removed, without reading the details again; the pages
     /// as screen readers have them, one Tab stop to a row; pictures of each page in light and
     /// dark; a failed one; an encrypted connection, whose note's button decrypts its host, and
-    /// stops; and live ones, which the details follow, but not while the focus is in the page or
-    /// the whole body is open. Then, in a copy of Reqly with the session the Mac saved, its
-    /// decrypted, failed, blocked, gRPC and encrypted requests, and one from a phone. In that copy,
-    /// this part checks only that.
+    /// stops; and live ones, which the details follow, but not while the focus is in the page,
+    /// also as the details' tabs move, or the whole body is open. Then, in a copy of Reqly with the
+    /// session the Mac saved, its decrypted, failed, blocked, gRPC and encrypted requests, and one
+    /// from a phone. In that copy, this part checks only that.
     func checkDetails() async throws {
         if app.options.smokeSession != nil {
             try await checkTheMacsDetails()
@@ -469,6 +469,7 @@ extension SelfCheck {
         note("live: “\(waiting.last ?? "")”, then “\(words(in: details.heading).last ?? "")”, read again")
         try await checkAHiddenLiveRequest(client, server: server, session: session)
         try await checkALiveRequestsFocus(client, server: server, session: session)
+        try await checkALiveRequestsFocusAsTabsMove(client, server: server, session: session)
         try await checkAGrowingWholeBody(client, server: server, session: session)
         try await checkAFastGrowingBody(client, server: server, session: session)
         try await checkTheFocusAsABodyEnds(client, server: server, session: session, onTheButton: false)
@@ -672,6 +673,77 @@ extension SelfCheck {
         try await until("the details to follow the response to its end", seconds: 5) {
             details.summary?.state == .completed
         }
+    }
+
+    /// A response that comes a piece at a time, chosen as it comes, with the details over the list at
+    /// 620 pixels and the keyboard's focus in its Overview: as the details' tabs go under the pages
+    /// at 545 pixels and back at 620, GTK and libadwaita move the focus out of the details for a
+    /// frame, but the page still waits as its Received grows, so the widget that had the focus has
+    /// it again.
+    private func checkALiveRequestsFocusAsTabsMove(
+        _ client: ProxyClient, server: TestServer, session: SessionHost
+    ) async throws {
+        let window = window
+        let details = window.details
+        var width: Int32 = 0
+        var height: Int32 = 0
+        gtk_window_get_default_size(cast(window.window), &width, &height)
+        let showsContent = adw_navigation_split_view_get_show_content(window.inner)
+        defer {
+            adw_navigation_split_view_set_show_content(window.inner, showsContent)
+            gtk_window_set_default_size(cast(window.window), width, height)
+        }
+        try await resizeWindow(window.window, to: 620)
+        // Long enough for the window to settle at each width, which takes 5 s at most, as the
+        // heading's Received grows meanwhile.
+        let drip = Task { try await client.send(server.url(.drip, "pieces=250&gap=150")) }
+        let id = try await newest(session) { $0.path == "/drip" && $0.port == server.port && !$0.state.isFinished }
+        try await open(id)
+        try require(window.detailsAreOver, "at 620 px, the details aren't over the list")
+        try await pageWords(.overview)
+        await settle()
+        let box = try present(details.contents[.overview], "Overview has no box")
+        let stay = try present(
+            DetailsPane.focusables(in: box).first { gtk_widget_get_mapped($0) != 0 },
+            "Overview has nothing that takes the focus")
+        g_object_ref(raw(stay))
+        defer { g_object_unref(raw(stay)) }
+        gtk_widget_grab_focus(stay)
+        try await until("the Overview's first value to have the focus", seconds: 3) { self.focusWidget == stay }
+        var widths = "620 px"
+        for (shown, isNarrow) in [(Int32(545), true), (620, false)] {
+            // The page waits once the details have read more of the response with the focus in it.
+            let received = details.details?.exchange.bytesReceived ?? 0
+            try await until("the details to read more of the response at \(widths)", seconds: 5) {
+                (details.details?.exchange.bytesReceived ?? 0) > received
+            }
+            try await resizeWindow(window.window, to: shown)
+            widths += " and \(shown) px"
+            let tabsUnder = adw_breakpoint_bin_get_current_breakpoint(cast(details.widget)) == details.narrow
+            try require(
+                tabsUnder == isNarrow && window.detailsAreOver,
+                "at \(shown) px, the details' tabs are \(tabsUnder ? "under" : "above") the pages, "
+                    + "\(window.detailsAreOver ? "" : "not ")over the list")
+            try require(
+                details.summary?.state.isFinished == false, "the response ended before the check at \(shown) px")
+            let isInPage = gtk_widget_is_ancestor(stay, box) != 0
+            try require(
+                focusWidget == stay && isInPage,
+                "at \(shown) px, as the details' tabs moved, the \(focusType) has the focus, not the Overview's "
+                    + "\(typeName(raw(stay))), which \(isInPage ? "is still" : "isn't") in the page")
+        }
+        note(
+            "live, the focus in the Overview, the details over the list: it stays there as their tabs go under the "
+                + "pages at 545 px and back at 620")
+        _ = try await drip.value
+        adw_navigation_split_view_set_show_content(window.inner, showsContent)
+        gtk_window_set_default_size(cast(window.window), width, height)
+        // GTK keeps the window on the screen, inside the shadow's margin.
+        try await until("the window back to its size", seconds: 5) {
+            let now = gtk_widget_get_width(window.window)
+            return now <= width && now > width - 20
+        }
+        await settle()
     }
 
     /// A response too big to show inline that's still coming: its whole body, opened, stays open as
