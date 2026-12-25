@@ -19,6 +19,14 @@ enum DetailsBlocks {
     /// the self-check.
     static var lastToastTimeout: UInt32? { lastToast.map { adw_toast_get_timeout($0.toast) } }
 
+    /// When each toast that showed at once was added, in monotonic microseconds, while the toast
+    /// it took the place of may still be sliding away: see ``dismiss(_:)``.
+    private static var shownAtOnce: [OpaquePointer: Int] = [:]
+
+    /// How long after a toast that showed at once is added it may be dismissed, in microseconds:
+    /// libadwaita slides the toast it took the place of away for 300 ms.
+    private static let slideTime = 500_000
+
     /// A section: its title, how many it holds, and `end`, such as Copy Headers, beside them, over
     /// `content`, each piece under the one before.
     static func section(_ title: String, count: Int? = nil, end: [Widget] = [], content: [Widget]) -> Widget {
@@ -187,7 +195,8 @@ enum DetailsBlocks {
     /// than one after another. With `button`, such as Undo or Show, the toast has a button that
     /// runs `onButton`, and stays while a screen reader runs until it's used or closed, as Tab may
     /// take longer to reach it than libadwaita's 5 s; an urgent one shows at once, before toasts
-    /// that wait. Gives the toast, which its overlay holds, or nil when none could show.
+    /// that wait, as every toast does while a screen reader runs. Gives the toast, which its
+    /// overlay holds, or nil when none could show.
     @discardableResult
     static func toast(
         _ words: String, from widget: Widget, button: String? = nil, isUrgent: Bool = false,
@@ -198,24 +207,31 @@ enum DetailsBlocks {
         var shown: OpaquePointer?
         if isSettings || overlay != nil, let toast = adw_toast_new(words) {
             adw_toast_set_use_markup(toast, 0)
+            let screenReaderRuns = ScreenReader.isRunning
             if let button {
                 adw_toast_set_button_label(toast, button)
                 if let onButton {
                     connect(raw(toast), "button-clicked") { onButton() }
                 }
-                if ScreenReader.isRunning {
+                if screenReaderRuns {
                     adw_toast_set_timeout(toast, 0)
                 }
             }
-            if isUrgent {
+            // One that stays would keep the toasts after it waiting, out of view, and unheard from
+            // libadwaita 1.7, which says a toast as it shows: each shows at once, and the one it
+            // takes the place of shows again after it.
+            if isUrgent || screenReaderRuns {
                 adw_toast_set_priority(toast, ADW_TOAST_PRIORITY_HIGH)
             }
             if let last = lastToast {
                 // Gone already, it changes nothing.
                 if last.words == words {
-                    adw_toast_dismiss(last.toast)
+                    dismiss(last.toast)
                 }
                 g_object_unref(raw(last.toast))
+            }
+            if isUrgent || screenReaderRuns {
+                shownAtOnce[toast] = g_get_monotonic_time()
             }
             g_object_ref(raw(toast))
             lastToast = (words, toast)
@@ -232,6 +248,25 @@ enum DetailsBlocks {
             announce(widget, spokenToast(words, button: button))
         }
         return shown
+    }
+
+    /// Dismisses `toast`: at once, unless it showed at once in the place of another moments ago,
+    /// as libadwaita 1.5 ends Reqly when that other one comes back while it's still sliding away:
+    /// then once it has slid away. Gone already, it changes nothing.
+    static func dismiss(_ toast: OpaquePointer) {
+        let now = g_get_monotonic_time()
+        shownAtOnce = shownAtOnce.filter { now - $0.value < slideTime }
+        guard let added = shownAtOnce[toast] else {
+            adw_toast_dismiss(toast)
+            return
+        }
+        g_object_ref(raw(toast))
+        let left = slideTime - (now - added)
+        timeout(UInt32(left / 1000 + 1)) {
+            adw_toast_dismiss(toast)
+            g_object_unref(raw(toast))
+            return false
+        }
     }
 
     /// What screen readers hear of a toast before libadwaita 1.7, which says nothing of it: its

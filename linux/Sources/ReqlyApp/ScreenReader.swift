@@ -1,12 +1,16 @@
 import CGio
 import CGtk
+import Foundation
 import GtkBinding
+import LinuxApps
 
-/// Whether a screen reader runs, as the accessibility bus says: org.a11y.Status's
+/// Whether a screen reader runs: as the accessibility bus says, by org.a11y.Status's
 /// ScreenReaderEnabled, which the desktop turns on with its screen reader, as GNOME does from
-/// its `screen-reader-enabled` setting and Plasma from its own. Reqly asks as it starts, then
-/// follows its changes. While one runs, a toast with a button, such as Show or Undo, stays until
-/// it's used or closed, as Tab may take a while to reach it: see
+/// its `screen-reader-enabled` setting and Plasma from its own; or as your processes show, by
+/// Orca's, as Orca started by a command, such as `orca --replace`, leaves the bus's word as it
+/// was. Reqly asks the bus as it starts, then follows its changes, and looks for Orca each time
+/// it's asked. While one runs, a toast with a button, such as Show or Undo, stays until it's used
+/// or closed, as Tab may take a while to reach it, and every toast shows at once: see
 /// ``DetailsBlocks/toast(_:from:button:isUrgent:onButton:)``.
 @MainActor
 enum ScreenReader {
@@ -15,8 +19,11 @@ enum ScreenReader {
     static let interface = "org.a11y.Status"
     static let property = "ScreenReaderEnabled"
 
-    /// Whether one runs, as the bus last said: not until it has.
-    private(set) static var isRunning = false
+    /// Whether one runs, as the bus last said, or as Orca's process shows.
+    static var isRunning: Bool { isTurnedOn || orcaRuns(as: getuid()) }
+
+    /// Whether the bus last said one runs: not until it has.
+    private(set) static var isTurnedOn = false
     private static var connection: OpaquePointer?
     private static var subscription: UInt32 = 0
     /// Counts the questions, so an answer that comes after a later change is dropped.
@@ -54,7 +61,7 @@ enum ScreenReader {
         let value = g_variant_get_variant(boxed)
         defer { g_variant_unref(value) }
         if g_variant_classify(value) == G_VARIANT_CLASS_BOOLEAN {
-            isRunning = g_variant_get_boolean(value) != 0
+            isTurnedOn = g_variant_get_boolean(value) != 0
         }
     }
 
@@ -69,7 +76,7 @@ enum ScreenReader {
             if g_variant_classify(value) == G_VARIANT_CLASS_BOOLEAN {
                 // An answer still to come is older.
                 asked += 1
-                isRunning = g_variant_get_boolean(value) != 0
+                isTurnedOn = g_variant_get_boolean(value) != 0
             }
             return
         }
@@ -82,6 +89,15 @@ enum ScreenReader {
         }
         if names.contains(property) {
             ask()
+        }
+    }
+
+    /// Whether Orca runs as `uid`, as `proc` shows: Orca names its process "orca" as it starts,
+    /// however it was started. Not another user's, such as the login screen's own.
+    nonisolated static func orcaRuns(as uid: UInt32, in proc: String = "/proc") -> Bool {
+        Processes.all(in: proc).contains { pid in
+            let comm = try? String(contentsOfFile: "\(proc)/\(pid)/comm", encoding: .utf8)
+            return comm == "orca\n" && Processes.uid(of: pid, in: proc) == uid
         }
     }
 }

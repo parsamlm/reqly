@@ -203,6 +203,21 @@ extension App {
         return way
     }
 
+    /// Gets your attention for `id`, held, after all, unless a toast or a notification said it
+    /// already: the live window counted it as shown as it paused, as its row was about to be
+    /// selected, and then it wasn't, as another that paused since took its place, or you chose
+    /// another. As it would have as it paused, for where you are now: nothing when the window
+    /// you're in shows it, as the live window's banner does beside its list, and a toast there
+    /// while its details over the list show another request.
+    func getAttentionIfUnsaid(_ id: ExchangeID) {
+        guard let held = model.paused.first(where: { $0.id == id }) else { return }
+        let attention = Attention(paused: held.id, held.edit)
+        guard attended.contains(attention.id), attentionToasts[attention.id] == nil,
+            !notified.contains(where: { $0.id == attention.id })
+        else { return }
+        getAttention(attention, activeWindow: activeReqlyWindow)
+    }
+
     /// Keeps `toast`, which says what `id` is about, until that's answered, when it goes, in place
     /// of one that said it before, which goes now.
     private func keepToast(_ toast: OpaquePointer, for id: String) {
@@ -215,7 +230,7 @@ extension App {
     /// while a screen reader runs would otherwise stay after it. Gone already, it changes nothing.
     private func dismissToast(_ id: String) {
         guard let toast = attentionToasts.removeValue(forKey: id) else { return }
-        adw_toast_dismiss(toast)
+        DetailsBlocks.dismiss(toast)
         g_object_unref(raw(toast))
     }
 
