@@ -623,14 +623,17 @@ extension SelfCheck {
     /// paused editor takes that request's place. While the details over the list show another
     /// held request's editor, a toast says it, with Show, and the list's banner, out of view, says
     /// nothing. Two that pause together over the list are each said once: the second by its
-    /// editor, as its row takes the first's place, and the first by a toast. What's counted is
-    /// what Reqly says: a screen reader may also read the held row as it's selected, as Orca 48
-    /// and 50 do, which says where it is in the list.
+    /// editor, as its row takes the first's place, and the first by a toast; or, when the first's
+    /// row showed before the second paused, the first by its editor and the second by a toast,
+    /// which the note says. What's counted is what Reqly says: a screen reader may also read the
+    /// held row as it's selected, as Orca 48 and 50 do, which says where it is in the list.
     private func checkSaidOnce(_ traffic: Traffic) async throws {
         let session = try await session()
         let port = traffic.server.port
         let title = "Request paused by breakpoint “Held”"
         var toasted = false
+        // Whether the editor showed the latest to pause, as they paused together.
+        var editorShowsTheLatest = false
         // What screen readers hear as each of `paths` pauses in turn, each shown by its editor or
         // said by a toast, and whether a toast showed in the live window; or, `together`, as they're
         // sent at once, one shown by its editor, and the others said by a toast.
@@ -658,6 +661,8 @@ extension SelfCheck {
                             }
                             return self.model.paused.count == paths.count && shown == true
                         }
+                        editorShowsTheLatest =
+                            (self.window.details.pausedEditor as? PausedEditor)?.id == self.model.paused.last?.id
                     }
                     // What it says as it shows comes a moment after.
                     try? await Task.sleep(for: .milliseconds(600))
@@ -730,7 +735,10 @@ extension SelfCheck {
         note(
             "a pause in the live window, beside the list and over it: said once by Reqly, “\(title)”, by its "
                 + "editor; over another's editor, by a toast: “\(overHeld[1])”; two together over the list, one by "
-                + "its editor, one by a toast")
+                + "its editor, one by a toast: "
+                + (editorShowsTheLatest
+                    ? "the second by its editor, as it took the first's place as the row to select"
+                    : "the first by its editor, as its row showed before the second paused"))
     }
 
     // MARK: - Behind another window
@@ -741,7 +749,7 @@ extension SelfCheck {
     /// the accessibility bus says, or as Orca run by a command does, a toast with a button stays
     /// until it's used or closed, or its request goes on, and one without, such as "Copied", still
     /// goes after 5 s; and a toast that comes meanwhile shows and is heard at once, over the one
-    /// that stays, which shows again after it.
+    /// that stays, which shows again after it, while one without a button doesn't.
     private func checkHeldBehind(_ traffic: Traffic) async throws {
         let port = traffic.server.port
         let rules = try await openRules(on: .script)
@@ -823,7 +831,8 @@ extension SelfCheck {
         note(
             "held behind another window: a toast with Show, gone as its request went on, in \(seen.joined(separator: ", "))"
                 + " (0 s: until it's used or closed, with a screen reader); Undo's 0 s and Copied's 5 s with one; "
-                + "Copied shown and heard at once over Devices' kept toast, which came back after it; \(byCommand)")
+                + "Copied shown and heard at once over Devices' kept toast, which came back after it, and Copied "
+                + "not, once Undo over it was closed; \(byCommand)")
     }
 
     /// Orca run by a command, as `orca --replace`, leaves the accessibility bus's word as it was,
@@ -865,7 +874,10 @@ extension SelfCheck {
     }
 
     /// With a screen reader, a toast that comes while `title`'s stays in Devices shows and is
-    /// heard at once, rather than wait behind it unseen, and `title`'s shows again after it.
+    /// heard at once, rather than wait behind it unseen, and `title`'s shows again after it. A
+    /// toast without a button that one takes the place of doesn't come back: Copied over another
+    /// Copied takes its place with `title`'s not showing between them, and once a toast that stays,
+    /// Undo, comes over Copied and is closed, `title`'s shows again, not Copied.
     private func checkToastOverAKeptOne(_ title: String, in devices: DevicesWindow) async throws {
         var shownOver = false
         let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 2) {
@@ -884,6 +896,32 @@ extension SelfCheck {
             let words = self.toastWords(in: devices.window)
             return words.contains(title) && !words.contains("Copied")
         }
+
+        // Copied, and again once the one that showed at once is past libadwaita's slide.
+        DetailsBlocks.toast("Copied", from: devices.toasts)
+        try await until("\(title) to slide away under Copied", seconds: 2) {
+            !self.toastWords(in: devices.window).contains(title)
+        }
+        try? await Task.sleep(for: .milliseconds(600))
+        DetailsBlocks.toast("Copied", from: devices.toasts)
+        let showedBetween = toastWords(in: devices.window).contains(title)
+        // Undo over Copied, closed once Copied has slid away under it.
+        let undo = try present(
+            DetailsBlocks.toast(RuleWords.deleted, from: devices.toasts, button: "Undo"), "no Undo toast")
+        try await until("Copied to slide away under Undo", seconds: 2) {
+            !self.toastWords(in: devices.window).contains("Copied")
+        }
+        DetailsBlocks.dismiss(undo)
+        var cameBack: [String] = []
+        try await until("a toast to show again as Undo's went", seconds: 2) {
+            let words = self.toastWords(in: devices.window)
+            cameBack = words.filter { $0 == title || $0 == "Copied" }
+            return !words.contains(RuleWords.deleted) && !cameBack.isEmpty
+        }
+        try require(
+            !showedBetween && cameBack == [title],
+            "in Devices, \(title) showed between two Copied: \(showedBetween); as Undo's toast went, \(cameBack) "
+                + "showed again")
     }
 
     /// Says on the accessibility bus whether a screen reader runs, as the desktop does as you turn

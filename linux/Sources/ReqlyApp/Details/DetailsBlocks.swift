@@ -9,8 +9,10 @@ import GtkBinding
 /// a secret, its Show button.
 @MainActor
 enum DetailsBlocks {
-    /// The toast ``toast(_:from:button:isUrgent:onButton:)`` added last, held, and its words.
-    private static var lastToast: (words: String, toast: OpaquePointer)?
+    /// The toast ``toast(_:from:button:isUrgent:onButton:)`` added last, held: its words, where it
+    /// went, its overlay or Settings, whether it has a button, and whether it showed at once.
+    private static var lastToast:
+        (words: String, toast: OpaquePointer, place: Widget, hasButton: Bool, showedAtOnce: Bool)?
 
     /// The words of the toast added last, for the self-check.
     static var lastToastWords: String? { lastToast?.words }
@@ -195,8 +197,10 @@ enum DetailsBlocks {
     /// than one after another. With `button`, such as Undo or Show, the toast has a button that
     /// runs `onButton`, and stays while a screen reader runs until it's used or closed, as Tab may
     /// take longer to reach it than libadwaita's 5 s; an urgent one shows at once, before toasts
-    /// that wait, as every toast does while a screen reader runs. Gives the toast, which its
-    /// overlay holds, or nil when none could show.
+    /// that wait, as every toast does while a screen reader runs. A toast with a button that one
+    /// showing at once takes the place of shows again after it; one without, which has shown and
+    /// been heard, goes, rather than come back out of turn, maybe minutes later, once a toast that
+    /// stays is closed. Gives the toast, which its overlay holds, or nil when none could show.
     @discardableResult
     static func toast(
         _ words: String, from widget: Widget, button: String? = nil, isUrgent: Bool = false,
@@ -205,7 +209,7 @@ enum DetailsBlocks {
         let isSettings = g_type_check_instance_is_a(cast(widget), adw_preferences_dialog_get_type()) != 0
         let overlay = isSettings ? nil : gtk_widget_get_ancestor(widget, adw_toast_overlay_get_type())
         var shown: OpaquePointer?
-        if isSettings || overlay != nil, let toast = adw_toast_new(words) {
+        if let place = isSettings ? widget : overlay, let toast = adw_toast_new(words) {
             adw_toast_set_use_markup(toast, 0)
             let screenReaderRuns = ScreenReader.isRunning
             if let button {
@@ -220,26 +224,33 @@ enum DetailsBlocks {
             // One that stays would keep the toasts after it waiting, out of view, and unheard from
             // libadwaita 1.7, which says a toast as it shows: each shows at once, and the one it
             // takes the place of shows again after it.
-            if isUrgent || screenReaderRuns {
+            let showsAtOnce = isUrgent || screenReaderRuns
+            if showsAtOnce {
                 adw_toast_set_priority(toast, ADW_TOAST_PRIORITY_HIGH)
-            }
-            if let last = lastToast {
-                // Gone already, it changes nothing.
-                if last.words == words {
-                    dismiss(last.toast)
-                }
-                g_object_unref(raw(last.toast))
-            }
-            if isUrgent || screenReaderRuns {
                 shownAtOnce[toast] = g_get_monotonic_time()
             }
             g_object_ref(raw(toast))
-            lastToast = (words, toast)
             if isSettings {
                 adw_preferences_dialog_add_toast(cast(widget), toast)
             } else {
                 adw_toast_overlay_add_toast(cast(overlay), toast)
             }
+            if let last = lastToast {
+                // The one before goes only once this one is in: dismissed first, it would let a
+                // toast that waits, such as one that stays while a screen reader runs, show for a
+                // moment, and from libadwaita 1.7 be said again. Where this one shows at once, the
+                // one before waits behind it now, so it goes at once, as nothing shows as it goes;
+                // and one without a button that showed at once, and so was heard, goes too, rather
+                // than show again after this one. Gone already, it changes nothing.
+                let waitsBehind = showsAtOnce && last.place == place
+                if waitsBehind, last.words == words || (last.showedAtOnce && !last.hasButton) {
+                    adw_toast_dismiss(last.toast)
+                } else if last.words == words {
+                    dismiss(last.toast)
+                }
+                g_object_unref(raw(last.toast))
+            }
+            lastToast = (words, toast, place, button != nil, showsAtOnce)
             shown = toast
         }
         if !(isSettings || overlay != nil) {

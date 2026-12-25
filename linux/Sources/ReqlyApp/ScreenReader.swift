@@ -93,11 +93,15 @@ enum ScreenReader {
     }
 
     /// Whether Orca runs as `uid`, as `proc` shows: Orca names its process "orca" as it starts,
-    /// however it was started. Not another user's, such as the login screen's own.
+    /// however it was started. Not another user's, such as the login screen's own, nor a program
+    /// that is itself called orca, such as the ORCA chemistry program: Orca is a Python script,
+    /// run by Python.
     nonisolated static func orcaRuns(as uid: UInt32, in proc: String = "/proc") -> Bool {
         Processes.all(in: proc).contains { pid in
             let comm = try? String(contentsOfFile: "\(proc)/\(pid)/comm", encoding: .utf8)
-            return comm == "orca\n" && Processes.uid(of: pid, in: proc) == uid
+            guard comm == "orca\n", Processes.uid(of: pid, in: proc) == uid else { return false }
+            // One that hides its program still counts.
+            return Processes.program(of: pid, in: proc).map { !$0.hasSuffix("/orca") } ?? true
         }
     }
 }
