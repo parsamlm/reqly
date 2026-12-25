@@ -228,12 +228,14 @@ extension App {
     /// Once `dialog`, over a window of the live window's, closes, with `toast` in it, which says
     /// `attention`, gets your attention for it again where you are then, unless it's answered by
     /// then: the toast would go with the dialog, or stay out of sight in it until it shows again,
-    /// as Your Android App… does, while what it says still waits for you.
+    /// as Your Android App… does, while what it says still waits for you. Not once the toast has
+    /// gone, by itself after its time, or as its button was used or it was closed: it said it in
+    /// full, and doesn't come back, as a toast in the window doesn't.
     private func sayAgain(_ attention: Attention, as dialog: Widget, closes toast: OpaquePointer) {
         let handler = ClosedHandler()
         handler.id = connect(dialog, "closed") { [weak self] in
             g_signal_handler_disconnect(raw(dialog), handler.id)
-            guard let self, attentionToasts[attention.id] == toast else { return }
+            guard let self, attentionToasts[attention.id] == toast, DetailsBlocks.isUp(toast) else { return }
             dismissToast(attention.id)
             getAttention(attention, activeWindow: activeReqlyWindow)
         }

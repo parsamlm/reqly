@@ -310,6 +310,14 @@ enum DetailsBlocks {
         for toast in settling.removeValue(forKey: place)?.toasts ?? [] {
             g_object_unref(raw(toast))
         }
+        places = places.filter { $0.value != place }
+    }
+
+    /// Whether `toast`, which ``toast(_:from:button:isUrgent:onButton:)`` gave, and which you hold,
+    /// is still up: showing, or waiting to, in its place, rather than gone, by itself after its
+    /// time, as its button was used or it was closed, or with its place.
+    static func isUp(_ toast: OpaquePointer) -> Bool {
+        places[toast] != nil
     }
 
     /// Dismisses `toast`: at once, unless a toast showed at once in its place moments ago, while

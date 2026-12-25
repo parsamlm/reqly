@@ -454,7 +454,9 @@ extension SelfCheck {
     /// A made-up device in the Devices window's Waiting for You, with Don't Allow, which turns it
     /// away, and the way Reqly gets your attention there: nothing on Phones and Tablets, which
     /// shows it, unless Your Android App… shows over it, when a toast with Review… does, in the
-    /// dialog, gone as the dialog closes; and a toast with Review… on Android Emulators.
+    /// dialog, gone as the dialog closes; and a toast with Review… on Android Emulators, and in
+    /// Your Android App… over them, which, once it has gone by itself, doesn't come back in the
+    /// window as the dialog closes.
     private func checkWaitingInDevices() async throws {
         let devices = try await openDevicesWindow()
         devices.pausesRefresh = true
@@ -497,6 +499,35 @@ extension SelfCheck {
         try await until("the toast in the Devices window") {
             self.toastWords(in: devices.window).contains("A device wants to use Reqly")
         }
+        // A toast in Your Android App… over them that has gone by itself, after its time, said it
+        // in full: none comes back in the window as the dialog closes, though the page doesn't
+        // show the device. With a screen reader, it stays until it's used or closed: closed here,
+        // as its close button does.
+        devices.showAndroidApp()
+        try await until("Your Android App to open over Android Emulators", seconds: 5) {
+            devices.androidApp?.isShowing == true
+        }
+        let overEmulators = try present(devices.androidApp, "no Your Android App").dialog
+        await settle(devices.window)
+        let inDialog = app.getAttention(attention, activeWindow: devices.window)
+        try require(inDialog == .toast, "under Your Android App… over Android Emulators, the way was \(inDialog)")
+        try await until("the toast in Your Android App over Android Emulators", seconds: 2) {
+            self.toastWords(in: overEmulators).contains(attention.title)
+        }
+        let started = monotonicMicroseconds()
+        if DetailsBlocks.lastToastTimeout == 0, let toast = app.attentionToasts[attention.id] {
+            adw_toast_dismiss(toast)
+        }
+        try await until("the toast in Your Android App over Android Emulators to go", seconds: 8) {
+            !self.toastWords(in: devices.window).contains(attention.title)
+        }
+        let went = String(format: "%.1f", Double(monotonicMicroseconds() - started) / 1_000_000)
+        adw_dialog_close(cast(overEmulators))
+        try await until("Your Android App over Android Emulators to close") { !showsDialog(devices.window) }
+        try? await Task.sleep(for: .milliseconds(1500))
+        try require(
+            !toastWords(in: devices.window).contains(attention.title),
+            "the toast that went in Your Android App… after \(went) s came back in Devices as the dialog closed")
         devices.present(on: .phones)
         await settle(devices.window)
         let waiting = try present(devices.phones.waitingRow("made-up-3"), "Waiting for You has no row for the device")
@@ -524,7 +555,8 @@ extension SelfCheck {
         note(
             "Waiting for You: “A device at 192.0.2.23”, heard as it came, Don't Allow by the keyboard turned it "
                 + "away, the focus went to the switch, and Ctrl+W closed the window; attention: nothing on Phones and "
-                + "Tablets, a toast in Your Android App… over it, gone as it closed, and a toast on Android Emulators")
+                + "Tablets, a toast in Your Android App… over it, gone as it closed, and a toast on Android Emulators, "
+                + "and in Your Android App… over them, gone after \(went) s, with none in the window as it closed")
     }
 
     /// " · Devices can connect", while Reqly captures and devices may connect, as made up in the
