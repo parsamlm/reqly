@@ -99,8 +99,13 @@ public sealed class AndroidAppDialog
         dialog.Resources["ContentDialogMaxWidth"] = 640.0;
     }
 
-    /// <summary>Your Android app…, which opens the dialog over the window the button is in.</summary>
-    public static Button OpenButton(Action<string> copy)
+    /// <summary>
+    /// Your Android app…, which opens the dialog over the window the button is in. If the page
+    /// takes the button away while the dialog shows, as the phones page does when devices are
+    /// turned off, the focus goes to <paramref name="fallback"/>'s control as the dialog closes,
+    /// rather than nowhere.
+    /// </summary>
+    public static Button OpenButton(Action<string> copy, Func<Control?>? fallback = null)
     {
         var button = new Button { Content = "Your Android app…", HorizontalAlignment = HorizontalAlignment.Left };
         button.Click += async (_, _) =>
@@ -108,6 +113,10 @@ public sealed class AndroidAppDialog
             if (button.XamlRoot is { } root)
             {
                 await new AndroidAppDialog(root, copy).ShowAsync();
+                if (!button.IsLoaded && fallback?.Invoke() is { } other)
+                {
+                    other.Focus(FocusState.Programmatic);
+                }
             }
         };
         return button;

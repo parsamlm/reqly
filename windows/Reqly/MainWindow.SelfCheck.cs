@@ -703,7 +703,7 @@ public sealed partial class MainWindow
             await CheckAndroidAppAsync(path, window);
             window.Close();
         }
-        // As wide as the Phones page's cards, over the window for a moment, since its cards show the code only while devices are allowed.
+        // As wide as the Phones page's cards, over the window for a moment, since its cards show the code and Your Android app… only while devices are allowed.
         var preview = new Border
         {
             Child = Devices.PhonesView.CodePreview(this, devices, "http://192.0.2.1:9191/"),
@@ -717,7 +717,7 @@ public sealed partial class MainWindow
         Root.Children.Add(preview);
         await Task.Delay(1000);
         await SaveScreenshotAsync(preview, path + ".setup-code.png");
-        // The code's Your Android app…, pressed as a screen reader presses it, opens the dialog.
+        // Your Android app…, pressed as a screen reader presses it, opens the dialog.
         if (FindButton(preview, "Your Android app…") is { } android)
         {
             new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(android).Invoke();
