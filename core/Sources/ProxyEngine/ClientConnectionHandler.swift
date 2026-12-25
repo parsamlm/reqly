@@ -141,6 +141,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     private struct Forwarding {
         let exchange: ExchangeID
         let appKeepsAlive: Bool
+        /// The app asked with HEAD, so the response it gets has no body.
+        let appAskedForHead: Bool
         /// What the rules do to this exchange.
         var plan = RulePlan([])
         /// Where the request goes, once the rules have had their say.
@@ -363,7 +365,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             reject(exchange, .loopDetected, status: .loopDetected, context: context)
             return
         }
-        var forwarding = Forwarding(exchange: exchange, appKeepsAlive: isHTTP2 || head.isKeepAlive)
+        var forwarding = Forwarding(
+            exchange: exchange, appKeepsAlive: isHTTP2 || head.isKeepAlive, appAskedForHead: head.method == .HEAD)
         let rules = engine.rules
         forwarding.plan = RulePlan(
             rules.matching(method: request.method, host: request.host, port: request.port, target: request.target))
@@ -1198,7 +1201,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 noteEdits(from: message, to: .response(edited, body: editedBody), at: rule)
                 var head = head
                 head.status = HTTPResponseStatus(statusCode: edited.status, reasonPhrase: edited.reason)
-                head.headers = HTTPHeaders(edited.headers.map { ($0.name, $0.value) })
+                head.headers = RuleActions.resumed(edited.headers, framedAs: head.headers)
                 deliver(head, body: editedBody, trailers: trailers, context: context)
             case .resume(.request):
                 deliver(head, body: body, trailers: trailers, context: context)
@@ -1208,13 +1211,17 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         }
     }
 
-    /// Sends a whole response to the app, framed for its body as it is now.
+    /// Sends a whole response to the app, framed for its body as it is now. A response with no
+    /// body, to HEAD or with a status such as 304, keeps the server's Content-Length.
     private func deliver(_ head: HTTPResponseHead, body: Data, trailers: HTTPHeaders?, context: ChannelHandlerContext) {
         guard case .forwarding(var forwarding) = state else { return }
         var head = head
-        let hasBody = !(100..<200).contains(head.status.code) && head.status.code != 204 && head.status.code != 304
+        let statusHasBody =
+            !(100..<200).contains(head.status.code) && head.status.code != 204 && head.status.code != 304
+        let hasBody = statusHasBody && !forwarding.appAskedForHead
         head.headers.remove(name: "Transfer-Encoding")
-        if hasBody {
+        // A response to HEAD without a length would go to the app as chunked, so it gets one.
+        if hasBody || (statusHasBody && !head.headers.contains(name: "Content-Length")) {
             head.headers.replaceOrAdd(name: "Content-Length", value: String(body.count))
         }
         forwarding.responseStarted = true

@@ -244,6 +244,57 @@ import Testing
             body == ["Paused the request.", "You changed the body.", "Paused the response.", "You changed the body."])
     }
 
+    @Test func keepsTheLengthOfAResponseToHeadAtABreakpoint() async throws {
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(Rule(name: "Hold", match: RequestMatch(path: "/hello"), action: .breakpoint(.response))))
+            async let responses = withProxyConnection(port: harness.proxyPort) { app in
+                (
+                    try await app.send(.HEAD, "\(harness.originURL)/hello"),
+                    try await app.send(.GET, "\(harness.originURL)/hello")
+                )
+            }
+            // Each response goes on as Reqly's paused editors give it back, without its Content-Length.
+            for held in 1...2 {
+                let events = try await harness.log.wait { $0.compactMap(\.paused).count == held }
+                let (exchange, message) = try #require(events.compactMap(\.paused).last)
+                harness.proxy.decide(exchange, .resume(try PausedEdit(message, breakpoint: "Hold").edited()))
+            }
+            let (head, get) = try await responses
+            // A response to HEAD has no body, so it keeps the length the server gave it.
+            #expect(head.headers["Content-Length"] == ["5"])
+            #expect(head.data.isEmpty)
+            // Nothing else went to the app after it, so the next request on the connection works.
+            #expect(get.body == "hello")
+            let later = try await harness.log.wait { $0.filter(\.isResponseEnd).count == 2 }
+            #expect(later.compactMap(\.responseHead).first?.headers["Content-Length"] == "5")
+            #expect(later.compactMap(\.appliedRule).map(\.detail) == ["Paused the response.", "Paused the response."])
+        }
+    }
+
+    @Test func keepsTheLengthOfAResponseToHeadARuleRewrites() async throws {
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(
+                        name: "Howdy", match: RequestMatch(),
+                        action: .rewrite([.replaceBody(.response, find: "hello", replace: "howdy")]))))
+            let (head, chunked, get) = try await withProxyConnection(port: harness.proxyPort) { app in
+                (
+                    try await app.send(.HEAD, "\(harness.originURL)/hello"),
+                    try await app.send(.HEAD, "\(harness.originURL)/chunked"),
+                    try await app.send(.GET, "\(harness.originURL)/hello")
+                )
+            }
+            #expect(head.headers["Content-Length"] == ["5"])
+            #expect(head.data.isEmpty)
+            // This server gives no length for HEAD, only that a GET's body would be chunked.
+            #expect(chunked.data.isEmpty)
+            // Nothing else went to the app after them, so the next request on the connection works.
+            #expect(get.body == "howdy")
+        }
+    }
+
     @Test func cancelsARequestAtABreakpoint() async throws {
         try await withHarness { harness in
             harness.proxy.setRules(

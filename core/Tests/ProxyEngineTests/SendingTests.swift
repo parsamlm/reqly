@@ -170,6 +170,25 @@ import Testing
         }
     }
 
+    @Test func recordsTheLengthOfAResponseToHeadAtABreakpoint() async throws {
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                RuleSet(
+                    rules: [Rule(name: "Hold", match: RequestMatch(path: "/hello"), action: .breakpoint(.response))],
+                    kindsOn: [.breakpoint]))
+            let ids = harness.proxy.send(
+                OutgoingRequest(method: "HEAD", url: try #require(URL(string: "\(harness.originURL)/hello"))))
+            let held = try await harness.log.wait { $0.contains { $0.paused != nil } }
+            let message = try #require(held.compactMap(\.paused).first?.1)
+            harness.proxy.decide(ids.exchange, .resume(try PausedEdit(message, breakpoint: "Hold").edited()))
+            let events = try await harness.log.wait(until: closed(ids.connection))
+            #expect(events.compactMap(\.failure).isEmpty)
+            // A response to HEAD has no body, so it keeps the length the server gave it.
+            #expect(events.compactMap(\.responseHead).first?.headers["Content-Length"] == "5")
+            #expect(events.compactMap(\.appliedRule).map(\.detail) == ["Paused the response."])
+        }
+    }
+
     @Test func cancelsAResponseAtABreakpoint() async throws {
         try await withHarness { harness in
             harness.proxy.setRules(

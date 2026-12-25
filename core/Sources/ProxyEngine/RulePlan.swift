@@ -241,10 +241,25 @@ enum RuleActions {
         return "You changed \(list)."
     }
 
-    /// The headers without Content-Length and Transfer-Encoding. Reqly sets those from the body
-    /// as the message goes on, so the paused editors leave them out.
+    /// Reqly sets these from the body as a message goes on, or keeps the server's for a response
+    /// with no body, so the paused editors leave them out. Keep this the same as
+    /// `PausedEdit.framingHeaders` and the Mac's `PausedDraft.framingHeaders`.
+    static let framingHeaders: Set<String> = ["content-length", "transfer-encoding"]
+
+    /// The headers without Content-Length and Transfer-Encoding.
     private static func unframed(_ headers: Headers) -> [HeaderField] {
-        headers.filter { !["content-length", "transfer-encoding"].contains($0.name.lowercased()) }
+        headers.filter { !framingHeaders.contains($0.name.lowercased()) }
+    }
+
+    /// The headers a paused response goes on with. The editors leave out Content-Length and
+    /// Transfer-Encoding, so the server's come back, for a response with no body to keep.
+    static func resumed(_ edited: Headers, framedAs received: HTTPHeaders) -> HTTPHeaders {
+        var headers = HTTPHeaders(edited.map { ($0.name, $0.value) })
+        guard !edited.contains(where: { framingHeaders.contains($0.name.lowercased()) }) else { return headers }
+        for (name, value) in received where framingHeaders.contains(name.lowercased()) {
+            headers.add(name: name, value: value)
+        }
+        return headers
     }
 
     /// One report for each rule, with everything it did.

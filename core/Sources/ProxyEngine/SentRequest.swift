@@ -121,6 +121,8 @@ final class SentExchange {
     var clientCertificate = ClientCertificateUse.noCertificate
     /// The request as it went to the server, kept for scripts' `onResponse`.
     private var scriptRequest: ScriptRequest?
+    /// The request went to the server as HEAD, so its response has no body.
+    private var askedForHead = false
 
     init(
         exchange: ExchangeID, connection: ConnectionID, engine: EngineContext, loop: any EventLoop, plan: RulePlan,
@@ -243,6 +245,7 @@ final class SentExchange {
         if !plan.responseScripts.isEmpty {
             scriptRequest = ScriptRequest(head, destination: destination, body: body)
         }
+        askedForHead = head.method == .HEAD
         var head = head
         head.headers.remove(name: "Transfer-Encoding")
         head.headers.remove(name: "Content-Length")
@@ -362,7 +365,7 @@ final class SentExchange {
                 note(from: message, to: .response(edited, body: editedBody), at: rule)
                 var head = head
                 head.status = HTTPResponseStatus(statusCode: edited.status, reasonPhrase: edited.reason)
-                head.headers = HTTPHeaders(edited.headers.map { ($0.name, $0.value) })
+                head.headers = RuleActions.resumed(edited.headers, framedAs: head.headers)
                 deliver(head, body: editedBody)
             case .resume(.request):
                 deliver(head, body: body)
@@ -373,14 +376,17 @@ final class SentExchange {
         }
     }
 
-    /// Records a whole response, framed for its body as it is now.
+    /// Records a whole response, framed for its body as it is now. A response with no body, to
+    /// HEAD or with a status such as 304, keeps the server's Content-Length.
     private func deliver(_ head: HTTPResponseHead, body: Data) {
         guard !isFinished else { return }
         var head = head
         head.headers.remove(name: "Transfer-Encoding")
-        head.headers.remove(name: "Content-Length")
-        let hasBody = !(100..<200).contains(head.status.code) && head.status.code != 204 && head.status.code != 304
+        let hasBody =
+            !askedForHead && !(100..<200).contains(head.status.code) && head.status.code != 204
+            && head.status.code != 304
         if hasBody {
+            head.headers.remove(name: "Content-Length")
             head.headers.add(name: "Content-Length", value: String(body.count))
         }
         engine.emit(.responseHead(exchange, ResponseHead(head), at: Date()))
