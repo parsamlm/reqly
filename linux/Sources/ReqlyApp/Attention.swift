@@ -163,8 +163,9 @@ extension App {
 
     /// Gets your attention for `attention`, as ``AttentionWay`` says for `activeWindow`, the Reqly
     /// window that's active, or none: a toast in the live window or a file's, or in one of the
-    /// windows that belong to the live window, each of which has a toast overlay. Where no toast
-    /// could show, a notification, so it's never lost. Says which way it took, for the self-check.
+    /// windows that belong to the live window, each of which has a toast overlay, or in the dialog
+    /// over it, which hides what it shows: see ``SecondaryWindow/toastPlace``. Where no toast could
+    /// show, a notification, so it's never lost. Says which way it took, for the self-check.
     @discardableResult
     func getAttention(_ attention: Attention, activeWindow: Widget?) -> AttentionWay {
         let showsIt = activeWindow.map { active -> Bool in
@@ -172,7 +173,8 @@ extension App {
                 return liveWindow.shows(attention)
             }
             let secondary = secondaries.first { $0.window == active }
-            return (secondary as? ShowsAttention)?.shows(attention) ?? false
+            // A dialog over it hides what it shows.
+            return !showsDialog(active) && ((secondary as? ShowsAttention)?.shows(attention) ?? false)
         }
         var way = AttentionWay.choose(activeWindowShowsIt: showsIt)
         switch way {
@@ -185,9 +187,10 @@ extension App {
                 if let window = ([liveWindow].compactMap { $0 } + fileWindows).first(where: { $0.window == active }) {
                     window.toast(attention.title, button: attention.button, isUrgent: true, onButton: show)
                 } else if let secondary = secondaries.first(where: { $0.window == active }) {
-                    DetailsBlocks.toast(
-                        attention.title, from: secondary.toasts, button: attention.button, isUrgent: true,
-                        onButton: show)
+                    secondary.toastPlace.flatMap { place in
+                        DetailsBlocks.toast(
+                            attention.title, from: place, button: attention.button, isUrgent: true, onButton: show)
+                    }
                 } else {
                     nil
                 }
