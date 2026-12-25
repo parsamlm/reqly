@@ -16,12 +16,12 @@ extension SelfCheck {
     ]
 
     /// The shortcuts have their actions; the Rules button and Shift+Ctrl+B turn Breakpoints on and
-    /// off, and the button says so, and Shift+Ctrl+B and Shift+Ctrl+T to screen readers too;
-    /// Keyboard Shortcuts opens over the window Ctrl+? is pressed in, focused, and closes; the new
-    /// actions wait behind a dialog; Shift+Ctrl+D runs Devices, not GTK's Inspector; a file's window
-    /// has no capture switch or Rules button, the Request menu's entries in its rows' menu, and Show
-    /// Live Traffic; Ctrl+W closes it, but not the live window; the new events reach the app's model.
-    /// GTK warns of nothing meanwhile.
+    /// off, and the button says so, and Shift+Ctrl+B, Shift+Ctrl+T and Space in the Rules menu to
+    /// screen readers too; Keyboard Shortcuts opens over the window Ctrl+? is pressed in, focused,
+    /// and closes; the new actions wait behind a dialog; Shift+Ctrl+D runs Devices, not GTK's
+    /// Inspector; a file's window has no capture switch or Rules button, the Request menu's entries
+    /// in its rows' menu, and Show Live Traffic; Ctrl+W closes it, but not the live window; the new
+    /// events reach the app's model. GTK warns of nothing meanwhile.
     func checkFrame() async throws {
         let window = window
         _ = try await session()
@@ -79,7 +79,7 @@ extension SelfCheck {
     /// Shift+Ctrl+B turn the kind on and off in the live session, and the button's name and icon
     /// follow. With no breakpoints, turning them on opens the Rules window on them. Screen readers
     /// hear what Shift+Ctrl+B did, and Shift+Ctrl+T, which turns Slow Network on and off without
-    /// opening the Rules window.
+    /// opening the Rules window, and Space on Slow Network in the open Rules menu.
     private func checkRulesButton(_ window: MainWindow) async throws {
         try await until("the live session's rules") { model.rules != nil }
         try require(
@@ -144,6 +144,40 @@ extension SelfCheck {
         try require(switched.allSatisfy { slowSaid.contains($0) }, "Shift+Ctrl+T said \(slowSaid), not \(switched)")
         try require(app.rulesWindow == nil, "Shift+Ctrl+T opened the Rules window")
         note("Shift+Ctrl+T: “\(switched.joined(separator: "”, then “"))”")
+        // And Space on Slow Network in the open Rules menu, which stays open, as the menu's entry
+        // says nothing of its change.
+        let button = window.rulesButton
+        gtk_menu_button_popup(cast(button))
+        // Closed, if the step fails, as later parts would find it open.
+        defer { gtk_menu_button_popdown(cast(button)) }
+        let menu = try present(gtk_menu_button_get_popover(cast(button)), "the Rules button has no menu")
+        try await until("the Rules menu to open", seconds: 3) { gtk_widget_get_mapped(cast(menu)) != 0 }
+        await settle(window.window)
+        let entry = try present(
+            allWidgets(under: cast(menu)).first {
+                typeName(raw($0)) == "GtkModelButton" && shownLabels(under: $0).contains(RuleKind.slowNetwork.title)
+            }, "the Rules menu has no Slow Network")
+        try require(gtk_widget_grab_focus(entry) != 0, "Slow Network in the Rules menu won't take the focus")
+        let spaced = try await AccessibilityTree.events(["object:announcement"], seconds: 6) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            try? FakeInput.press("space", in: window.window)
+            try? await until("Space to turn Slow Network on") { slowOn() }
+            try? await Task.sleep(for: .milliseconds(700))
+            try? FakeInput.press("space", in: window.window)
+            try? await until("Space to turn Slow Network off") { !slowOn() }
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
+        try require(!slowOn(), "Space in the Rules menu didn't turn Slow Network on and off again")
+        try require(gtk_widget_get_mapped(cast(menu)) != 0, "Space closed the Rules menu")
+        let spacedSaid = spaced.compactMap(\.detail)
+        try require(
+            switched.allSatisfy { spacedSaid.contains($0) },
+            "Space in the Rules menu said \(spacedSaid), not \(switched)")
+        gtk_menu_button_popdown(cast(button))
+        try await until("the Rules menu to close", seconds: 3) { gtk_widget_get_mapped(cast(menu)) == 0 }
+        await settle(window.window)
+        note("Space on Slow Network in the open Rules menu: “\(switched.joined(separator: "”, then “"))”")
     }
 
     /// Keyboard Shortcuts, Ctrl+?, opens over the live window, and again, made anew each time,
