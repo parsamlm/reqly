@@ -141,6 +141,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     private struct Forwarding {
         let exchange: ExchangeID
         let appKeepsAlive: Bool
+        /// The app asked with HEAD, so the response it gets has no body.
+        let appAskedForHead: Bool
         /// What the rules do to this exchange.
         var plan = RulePlan([])
         /// Where the request goes, once the rules have had their say.
@@ -363,7 +365,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             reject(exchange, .loopDetected, status: .loopDetected, context: context)
             return
         }
-        var forwarding = Forwarding(exchange: exchange, appKeepsAlive: isHTTP2 || head.isKeepAlive)
+        var forwarding = Forwarding(
+            exchange: exchange, appKeepsAlive: isHTTP2 || head.isKeepAlive, appAskedForHead: head.method == .HEAD)
         let rules = engine.rules
         forwarding.plan = RulePlan(
             rules.matching(method: request.method, host: request.host, port: request.port, target: request.target))
@@ -1148,19 +1151,27 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         guard case .forwarding(let forwarding) = state else { return }
         var head = held.head
         var body = held.body
-        // The server may compress the body anyway. Unpacked, its text can be changed.
-        if let encoding = head.headers.first(name: "Content-Encoding"), encoding.lowercased() != "identity",
-            let unpacked = BodyDecoder.decode(body, contentEncoding: encoding)
+        // The server may compress the body anyway. Unpacked, its text can be changed, and its length
+        // is the unpacked one. A response with no body, to HEAD or a 304, has nothing to unpack, so
+        // it keeps the encoding its length is for.
+        let code = head.status.code
+        let hasNoBody = forwarding.appAskedForHead || (100..<200).contains(code) || code == 204 || code == 304
+        let kept = hasNoBody ? RuleActions.KeptEncoding(head, body: body) : nil
+        if !hasNoBody, let encoding = head.headers.first(name: "Content-Encoding"),
+            encoding.lowercased() != "identity", let unpacked = BodyDecoder.decode(body, contentEncoding: encoding)
         {
             body = unpacked
             head.headers.remove(name: "Content-Encoding")
+            if head.headers.contains(name: "Content-Length") {
+                head.headers.replaceOrAdd(name: "Content-Length", value: String(body.count))
+            }
         }
         for applied in RuleActions.rewrite(&body, part: .response, with: forwarding.plan.responseRewrites) {
             engine.emit(.ruleApplied(forwarding.exchange, applied))
         }
         let scripts = forwarding.plan.responseScripts
         guard !scripts.isEmpty, let request = forwarding.scriptRequest else {
-            pauseOrDeliver(head, body: body, trailers: trailers, context: context)
+            pauseOrDeliver(head, body: body, kept: kept, trailers: trailers, context: context)
             return
         }
         let exchange = forwarding.exchange
@@ -1177,18 +1188,19 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                     current.exchange == exchange
                 else { return }
                 handler.pauseOrDeliver(
-                    changed.applied(to: received), body: changed.body, trailers: trailers, context: context)
+                    changed.applied(to: received), body: changed.body, kept: kept, trailers: trailers, context: context)
             }
         }
     }
 
     /// Pauses a whole response at its breakpoint, if it has one, or gives it to the app.
     private func pauseOrDeliver(
-        _ head: HTTPResponseHead, body: Data, trailers: HTTPHeaders?, context: ChannelHandlerContext
+        _ head: HTTPResponseHead, body: Data, kept: RuleActions.KeptEncoding?, trailers: HTTPHeaders?,
+        context: ChannelHandlerContext
     ) {
         guard case .forwarding(let forwarding) = state else { return }
         guard let rule = forwarding.plan.responseBreakpoint else {
-            deliver(head, body: body, trailers: trailers, context: context)
+            deliver(head, body: body, kept: kept, trailers: trailers, context: context)
             return
         }
         let message = PausedMessage.response(ResponseHead(head), body: body)
@@ -1198,23 +1210,42 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 noteEdits(from: message, to: .response(edited, body: editedBody), at: rule)
                 var head = head
                 head.status = HTTPResponseStatus(statusCode: edited.status, reasonPhrase: edited.reason)
-                head.headers = HTTPHeaders(edited.headers.map { ($0.name, $0.value) })
-                deliver(head, body: editedBody, trailers: trailers, context: context)
+                head.headers = RuleActions.resumed(edited.headers, framedAs: head.headers)
+                deliver(head, body: editedBody, kept: kept, trailers: trailers, context: context)
             case .resume(.request):
-                deliver(head, body: body, trailers: trailers, context: context)
+                deliver(head, body: body, kept: kept, trailers: trailers, context: context)
             case .cancel:
                 fail(.cancelledAtBreakpoint(part: .response))
             }
         }
     }
 
-    /// Sends a whole response to the app, framed for its body as it is now.
-    private func deliver(_ head: HTTPResponseHead, body: Data, trailers: HTTPHeaders?, context: ChannelHandlerContext) {
+    /// Sends a whole response to the app, framed for its body as it is now. A response to HEAD or
+    /// a 304 has no body, so it keeps the server's Content-Length, and the Content-Encoding `kept`
+    /// names until it goes on with a body, or gets the length of a body a breakpoint or a script
+    /// gave it.
+    private func deliver(
+        _ head: HTTPResponseHead, body: Data, kept: RuleActions.KeptEncoding? = nil, trailers: HTTPHeaders?,
+        context: ChannelHandlerContext
+    ) {
         guard case .forwarding(var forwarding) = state else { return }
         var head = head
-        let hasBody = !(100..<200).contains(head.status.code) && head.status.code != 204 && head.status.code != 304
+        let code = head.status.code
+        let hasNoLength = (100..<200).contains(code) || code == 204
+        let statusHasBody = !hasNoLength && code != 304
+        let hasBody = statusHasBody && !forwarding.appAskedForHead
+        // A response to HEAD without a length would go to the app as chunked, so it gets one.
+        let lengthFromBody = hasBody || (statusHasBody && !head.headers.contains(name: "Content-Length"))
         head.headers.remove(name: "Transfer-Encoding")
-        if hasBody {
+        // A response to HEAD that gets the length of a body it was given loses the server's encoding
+        // too. With the server's own body, which it doesn't send, it keeps it.
+        if hasBody || (lengthFromBody && body != kept?.body) {
+            kept?.remove(from: &head.headers, goingWith: body)
+        }
+        if hasNoLength {
+            // A 1xx or a 204 never has a length, and an HTTP/2 app ends the stream over one.
+            head.headers.remove(name: "Content-Length")
+        } else if lengthFromBody {
             head.headers.replaceOrAdd(name: "Content-Length", value: String(body.count))
         }
         forwarding.responseStarted = true

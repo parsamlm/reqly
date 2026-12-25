@@ -227,11 +227,11 @@ enum RuleActions {
         case (.request(let before, let beforeBody), .request(let after, let afterBody)):
             if after.method != before.method { changed.append("the method") }
             if after.url != before.url { changed.append("the URL") }
-            if after.headers != before.headers { changed.append("the headers") }
+            if unframed(after.headers) != unframed(hostFollowing(before, to: after)) { changed.append("the headers") }
             if afterBody != beforeBody { changed.append("the body") }
         case (.response(let before, let beforeBody), .response(let after, let afterBody)):
             if after.status != before.status || after.reason != before.reason { changed.append("the status") }
-            if after.headers != before.headers { changed.append("the headers") }
+            if unframed(after.headers) != unframed(before.headers) { changed.append("the headers") }
             if afterBody != beforeBody { changed.append("the body") }
         default:
             return nil
@@ -239,6 +239,63 @@ enum RuleActions {
         guard let last = changed.last else { return nil }
         let list = changed.count == 1 ? last : changed.dropLast().joined(separator: ", ") + " and " + last
         return "You changed \(list)."
+    }
+
+    /// Reqly sets these from the body as a message goes on, or keeps the server's for a response
+    /// to HEAD or a 304, so the paused editors leave them out. Keep this the same as
+    /// `PausedEdit.framingHeaders` and the Mac's `PausedDraft.framingHeaders`.
+    static let framingHeaders: Set<String> = ["content-length", "transfer-encoding"]
+
+    /// The headers without Content-Length and Transfer-Encoding.
+    private static func unframed(_ headers: Headers) -> [HeaderField] {
+        headers.filter { !framingHeaders.contains($0.name.lowercased()) }
+    }
+
+    /// The request's headers, with its Host moved to `edited`'s server as the paused editors
+    /// move it when you send the request to another server and leave Host as it was.
+    private static func hostFollowing(_ request: RequestHead, to edited: RequestHead) -> Headers {
+        guard edited.authority != request.authority, request.headers["Host"] == request.authority else {
+            return request.headers
+        }
+        return Headers(
+            request.headers.map {
+                $0.name.lowercased() == "host" ? HeaderField(name: $0.name, value: edited.authority) : $0
+            })
+    }
+
+    /// The headers a paused response goes on with. The editors leave out Content-Length and
+    /// Transfer-Encoding, so the server's come back, for a response to HEAD or a 304 to keep.
+    static func resumed(_ edited: Headers, framedAs received: HTTPHeaders) -> HTTPHeaders {
+        var headers = HTTPHeaders(edited.map { ($0.name, $0.value) })
+        guard !edited.contains(where: { framingHeaders.contains($0.name.lowercased()) }) else { return headers }
+        for (name, value) in received where framingHeaders.contains(name.lowercased()) {
+            headers.add(name: name, value: value)
+        }
+        return headers
+    }
+
+    /// A held response with no body, such as one to HEAD or a 304, keeps its Content-Encoding, as
+    /// there's nothing to unpack. This holds that Content-Encoding and the body the response was
+    /// held with.
+    struct KeptEncoding: Sendable {
+        let encoding: [String]
+        let body: Data
+
+        /// What `head` keeps, or `nil` when it has no Content-Encoding.
+        init?(_ head: HTTPResponseHead, body: Data) {
+            let encoding = head.headers["Content-Encoding"]
+            guard !encoding.isEmpty else { return nil }
+            (self.encoding, self.body) = (encoding, body)
+        }
+
+        /// Takes the kept Content-Encoding off a response that goes on with a body after all, or with
+        /// the length of one, with a status a breakpoint or a script gave it, as Reqly doesn't pack
+        /// that body. A body that's still the one the server packed keeps it, and so does a
+        /// Content-Encoding set since. An empty body has nothing packed in it.
+        func remove(from headers: inout HTTPHeaders, goingWith body: Data) {
+            guard body.isEmpty || body != self.body, headers["Content-Encoding"] == encoding else { return }
+            headers.remove(name: "Content-Encoding")
+        }
     }
 
     /// One report for each rule, with everything it did.
