@@ -5,11 +5,11 @@ import GtkBinding
 /// Rows that choose one of a few, such as Export as HAR's "Selected request" and "All requests in
 /// this list", as screen readers have them: each row a radio button, which says whether it's
 /// chosen, and the group one Tab stop, its chosen row, where Up and Down choose the row before or
-/// after, as in GTK's own radio buttons, and Home and End the first and the last, and none of the
-/// list's keys leaves the focus on a row that isn't chosen. A check at its start shows the choice,
-/// which the row's own click and keys make, as an action row's activatable widget; screen readers
-/// skip the check, which GTK 4.14 calls a check box, and Tab skips it, as it would be a second stop
-/// on the chosen row.
+/// after, as in GTK's own radio buttons, and Home and End the first and the last, and the focus
+/// doesn't stay on a row that isn't chosen, from the list's keys or anything else. A check at its
+/// start shows the choice, which the row's own click and keys make, as an action row's activatable
+/// widget; screen readers skip the check, which GTK 4.14 calls a check box, and Tab skips it, as it
+/// would be a second stop on the chosen row.
 @MainActor
 enum ChoiceRows {
     /// A row of each of `titles` in `group`, a preferences group, and its check, in one group,
@@ -60,8 +60,36 @@ enum ChoiceRows {
                 arguments.returns(true)
             }
             gtk_widget_add_controller(row, keys)
+            // A row that isn't chosen gives the focus to the chosen one as it takes it.
+            // GtkListBox's keys in a row past the group in the same list, which that row doesn't
+            // take, such as Ctrl+Down and Shift+Down in Block's Status, move the focus on from the
+            // list's cursor, and Tab left the cursor on the chosen row, so the focus would go to
+            // the row after it.
+            let focus = gtk_event_controller_focus_new()!
+            connect(focus, "enter") { giveFocusToChosen(from: row, in: made) }
+            gtk_widget_add_controller(row, focus)
         }
         return made
+    }
+
+    /// Gives the focus from `row`, which just took it, to the chosen one of `rows`, if `row` still
+    /// has it and isn't chosen, and the chosen one shows. It waits until nothing more urgent does,
+    /// as a click on `row` gives it the focus before it chooses it.
+    private static func giveFocusToChosen(from row: Widget, in rows: [(row: Widget, check: Widget)]) {
+        g_object_ref(raw(row))
+        idle {
+            defer { g_object_unref(raw(row)) }
+            let chosen = rows.first { gtk_check_button_get_active(cast($0.check)) != 0 }?.row
+            if gtk_widget_has_focus(row) != 0, let chosen, chosen != row, shows(chosen) {
+                gtk_widget_grab_focus(chosen)
+            }
+            return false
+        }
+    }
+
+    /// Whether `row` shows and is on, so it can be chosen.
+    private static func shows(_ row: Widget) -> Bool {
+        gtk_widget_get_visible(row) != 0 && gtk_widget_is_sensitive(row) != 0
     }
 
     /// Shows `title` in `row`, which screen readers call by it.
@@ -120,7 +148,6 @@ enum ChoiceRows {
         case .end(let end): order = end < 0 ? Array(rows.indices) : rows.indices.reversed()
         case .stay: return
         }
-        let shows = { (row: Widget) in gtk_widget_get_visible(row) != 0 && gtk_widget_is_sensitive(row) != 0 }
         guard let next = order.first(where: { shows(rows[$0].row) }) else { return }
         gtk_check_button_set_active(cast(rows[next].check), 1)
         gtk_widget_grab_focus(rows[next].row)

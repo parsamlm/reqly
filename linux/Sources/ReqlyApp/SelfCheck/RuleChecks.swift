@@ -256,8 +256,9 @@ extension SelfCheck {
     /// to from `before` and leaves for what follows the group with that row chosen, `after`, and
     /// Shift+Tab back; Down and Up choose the row after or before, with the focus, and stay at the
     /// ends rather than leave the group, Home and End choose the first and the last, and the
-    /// list's other keys, such as Page Down, leave the focus on the chosen row. Ends with the first
-    /// row chosen and the focus back where it was, and gives what it did, for a note.
+    /// list's other keys, such as Page Down, leave the focus on the chosen row, as they do in
+    /// `after` when it's a row of the same list, such as Block's Status, or put it there. Ends with
+    /// the first row chosen and the focus back where it was, and gives what it did, for a note.
     func requireChoiceKeys(
         _ rows: [Widget], checks: [Widget], before: Widget, after: (Int) -> Widget, in window: Widget
     ) async throws -> String {
@@ -338,11 +339,40 @@ extension SelfCheck {
             try require(
                 focus() == rows[0] && chosen() == 0, "\(keys) on “\(title(0))”, chosen, went to \(state())")
         }
+        // From a row past the group in the same list, such as Block's Status, the list's keys that
+        // the row doesn't take go from the chosen row, where the list's cursor stays as Tab leaves
+        // the group, and the one after it isn't chosen: the focus stays there, or goes back to the
+        // chosen row.
+        var pastNote = ""
+        let past = after(0)
+        if let list = gtk_widget_get_parent(rows[0]), gtk_widget_get_parent(past) == list {
+            let isRow = g_type_check_instance_is_a(cast(past), adw_preferences_row_get_type()) != 0
+            let name = (isRow ? string(adw_preferences_row_get_title(cast(past))) : nil) ?? typeName(raw(past))
+            let fromPast: [(String, () throws -> Void)] = [
+                ("Ctrl+Down", { try FakeInput.press("Control_L", "Down", in: window) }),
+                ("Shift+Down", { try FakeInput.press("Shift_L", "Down", in: window) }),
+                ("Ctrl+Shift+Down", { try FakeInput.press("Control_L", "Shift_L", "Down", in: window) }),
+                ("Shift+Page Down", { try FakeInput.press("Shift_L", "Next", in: window) }),
+                ("Ctrl+Up", { try FakeInput.press("Control_L", "Up", in: window) }),
+            ]
+            for (keys, press) in fromPast {
+                gtk_widget_grab_focus(rows[0])
+                try await expect("the focus to go to “\(title(0))”") { focus() == rows[0] }
+                try FakeInput.press("Tab", in: window)
+                try await expect("Tab to go on to \(name) from “\(title(0))”") { has(past) }
+                try press()
+                await settle(window)
+                try require(
+                    (has(past) || focus() == rows[0]) && chosen() == 0,
+                    "\(keys) in \(name), with “\(title(0))” chosen, went to \(state())")
+            }
+            pastNote = ", nor do the list's keys in \(name)"
+        }
         if let start {
             gtk_widget_grab_focus(start)
         }
         return "one Tab stop, the chosen row, either way; Down and Up choose, staying at the ends, and Home and End; "
-            + "no key leaves the focus on a row that isn't chosen"
+            + "no key leaves the focus on a row that isn't chosen\(pastNote)"
     }
 
     /// Map Local from a file, Block with a status and by closing, Map Remote and Rewrite, each made
