@@ -204,13 +204,34 @@ enum AndroidAppWords {
         words.replacingOccurrences(of: "`", with: "")
     }
 
-    /// `words` as Pango markup, their code in monospace.
+    /// `words` as the dialog shows them, and screen readers hear them: without the backticks, their
+    /// code kept on one line.
+    static func shown(_ words: String) -> String {
+        parts(of: words).map { $0.isCode ? unbroken($0.text) : $0.text }.joined()
+    }
+
+    /// `words` as Pango markup, their code in monospace, kept on one line.
     static func markup(_ words: String) -> String {
-        words.split(separator: "`", omittingEmptySubsequences: false).enumerated().map { index, part in
-            let escaped = part.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-                .replacingOccurrences(of: ">", with: "&gt;")
-            return index.isMultiple(of: 2) ? escaped : "<tt>\(escaped)</tt>"
+        parts(of: words).map { part in
+            let escaped = part.text.replacingOccurrences(of: "&", with: "&amp;")
+                .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+            return part.isCode ? "<tt>\(unbroken(escaped))</tt>" : escaped
         }.joined()
+    }
+
+    /// `words` in parts: words, then code, between backticks, and so on.
+    private static func parts(of words: String) -> [(text: String, isCode: Bool)] {
+        words.split(separator: "`", omittingEmptySubsequences: false).enumerated().map { index, part in
+            (String(part), !index.isMultiple(of: 2))
+        }
+    }
+
+    /// `code` with a no-break space for each space and a word joiner after each hyphen, as the
+    /// Mac's sheet has it, so a line never ends inside `<certificates src="user" />` or
+    /// `<debug-overrides>`, which you type as it is. A path longer than the line still breaks at a
+    /// slash.
+    private static func unbroken(_ code: String) -> String {
+        code.replacingOccurrences(of: " ", with: "\u{00A0}").replacingOccurrences(of: "-", with: "-\u{2060}")
     }
 }
 

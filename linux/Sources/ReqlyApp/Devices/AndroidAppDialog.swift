@@ -15,8 +15,9 @@ import GtkBinding
 /// Each snippet is the core's own, in a code view colored as a body's XML is, which keeps its
 /// lines whole and scrolls sideways where the dialog is narrow, with Copy beside it, which copies
 /// it exactly and says "Copied" in a toast over the dialog. Screen readers hear the dialog by its
-/// title, described by what Android trusts, each code view by its file or what it is, and each
-/// Copy by what it copies. Escape and Ctrl+W close it, as its close button does.
+/// title, described by what Android trusts, each code view by its file or what it is, described by
+/// its step's words, and each Copy by what it copies. Code in the words stays on one line. Escape
+/// and Ctrl+W close it, as its close button does.
 ///
 /// The Devices window makes it once and presents it again each time, from the start: Release
 /// Builds Too closed, and the page at its top, as Settings is, through presentKept(_:over:).
@@ -24,8 +25,9 @@ import GtkBinding
 final class AndroidAppDialog {
     let dialog: Widget
     let page: Widget
-    /// Release Builds Too.
+    /// Release Builds Too, and its row that opens and closes it, which takes the keyboard's focus.
     let releaseRow: Widget
+    let releaseHeader: Widget
     /// Each snippet's code view, and its Copy.
     let codes: [AndroidAppWords.Snippet: CodeView]
     let copyButtons: [AndroidAppWords.Snippet: Widget]
@@ -33,8 +35,9 @@ final class AndroidAppDialog {
 
     init() {
         // A dialog for screen readers itself, as an alert is, named by its title and described by
-        // what Android trusts, said as it opens. libadwaita 1.5 gives the role only to its sheet
-        // inside, which it names nothing, so screen readers heard just "dialog".
+        // what Android trusts, said as it opens. libadwaita 1.5.0 gives the role only to its sheet
+        // inside, which it names nothing, so screen readers heard just "dialog"; 1.6 and later
+        // give it to the dialog, named by its title, as this does, and describe it by nothing.
         dialog = makeWidget(adw_dialog_get_type(), role: GTK_ACCESSIBLE_ROLE_DIALOG)
         // Kept for as long as the Devices window is, rather than freed as it closes.
         g_object_ref_sink(raw(dialog))
@@ -42,7 +45,9 @@ final class AndroidAppDialog {
         // Wide enough for the manifest attribute's line whole, where the window has room.
         adw_dialog_set_content_width(cast(dialog), 700)
         adw_dialog_set_content_height(cast(dialog), 640)
-        setAccessibleLabel(dialog, AndroidAppWords.title)
+        if !LibraryVersion.adwaita(atLeast: 6) {
+            setAccessibleLabel(dialog, AndroidAppWords.title)
+        }
         setAccessibleDescription(dialog, AndroidAppWords.intro)
 
         // Over the page, so Copy's toast shows in the dialog rather than behind it.
@@ -73,33 +78,49 @@ final class AndroidAppDialog {
         let intro = adw_preferences_group_new()!
         adw_preferences_group_add(cast(intro), Self.paragraph(AndroidAppWords.intro))
 
+        // Screen readers hear each step's words with what takes the keyboard's focus in it: the
+        // code, Release Builds Too and More on reqly.net, described by them. Run a Debug Build's,
+        // with nothing to focus, can be selected, which Tab goes to, so they hear them too.
         let config = Self.group(AndroidAppWords.configTitle)
-        adw_preferences_group_add(cast(config), Self.paragraph(AndroidAppWords.config))
+        let saveIt = Self.paragraph(AndroidAppWords.config)
+        adw_preferences_group_add(cast(config), saveIt)
         adw_preferences_group_add(cast(config), lines[.config]!)
+        setAccessibleRelation(codes[.config]!.view, GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, [saveIt])
 
         let manifest = Self.group(AndroidAppWords.manifestTitle)
-        adw_preferences_group_add(cast(manifest), Self.paragraph(AndroidAppWords.manifest))
+        let addIt = Self.paragraph(AndroidAppWords.manifest)
+        adw_preferences_group_add(cast(manifest), addIt)
         adw_preferences_group_add(cast(manifest), lines[.manifestAttribute]!)
+        setAccessibleRelation(codes[.manifestAttribute]!.view, GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, [addIt])
 
         let run = Self.group(AndroidAppWords.runTitle)
-        adw_preferences_group_add(cast(run), Self.paragraph(AndroidAppWords.run))
-        let existing = Self.paragraph(AndroidAppWords.existingConfig)
+        adw_preferences_group_add(cast(run), Self.paragraph(AndroidAppWords.run, selectable: true))
+        let existing = Self.paragraph(AndroidAppWords.existingConfig, selectable: true)
         gtk_widget_add_css_class(existing, "dim-label")
         gtk_widget_set_margin_top(existing, 8)
         adw_preferences_group_add(cast(run), existing)
 
         // Closed at first: a build you publish that trusts the certificates you install lets
-        // anyone who installs one read its HTTPS.
+        // anyone who installs one read its HTTPS, which screen readers hear before it opens.
         releaseRow = adw_expander_row_new()
         adw_preferences_row_set_use_markup(cast(releaseRow), 0)
         adw_preferences_row_set_title(cast(releaseRow), AndroidAppWords.releaseTitle)
+        releaseHeader = Self.firstDescendant(of: releaseRow, type: adw_action_row_get_type()) ?? releaseRow
         let releaseWords = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12)!
         gtk_widget_set_margin_start(releaseWords, 12)
         gtk_widget_set_margin_end(releaseWords, 12)
         gtk_widget_set_margin_top(releaseWords, 12)
         gtk_widget_set_margin_bottom(releaseWords, 12)
-        gtk_box_append(cast(releaseWords), Self.paragraph(AndroidAppWords.release))
+        let useIt = Self.paragraph(AndroidAppWords.release)
+        gtk_box_append(cast(releaseWords), useIt)
         gtk_box_append(cast(releaseWords), lines[.releaseBuilds]!)
+        setAccessibleRelation(codes[.releaseBuilds]!.view, GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, [useIt])
+        // Described by the warning's words, rather than by its paragraph, which is in what it opens,
+        // so screen readers hear it while it's closed. An action row's template describes it by
+        // its subtitle, which GTK 4.14 says in place of the description, and which this one
+        // doesn't have, as in ChoiceRows.
+        gtk_accessible_reset_relation(cast(releaseHeader), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY)
+        setAccessibleDescription(releaseHeader, AndroidAppWords.shown(AndroidAppWords.release))
         // A row that holds them, which neither takes the keyboard's focus nor does anything
         // pressed, so Tab goes from the expander straight to the code.
         let releaseHolder = gtk_list_box_row_new()!
@@ -117,6 +138,7 @@ final class AndroidAppDialog {
         adw_preferences_group_add(cast(after), pins)
         moreLink = gtk_link_button_new_with_label(AndroidAppWords.help, AndroidAppWords.more)
         gtk_widget_set_halign(moreLink, GTK_ALIGN_START)
+        setAccessibleRelation(moreLink, GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, [pins])
         Self.addStyles()
         gtk_widget_add_css_class(moreLink, "android-app-link")
         adw_preferences_group_add(cast(after), moreLink)
@@ -192,13 +214,31 @@ final class AndroidAppDialog {
     }
 
     /// A paragraph in a group, outside its list, its code in monospace. A long path breaks where
-    /// it must, so it never makes the dialog wider than a narrow window.
-    private static func paragraph(_ words: String) -> Widget {
+    /// it must, so it never makes the dialog wider than a narrow window. One that's `selectable`
+    /// takes the keyboard's focus, as the details' notes do.
+    private static func paragraph(_ words: String, selectable: Bool = false) -> Widget {
         let label = gtk_label_new(nil)!
         gtk_label_set_markup(cast(label), AndroidAppWords.markup(words))
         gtk_label_set_wrap(cast(label), 1)
         gtk_label_set_wrap_mode(cast(label), PANGO_WRAP_WORD_CHAR)
         gtk_label_set_xalign(cast(label), 0)
+        gtk_label_set_selectable(cast(label), cBool(selectable))
         return label
+    }
+
+    /// The first widget of `type` under `widget`, depth first, such as the row an expander row
+    /// opens and closes by.
+    private static func firstDescendant(of widget: Widget, type: GType) -> Widget? {
+        var child = gtk_widget_get_first_child(widget)
+        while let current = child {
+            if g_type_check_instance_is_a(cast(current), type) != 0 {
+                return current
+            }
+            if let found = firstDescendant(of: current, type: type) {
+                return found
+            }
+            child = gtk_widget_get_next_sibling(current)
+        }
+        return nil
     }
 }

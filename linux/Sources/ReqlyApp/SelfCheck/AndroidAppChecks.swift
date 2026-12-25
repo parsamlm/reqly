@@ -8,11 +8,13 @@ extension SelfCheck {
     /// Your Android App…: opened by the keyboard from the Android Emulators page, after the note
     /// that says your own apps can, and from the Phones and Tablets page, beside its line, under the
     /// setup code for a documentation address, as devices on the network are never allowed here.
-    /// Its words in order, its three Copy buttons' clipboard text, the core's own, each said with a
-    /// toast, the names screen readers hear, and the focus they hear go in as it opens, each time;
-    /// Release Builds Too closed at first, each time; pictures in light and dark, at 880 pixels and
-    /// at 360, the narrowest, where it fits and its code scrolls sideways; Escape and Ctrl+W close
-    /// it, the focus back on the button that opened it.
+    /// Its words in order, their code on one line, its three Copy buttons' clipboard text, the
+    /// core's own, each said with a toast of its own, the names screen readers hear and the step's
+    /// words they hear with each, and the focus they hear go in as it opens, each time; Release
+    /// Builds Too closed and the page at its top, each time; pictures in light and dark, at 880
+    /// pixels, at 360, the narrowest, where it fits and its code scrolls sideways, and at 360 by
+    /// 294, the window's smallest; Escape and Ctrl+W close it, the focus back on the button that
+    /// opened it, or, once that has hidden, on Allow Devices on This Network.
     static let androidAppParts: [Part] = [
         Part(name: "android-app", seconds: 180) { try await $0.checkAndroidApp() }
     ]
@@ -45,10 +47,17 @@ extension SelfCheck {
 
         let (dialog, heard) = try await openAndroidApp(by: button, in: devices)
         let words = try checkAndroidAppWords(dialog)
+        let closed = try await checkAndroidAppHeardClosed(dialog)
         let copies = try await checkAndroidAppCopies(dialog, in: devices)
         let names = try await checkAndroidAppNames(dialog)
         let pictures = try await checkAndroidAppPictures(dialog, in: devices)
 
+        // Left scrolled to its end, so opening it again shows whether it starts from its top.
+        let scroll = try androidAppScroll(dialog)
+        gtk_adjustment_set_value(scroll, gtk_adjustment_get_upper(scroll) - gtk_adjustment_get_page_size(scroll))
+        await settle(devices.window)
+        let down = gtk_adjustment_get_value(scroll)
+        try require(down > 0, "at 880 pixels, Your Android App doesn't scroll down")
         try FakeInput.press("Escape", in: devices.window)
         try await until("Escape to close Your Android App", seconds: 5) {
             !dialog.isShowing && gtk_widget_get_parent(dialog.dialog) == nil
@@ -57,8 +66,9 @@ extension SelfCheck {
         let focus = gtk_root_get_focus(cast(devices.window))
         try require(focus == button, "once Escape closed it, the focus is on \(androidAppFocusName(focus, dialog))")
         note(
-            "from Android Emulators, after “\(before)”, by the keyboard: \(heard); \(words); \(copies); \(names); "
-                + "\(pictures); Escape closed it, the focus back on Your Android App…")
+            "from Android Emulators, after “\(before)”, by the keyboard: \(heard); \(words); \(closed); \(copies); "
+                + "\(names); \(pictures); Escape closed it, scrolled \(Int(down)) pixels down, the focus back on "
+                + "Your Android App…")
     }
 
     /// From Phones and Tablets, beside its line under the setup code, at 880 and 360 pixels: the
@@ -104,9 +114,11 @@ extension SelfCheck {
             of: devices.window, settling: devices.window, "android-app-phones-360")
         try await resizeWindow(devices.window, to: 880)
 
+        // Android Emulators made it, in this Devices window, and left it scrolled down, with
+        // Release Builds Too open.
         let kept = devices.androidApp
         let (dialog, heard) = try await openAndroidApp(by: button, in: devices)
-        try require(kept == nil || kept === dialog, "Phones and Tablets opened another dialog")
+        try require(kept != nil && kept === dialog, "Phones and Tablets opened another dialog")
         try require(
             adw_expander_row_get_expanded(cast(dialog.releaseRow)) == 0,
             "opened again, Release Builds Too is still open")
@@ -120,10 +132,37 @@ extension SelfCheck {
         try require(app.devicesWindow === devices, "Ctrl+W in Your Android App closed the Devices window")
         let focus = gtk_root_get_focus(cast(devices.window))
         try require(focus == button, "once Ctrl+W closed it, the focus is on \(androidAppFocusName(focus, dialog))")
+
+        // Opened again, and Set Up a Device hides while it shows, as when the refresh finds no
+        // address: once it closes, the focus is on Allow Devices on This Network, which shows.
+        gtk_widget_grab_focus(button)
+        await settle(devices.window)
+        try FakeInput.press("space", in: devices.window)
+        try await until("Your Android App to open again", seconds: 5) {
+            dialog.isShowing && hasFocus(inside: dialog.dialog)
+        }
+        var noAddress = state
+        noAddress.devices?.addresses = []
+        phones.preview(noAddress)
+        await settle(devices.window)
+        try require(
+            gtk_widget_get_mapped(button) == 0 && gtk_widget_get_visible(phones.setUpGroup) == 0,
+            "with no address, Your Android App… still shows")
+        try FakeInput.press("Escape", in: devices.window)
+        try await until("Escape to close Your Android App", seconds: 5) {
+            !dialog.isShowing && gtk_widget_get_parent(dialog.dialog) == nil
+        }
+        await settle(devices.window)
+        let shown = gtk_root_get_focus(cast(devices.window))
+        try require(
+            shown.map { $0 == phones.allowRow || gtk_widget_is_ancestor($0, phones.allowRow) != 0 } == true,
+            "once it closed with Your Android App… hidden, the focus is on \(androidAppFocusName(shown, dialog))")
         note(
             "from Phones and Tablets, beside “\(row.title)”, after the certificate's row: \(wide); at 360 pixels, "
-                + "under its line: \(narrow); the same dialog opened again, from the start, \(heard); Ctrl+W closed "
-                + "it, the Devices window still open, the focus back on Your Android App…")
+                + "under its line: \(narrow); the same dialog opened again, from its top, Release Builds Too "
+                + "closed, \(heard); Ctrl+W closed it, the Devices window still open, the focus back on Your "
+                + "Android App…; opened again and Set Up a Device hidden, Escape left the focus on "
+                + "“\(DeviceWords.allowTitle)”")
     }
 
     /// Opens Your Android App… with `button`, by the keyboard, and gives it, once it shows with the
@@ -174,7 +213,7 @@ extension SelfCheck {
             AndroidAppWords.manifestTitle, AndroidAppWords.manifest, AndroidAppWords.runTitle, AndroidAppWords.run,
             AndroidAppWords.existingConfig, AndroidAppWords.releaseTitle, AndroidAppWords.release,
             AndroidAppWords.pins, AndroidAppWords.more,
-        ].map(AndroidAppWords.plain)
+        ].map(AndroidAppWords.shown)
         var next = expected.startIndex
         for text in texts where next < expected.endIndex && text == expected[next] {
             next += 1
@@ -184,7 +223,7 @@ extension SelfCheck {
             "the dialog doesn't say “\(next < expected.endIndex ? expected[next] : "")” in its place: it says "
                 + texts.filter { !$0.isEmpty }.joined(separator: " | "))
         let saveIt = labels.first {
-            string(gtk_label_get_text(cast($0))) == AndroidAppWords.plain(AndroidAppWords.config)
+            string(gtk_label_get_text(cast($0))) == AndroidAppWords.shown(AndroidAppWords.config)
         }
         let markup = saveIt.flatMap { string(gtk_label_get_label(cast($0))) } ?? ""
         try require(
@@ -211,10 +250,10 @@ extension SelfCheck {
         let clipboard = gdk_display_get_clipboard(gdk_display_get_default())
         for snippet in AndroidAppWords.Snippet.allCases {
             if snippet == .releaseBuilds {
-                let header = try present(
-                    allWidgets(under: dialog.releaseRow).first {
-                        g_type_check_instance_is_a(cast($0), adw_action_row_get_type()) != 0
-                    }, "Release Builds Too has no row to open it by")
+                let header = dialog.releaseHeader
+                try require(
+                    g_type_check_instance_is_a(cast(header), adw_action_row_get_type()) != 0,
+                    "Release Builds Too has no row to open it by")
                 gtk_widget_grab_focus(header)
                 await settle(devices.window)
                 try FakeInput.press("space", in: devices.window)
@@ -228,57 +267,135 @@ extension SelfCheck {
             gdk_clipboard_set_text(clipboard, "Not copied yet")
             gtk_widget_grab_focus(copy)
             await settle(devices.window)
+            // The toasts that show already, such as the copy before's, which this one's replaces.
+            let before = Set(androidAppToasts(dialog))
             try FakeInput.press("space", in: devices.window)
             try await until("\(snippet.copy) to copy it", seconds: 5) { self.copiedWords() == snippet.text }
-            try await until("“Copied”") { self.toastWords(in: dialog.dialog).contains("Copied") }
+            try await until("“Copied” from \(snippet.copy)") {
+                self.androidAppToasts(dialog).contains {
+                    !before.contains($0) && self.toastWords(in: $0).contains("Copied")
+                }
+            }
         }
-        return "each Copy, by the keyboard, copied its snippet exactly, with “Copied”; Release Builds Too opened "
-            + "by the keyboard"
+        return "each Copy, by the keyboard, copied its snippet exactly, with a “Copied” of its own; Release Builds "
+            + "Too opened by the keyboard"
     }
 
-    /// What screen readers call the dialog, each code view and each Copy, and the links' and
-    /// expander's roles, with Release Builds Too open.
+    /// The toasts that show over the dialog, or go.
+    private func androidAppToasts(_ dialog: AndroidAppDialog) -> [Widget] {
+        allWidgets(under: dialog.dialog).filter { typeName(raw($0)) == "AdwToastWidget" }
+    }
+
+    /// What screen readers call the dialog, each code view, described by its step's words, and
+    /// each Copy, the link, described by the note over it, and Release Builds Too, described by
+    /// its warning, with it open.
     private func checkAndroidAppNames(_ dialog: AndroidAppDialog) async throws -> String {
+        let shown = try await androidAppHeard()
+        let top = shown[0]
+        try require(
+            top.description == AndroidAppWords.intro, "screen readers describe the dialog as “\(top.description)”")
+        let steps: [AndroidAppWords.Snippet: String] = [
+            .config: AndroidAppWords.config, .manifestAttribute: AndroidAppWords.manifest,
+            .releaseBuilds: AndroidAppWords.release,
+        ]
+        var heard: [String] = []
+        for snippet in AndroidAppWords.Snippet.allCases {
+            let code = try present(
+                shown.first { $0.name == snippet.name && ["text", "entry"].contains($0.role) },
+                "screen readers have no code “\(snippet.name)”: "
+                    + shown.filter { $0.name == snippet.name }.map(\.line).joined(separator: " | "))
+            // Described by its step's paragraph, which GTK 4.14 gives screen readers as the relation,
+            // as the rules' rows are.
+            let step = AndroidAppWords.shown(steps[snippet]!)
+            try require(
+                code.relations["described-by"] == [step],
+                "screen readers have “\(snippet.name)” described by \(code.relations["described-by"] ?? [])")
+            let copy = shown.first { $0.name == snippet.copy && ["button", "push button"].contains($0.role) }
+            try require(copy != nil, "screen readers have no button “\(snippet.copy)”")
+            heard.append("\(code.role) “\(snippet.name)”, described by its step, button “\(snippet.copy)”")
+        }
+        let link = shown.first { $0.name == AndroidAppWords.more }
+        try require(
+            link?.role == "link" && link?.relations["described-by"] == [AndroidAppWords.shown(AndroidAppWords.pins)],
+            "screen readers have More on reqly.net as \(link?.line ?? "nothing"), described by "
+                + "\(link?.relations["described-by"] ?? [])")
+        let release = try androidAppReleaseHeard(in: shown, isOpen: true)
+        return "screen readers hear the dialog “\(top.name)”, described by its first paragraph, "
+            + heard.joined(separator: ", ") + ", the link “\(AndroidAppWords.more)”, described by the note over "
+            + "it, and \(release)"
+    }
+
+    /// Before Release Builds Too opens: screen readers hear it described by its warning, and
+    /// Run a Debug Build's two paragraphs, which take the focus, as nothing else in that step does.
+    private func checkAndroidAppHeardClosed(_ dialog: AndroidAppDialog) async throws -> String {
+        let shown = try await androidAppHeard()
+        let release = try androidAppReleaseHeard(in: shown, isOpen: false)
+        for words in [AndroidAppWords.run, AndroidAppWords.existingConfig] {
+            let label = shown.first { $0.role == "label" && $0.name == AndroidAppWords.shown(words) }
+            try require(
+                label?.has("focusable") == true,
+                "screen readers have “\(AndroidAppWords.plain(words))” as \(label?.line ?? "nothing")")
+        }
+        return "with Release Builds Too closed, screen readers hear \(release), and Run a Debug Build's two "
+            + "paragraphs, which take the focus"
+    }
+
+    /// What screen readers have of the dialog, the dialog itself first, named by its title.
+    private func androidAppHeard() async throws -> [AccessibilityTree.Node] {
         let tree = try await AccessibilityTree.read(depth: 60, children: 60)
         let shown = tree.subtree { $0.role == "dialog" && $0.name == AndroidAppWords.title }
-        let top = try present(
-            shown.first,
+        try require(
+            !shown.isEmpty,
             "screen readers have no dialog “\(AndroidAppWords.title)”: "
                 + tree.nodes.filter { $0.role == "dialog" }.map { $0.line.trimmingCharacters(in: .whitespaces) }
                 .joined(separator: " | "))
+        return shown
+    }
+
+    /// Release Builds Too as screen readers have it, open or closed: what takes the focus,
+    /// described by its warning.
+    private func androidAppReleaseHeard(in shown: [AccessibilityTree.Node], isOpen: Bool) throws -> String {
+        let warning = AndroidAppWords.shown(AndroidAppWords.release)
+        let start = shown.firstIndex { $0.name == AndroidAppWords.releaseTitle } ?? shown.endIndex
+        let around = shown[start...].prefix(8).map { $0.line.trimmingCharacters(in: .whitespaces) }
+        let named = shown.filter { $0.name == AndroidAppWords.releaseTitle && $0.has("focusable") }
+        let header = try present(
+            named.first { $0.description == warning } ?? named.first,
+            "screen readers have no Release Builds Too that takes the focus: \(around.joined(separator: " | "))")
         try require(
-            top.description == AndroidAppWords.intro, "screen readers describe the dialog as “\(top.description)”")
-        var heard: [String] = []
-        for snippet in AndroidAppWords.Snippet.allCases {
-            let code = shown.first { $0.name == snippet.name && ["text", "entry"].contains($0.role) }
-            try require(
-                code != nil,
-                "screen readers have no code “\(snippet.name)”: "
-                    + shown.filter { $0.name == snippet.name }.map(\.line).joined(separator: " | "))
-            let copy = shown.first { $0.name == snippet.copy && ["button", "push button"].contains($0.role) }
-            try require(copy != nil, "screen readers have no button “\(snippet.copy)”")
-            heard.append("\(code!.role) “\(snippet.name)”, button “\(snippet.copy)”")
-        }
-        let link = shown.first { $0.name == AndroidAppWords.more }
-        try require(link?.role == "link", "screen readers have More on reqly.net as \(link?.line ?? "nothing")")
-        return "screen readers hear the dialog “\(top.name)”, described by its first paragraph, "
-            + heard.joined(separator: ", ") + ", and the link “\(AndroidAppWords.more)”"
+            header.description == warning && header.has("expanded") == isOpen,
+            "screen readers have Release Builds Too, \(isOpen ? "open" : "closed"), as "
+                + around.joined(separator: " | "))
+        return "\(header.role) “\(header.name)”, \(isOpen ? "expanded" : "not expanded"), described by its warning"
     }
 
     /// Pictures in light and dark, at 880 pixels, from the top, then at the end with Release
     /// Builds Too open; then at 360, where the dialog fits, and the code that's too wide scrolls
-    /// sideways.
+    /// sideways; then at the window's smallest size, 360 by 294, where its page scrolls and its
+    /// close button shows. At each width, the code in the words is on one line.
     private func checkAndroidAppPictures(_ dialog: AndroidAppDialog, in devices: DevicesWindow) async throws
         -> String
     {
         let scroll = try androidAppScroll(dialog)
         // Once the copies' toast has gone, which would cover the page.
         try await until("“Copied” to go", seconds: 10) { self.toastWords(in: dialog.dialog).isEmpty }
+        let existing = try present(
+            allWidgets(under: dialog.page).first {
+                g_type_check_instance_is_a(cast($0), gtk_label_get_type()) != 0
+                    && string(gtk_label_get_text(cast($0))) == AndroidAppWords.shown(AndroidAppWords.existingConfig)
+            }, "the dialog has no note on a config of your app's own")
+        // The code in it, as the label shows it.
+        let inline = [AndroidAppConfig.userCertificates, "<debug-overrides>"]
         var said: [String] = []
         for width in [Int32(880), 360] {
             try await resizeWindow(devices.window, to: width)
             let fits = androidAppFits(dialog)
             try require(fits.fits, "at \(width) pixels, Your Android App needs \(fits.needs) of \(fits.has)")
+            for code in inline {
+                try require(
+                    isOnOneLine(AndroidAppWords.shown("`\(code)`"), in: existing),
+                    "at \(width) pixels, \(code) breaks across two lines")
+            }
             gtk_adjustment_set_value(scroll, 0)
             await settle(devices.window)
             said.append(
@@ -305,10 +422,73 @@ extension SelfCheck {
                 sideways.append(snippet.name)
             }
         }
+        let smallest = try await checkAndroidAppAtSmallest(dialog, in: devices)
         try await resizeWindow(devices.window, to: 880)
-        gtk_adjustment_set_value(scroll, 0)
-        return said.joined(separator: "; ") + "; at 360 pixels it fits, and "
+        return said.joined(separator: "; ") + "; at 360 pixels it fits, "
             + (sideways.isEmpty ? "no code is wider" : sideways.joined(separator: ", ") + " scroll sideways")
+            + ", and at both widths \(inline.joined(separator: " and ")) are each on "
+            + "one line; \(smallest)"
+    }
+
+    /// At the Devices window's smallest size, 360 by 294: the dialog fits, its page scrolls, and its
+    /// close button shows in the window; pictures in light and dark.
+    private func checkAndroidAppAtSmallest(_ dialog: AndroidAppDialog, in devices: DevicesWindow) async throws
+        -> String
+    {
+        var least: (width: Int32, height: Int32) = (0, 0)
+        gtk_widget_get_size_request(devices.window, &least.width, &least.height)
+        gtk_window_set_default_size(cast(devices.window), least.width, least.height)
+        // GTK keeps the window on the screen, inside the shadow's margin.
+        try await until("the window to be \(least.width) by \(least.height) pixels", seconds: 5) {
+            let width = gtk_widget_get_width(devices.window)
+            let height = gtk_widget_get_height(devices.window)
+            return width <= least.width + 1 && width > least.width - 20 && height <= least.height + 1
+                && height > least.height - 20
+        }
+        await settle(devices.window)
+        let size = "\(least.width) by \(least.height) pixels"
+        let fits = androidAppFits(dialog)
+        try require(fits.fits, "at \(size), Your Android App needs \(fits.needs) of \(fits.has)")
+        let scroll = try androidAppScroll(dialog)
+        let page = gtk_adjustment_get_page_size(scroll)
+        try require(
+            page > 0 && gtk_adjustment_get_upper(scroll) > page,
+            "at \(size), Your Android App's page doesn't scroll: \(page) of \(gtk_adjustment_get_upper(scroll))")
+        let close = try present(
+            allWidgets(under: dialog.dialog).first {
+                g_type_check_instance_is_a(cast($0), gtk_button_get_type()) != 0
+                    && gtk_widget_has_css_class($0, "close") != 0
+            }, "Your Android App has no close button")
+        var bounds = graphene_rect_t()
+        let isPlaced = gtk_widget_compute_bounds(close, devices.window, &bounds) != 0
+        let height = Float(gtk_widget_get_height(devices.window))
+        try require(
+            gtk_widget_get_mapped(close) != 0 && isPlaced && bounds.origin.y >= 0
+                && bounds.origin.y + bounds.size.height <= height && bounds.size.height > 0,
+            "at \(size), Your Android App's close button doesn't show: at \(bounds.origin.y), "
+                + "\(bounds.size.height) high, in \(height)")
+        gtk_adjustment_set_value(scroll, 0)
+        await settle(devices.window)
+        let pictures = try await picturesInBothStyles(
+            of: devices.window, settling: devices.window, "android-app-\(least.width)x\(least.height)")
+        return "at \(size), the smallest, it fits, its page scrolls (\(Int(page)) of "
+            + "\(Int(gtk_adjustment_get_upper(scroll))) pixels shown) and its close button shows: \(pictures)"
+    }
+
+    /// Whether `code`, in `label`'s words, is on one line of it, as the label is laid out now.
+    private func isOnOneLine(_ code: String, in label: Widget) -> Bool {
+        guard let layout = gtk_label_get_layout(cast(label)), let text = string(pango_layout_get_text(layout)),
+            let range = text.range(of: code)
+        else { return false }
+        let start = Int32(text.utf8.distance(from: text.startIndex, to: range.lowerBound))
+        let end = Int32(text.utf8.distance(from: text.startIndex, to: range.upperBound))
+        for index in 0..<pango_layout_get_line_count(layout) {
+            guard let line = pango_layout_get_line_readonly(layout, index) else { continue }
+            if line.pointee.start_index > start && line.pointee.start_index < end {
+                return false
+            }
+        }
+        return true
     }
 
     /// The scroller of the dialog's page.

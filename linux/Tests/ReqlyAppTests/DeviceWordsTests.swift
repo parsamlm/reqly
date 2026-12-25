@@ -118,12 +118,24 @@ import Testing
             AndroidAppWords.markup(AndroidAppWords.config)
                 == "Save this in your app's resources as <tt>res/xml/network_security_config.xml</tt>, such as in <tt>app/src/main/res/xml</tt>."
         )
+        // The code on one line: no-break spaces, and a word joiner after each hyphen.
         #expect(
             AndroidAppWords.markup(AndroidAppWords.existingConfig)
-                == #"If your app has a network security config already, add <tt>&lt;certificates src="user" /&gt;</tt> to the trust anchors of its <tt>&lt;debug-overrides&gt;</tt>."#
+                == "If your app has a network security config already, add <tt>&lt;certificates\u{00A0}src=\"user\"\u{00A0}/&gt;</tt> to the trust anchors of its <tt>&lt;debug-\u{2060}overrides&gt;</tt>."
         )
         #expect(AndroidAppWords.markup("Fish & chips, <b>") == "Fish &amp; chips, &lt;b&gt;")
+        #expect(AndroidAppWords.markup("Run `a b-c` now") == "Run <tt>a\u{00A0}b-\u{2060}c</tt> now")
         #expect(AndroidAppWords.plain(AndroidAppWords.intro) == AndroidAppWords.intro)
+        // As the label shows it: no backticks, and the code on one line.
+        #expect(
+            AndroidAppWords.shown(AndroidAppWords.existingConfig)
+                == "If your app has a network security config already, add <certificates\u{00A0}src=\"user\"\u{00A0}/> to the trust anchors of its <debug-\u{2060}overrides>."
+        )
+        #expect(AndroidAppWords.shown(AndroidAppWords.config) == AndroidAppWords.plain(AndroidAppWords.config))
+        #expect(
+            AndroidAppWords.shown(AndroidAppWords.existingConfig).replacingOccurrences(of: "\u{00A0}", with: " ")
+                .replacingOccurrences(of: "\u{2060}", with: "") == AndroidAppWords.plain(AndroidAppWords.existingConfig)
+        )
     }
 
     @Test func copiesTheCoresOwnSnippets() {

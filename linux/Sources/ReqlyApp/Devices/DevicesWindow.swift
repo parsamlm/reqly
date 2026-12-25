@@ -181,9 +181,31 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
     /// Shows Your Android App… over the window, made the first time.
     func showAndroidApp() {
         guard !isGone else { return }
-        let dialog = androidApp ?? AndroidAppDialog()
+        let dialog = androidApp ?? makeAndroidApp()
         androidApp = dialog
         dialog.present(over: window)
+    }
+
+    private func makeAndroidApp() -> AndroidAppDialog {
+        let made = AndroidAppDialog()
+        connect(made.dialog, "closed") { [weak self] in self?.keepFocusAfterAndroidApp() }
+        return made
+    }
+
+    /// Once Your Android App has closed, the focus on what shows: libadwaita gives it back to the
+    /// button that opened it, even once it's hidden, as Phones and Tablets' is once the 5 s refresh
+    /// finds no address, or devices are turned off. Then it goes to Allow Devices on This Network,
+    /// as when the devices that wait have gone.
+    private func keepFocusAfterAndroidApp() {
+        idle { [weak self] in
+            guard let self, !isGone, visibleDialog(over: window) == nil else { return false }
+            let focus = gtk_root_get_focus(cast(window))
+            if focus.map({ gtk_widget_get_mapped($0) == 0 }) ?? true {
+                let button = page == .phones ? phones.androidAppButton : emulators.androidAppButton
+                gtk_widget_grab_focus(gtk_widget_get_mapped(button) != 0 ? button : phones.allowRow)
+            }
+            return false
+        }
     }
 
     /// The window went: it hears the app no more, and reads nothing more.
