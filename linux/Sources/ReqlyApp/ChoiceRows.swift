@@ -5,10 +5,11 @@ import GtkBinding
 /// Rows that choose one of a few, such as Export as HAR's "Selected request" and "All requests in
 /// this list", as screen readers have them: each row a radio button, which says whether it's
 /// chosen, and the group one Tab stop, its chosen row, where Up and Down choose the row before or
-/// after, as in GTK's own radio buttons. A check at its start shows the choice, which the row's own
-/// click and keys make, as an action row's activatable widget; screen readers skip the check,
-/// which GTK 4.14 calls a check box, and Tab skips it, as it would be a second stop on the chosen
-/// row.
+/// after, as in GTK's own radio buttons, and Home and End the first and the last, and none of the
+/// list's keys leaves the focus on a row that isn't chosen. A check at its start shows the choice,
+/// which the row's own click and keys make, as an action row's activatable widget; screen readers
+/// skip the check, which GTK 4.14 calls a check box, and Tab skips it, as it would be a second stop
+/// on the chosen row.
 @MainActor
 enum ChoiceRows {
     /// A row of each of `titles` in `group`, a preferences group, and its check, in one group,
@@ -43,12 +44,19 @@ enum ChoiceRows {
         for (index, (row, check)) in made.enumerated() {
             showChecked(row, check)
             // Up and Down choose, rather than only move the focus, which GtkListBox would take out
-            // of the group at its ends.
+            // of the group at its ends, and so do Ctrl+Up and Ctrl+Down, as in GTK's own radio
+            // buttons; Home and End choose the first and the last. The list's other keys that
+            // move the focus, Page Up, Page Down and these with Shift, do nothing, so the focus
+            // stays on the chosen row, the group's one Tab stop.
             let keys = gtk_event_controller_key_new()!
             connect(keys, "key-pressed") { (arguments: Arguments) in
-                let modifiers = GDK_CONTROL_MASK.rawValue | GDK_SHIFT_MASK.rawValue | GDK_ALT_MASK.rawValue
-                guard arguments.flags(3) & modifiers == 0, let move = step(of: arguments.uint(1)) else { return }
-                choose(from: index, by: move, in: made)
+                let others =
+                    GDK_ALT_MASK.rawValue | GDK_SUPER_MASK.rawValue | GDK_HYPER_MASK.rawValue | GDK_META_MASK.rawValue
+                let modifiers = arguments.flags(3)
+                guard modifiers & others == 0, let way = move(of: arguments.uint(1)) else { return }
+                if modifiers & GDK_SHIFT_MASK.rawValue == 0 {
+                    choose(way, from: index, in: made)
+                }
                 arguments.returns(true)
             }
             gtk_widget_add_controller(row, keys)
@@ -69,28 +77,51 @@ enum ChoiceRows {
         setAccessibleState(row, GTK_ACCESSIBLE_STATE_CHECKED, .int(Int32(state.rawValue)))
     }
 
-    /// Which way `key` goes among the rows: Up to the one before, Down to the one after.
-    private static func step(of key: UInt32) -> Int? {
-        if [GDK_KEY_Up, GDK_KEY_KP_Up].contains(where: { UInt32($0) == key }) {
-            return -1
+    /// Where a key that moves the focus in a list goes among the rows.
+    private enum Move {
+        /// To the one before, -1, or after, 1.
+        case step(Int)
+        /// To the first, -1, or the last, 1.
+        case end(Int)
+        /// Nowhere.
+        case stay
+    }
+
+    /// Where `key`, one GtkListBox moves the focus with, goes among the rows: Up to the one
+    /// before, Down to the one after, Home to the first, End to the last, and Page Up and Page
+    /// Down nowhere.
+    private static func move(of key: UInt32) -> Move? {
+        let isAny = { (keys: [Int32]) in keys.contains { UInt32($0) == key } }
+        if isAny([GDK_KEY_Up, GDK_KEY_KP_Up]) {
+            return .step(-1)
         }
-        if [GDK_KEY_Down, GDK_KEY_KP_Down].contains(where: { UInt32($0) == key }) {
-            return 1
+        if isAny([GDK_KEY_Down, GDK_KEY_KP_Down]) {
+            return .step(1)
+        }
+        if isAny([GDK_KEY_Home, GDK_KEY_KP_Home]) {
+            return .end(-1)
+        }
+        if isAny([GDK_KEY_End, GDK_KEY_KP_End]) {
+            return .end(1)
+        }
+        if isAny([GDK_KEY_Page_Up, GDK_KEY_KP_Page_Up, GDK_KEY_Page_Down, GDK_KEY_KP_Page_Down]) {
+            return .stay
         }
         return nil
     }
 
-    /// Chooses the row `step` from the one at `index` among `rows`, past those that don't show or
-    /// are off, and gives it the focus. Past the first or the last, nothing changes, and the focus
-    /// stays, as in GTK's radio buttons.
-    private static func choose(from index: Int, by step: Int, in rows: [(row: Widget, check: Widget)]) {
-        var next = index + step
-        while rows.indices.contains(next),
-            gtk_widget_get_visible(rows[next].row) == 0 || gtk_widget_is_sensitive(rows[next].row) == 0
-        {
-            next += step
+    /// Chooses the row `move` goes to from the one at `index` among `rows`, past those that don't
+    /// show or are off, and gives it the focus. Past the first or the last, nothing changes, and
+    /// the focus stays, as in GTK's radio buttons.
+    private static func choose(_ move: Move, from index: Int, in rows: [(row: Widget, check: Widget)]) {
+        let order: [Int]
+        switch move {
+        case .step(let step): order = Array(stride(from: index + step, to: step < 0 ? -1 : rows.count, by: step))
+        case .end(let end): order = end < 0 ? Array(rows.indices) : rows.indices.reversed()
+        case .stay: return
         }
-        guard rows.indices.contains(next) else { return }
+        let shows = { (row: Widget) in gtk_widget_get_visible(row) != 0 && gtk_widget_is_sensitive(row) != 0 }
+        guard let next = order.first(where: { shows(rows[$0].row) }) else { return }
         gtk_check_button_set_active(cast(rows[next].check), 1)
         gtk_widget_grab_focus(rows[next].row)
     }

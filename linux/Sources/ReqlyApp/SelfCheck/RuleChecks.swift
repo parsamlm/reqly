@@ -255,8 +255,9 @@ extension SelfCheck {
     /// in GTK's own radio buttons: one Tab stop, the chosen row, whichever it is, which Tab comes
     /// to from `before` and leaves for what follows the group with that row chosen, `after`, and
     /// Shift+Tab back; Down and Up choose the row after or before, with the focus, and stay at the
-    /// ends rather than leave the group. Ends with the first row chosen and the focus back where
-    /// it was, and gives what it did, for a note.
+    /// ends rather than leave the group, Home and End choose the first and the last, and the
+    /// list's other keys, such as Page Down, leave the focus on the chosen row. Ends with the first
+    /// row chosen and the focus back where it was, and gives what it did, for a note.
     func requireChoiceKeys(
         _ rows: [Widget], checks: [Widget], before: Widget, after: (Int) -> Widget, in window: Widget
     ) async throws -> String {
@@ -311,10 +312,37 @@ extension SelfCheck {
         try FakeInput.press("Up", in: window)
         await settle(window)
         try require(focus() == rows[0] && chosen() == 0, "Up on the first choice went to \(state())")
+        // Home and End choose the first and the last, and Ctrl+Down and Ctrl+Up as Down and Up do.
+        try FakeInput.press("End", in: window)
+        try await expect("End to choose “\(title(last))”") { focus() == rows[last] && chosen() == last }
+        try FakeInput.press("Home", in: window)
+        try await expect("Home to choose “\(title(0))”") { focus() == rows[0] && chosen() == 0 }
+        try FakeInput.press("Control_L", "Down", in: window)
+        try await expect("Ctrl+Down to choose “\(title(1))”") { focus() == rows[1] && chosen() == 1 }
+        try FakeInput.press("Control_L", "Up", in: window)
+        try await expect("Ctrl+Up to choose “\(title(0))”") { focus() == rows[0] && chosen() == 0 }
+        // The list's other keys that move the focus leave it on the chosen row, which would
+        // otherwise be a second Tab stop in the group, and so do Left and Right.
+        let stays: [(String, () throws -> Void)] = [
+            ("Page Down", { try FakeInput.press("Next", in: window) }),
+            ("Page Up", { try FakeInput.press("Prior", in: window) }),
+            ("Shift+Down", { try FakeInput.press("Shift_L", "Down", in: window) }),
+            ("Shift+End", { try FakeInput.press("Shift_L", "End", in: window) }),
+            ("Ctrl+Shift+Down", { try FakeInput.press("Control_L", "Shift_L", "Down", in: window) }),
+            ("Right", { try FakeInput.press("Right", in: window) }),
+            ("Left", { try FakeInput.press("Left", in: window) }),
+        ]
+        for (keys, press) in stays {
+            try press()
+            await settle(window)
+            try require(
+                focus() == rows[0] && chosen() == 0, "\(keys) on “\(title(0))”, chosen, went to \(state())")
+        }
         if let start {
             gtk_widget_grab_focus(start)
         }
-        return "one Tab stop, the chosen row, either way; Down and Up choose, staying at the ends"
+        return "one Tab stop, the chosen row, either way; Down and Up choose, staying at the ends, and Home and End; "
+            + "no key leaves the focus on a row that isn't chosen"
     }
 
     /// Map Local from a file, Block with a status and by closing, Map Remote and Rewrite, each made
