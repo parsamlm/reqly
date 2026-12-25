@@ -760,8 +760,9 @@ extension SelfCheck {
     /// that stays, which shows again after it, while one without a button doesn't. While a dialog
     /// shows over the window, the toast is in the dialog, which has the keyboard, as Your Android
     /// App… over Devices, a rule's editor over Rules and Keyboard Shortcuts over the script editor
-    /// before libadwaita 1.8 have toasts of their own, and a notification says it over one that
-    /// has none, as a body shown whole over a composer, with no toast under the dialog.
+    /// before libadwaita 1.8 have toasts of their own, and once the dialog closes while the
+    /// request is held, in the window, with none left in the dialog; and a notification says it
+    /// over one that has none, as a body shown whole over a composer, with no toast under it.
     private func checkHeldBehind(_ traffic: Traffic) async throws {
         let port = traffic.server.port
         let rules = try await openRules(on: .script)
@@ -778,8 +779,10 @@ extension SelfCheck {
         let editor = try present(found, "no script editor")
         await settle(editor.window)
         // Over each window you're in, the dialog that shows as its request pauses, if any, with
-        // whether it has toasts of its own, and how it closes.
-        typealias Over = (open: () async throws -> (Widget, hasToasts: Bool), close: () async throws -> Void)
+        // whether it has toasts of its own, how it closes, and the dialog once it has, if it's kept.
+        typealias Over = (
+            open: () async throws -> (Widget, hasToasts: Bool), close: () async throws -> Void, kept: () -> Widget?
+        )
         var whole: WholeBody?
         let overWindow: [String: Over] = [
             "Devices under Your Android App…": (
@@ -795,7 +798,8 @@ extension SelfCheck {
                         adw_dialog_close(cast(dialog))
                     }
                     try await self.until("Your Android App to close") { !showsDialog(devices.window) }
-                }
+                },
+                kept: { devices.androidApp?.dialog }
             ),
             "Rules under a rule's editor": (
                 open: {
@@ -811,7 +815,8 @@ extension SelfCheck {
                         adw_dialog_close(cast(dialog))
                     }
                     try await self.until("the rule's editor to close") { rules.editor == nil }
-                }
+                },
+                kept: { nil }
             ),
             "a composer under a body shown whole": (
                 open: {
@@ -829,7 +834,8 @@ extension SelfCheck {
                     whole?.close()
                     try await self.until("the body shown whole to close") { !showsDialog(composer.window) }
                     whole = nil
-                }
+                },
+                kept: { nil }
             ),
             "the script editor under Keyboard Shortcuts": (
                 open: {
@@ -846,7 +852,8 @@ extension SelfCheck {
                         adw_dialog_close(cast(dialog))
                     }
                     try await self.until("Keyboard Shortcuts to close") { !ShortcutsDialog.isShowing }
-                }
+                },
+                kept: { nil }
             ),
         ]
         let windows: [(String, Widget)] = [
@@ -905,13 +912,28 @@ extension SelfCheck {
                     try require(!toastWords(in: shown).contains(title), "\(name) has a toast under its dialog")
                     seen.append("\(name): a notification")
                 }
+                // Its toast goes with the dialog, and the window says it again, while it's held.
+                if let over, over.hasToasts {
+                    let toasts = try present(
+                        app.secondaries.first { $0.window == shown }?.toasts, "\(name) has no toast overlay")
+                    try await overWindow[name]?.close()
+                    try await until("the toast in \(name)'s window once its dialog closed", seconds: 2) {
+                        self.toastWords(in: toasts).contains(title)
+                            && RulesCheckKit.toastButton("Show", in: toasts) != nil
+                            && self.toastWords(in: shown).filter { $0 == title }.count == 1
+                            && !(overWindow[name]?.kept().map { self.toastWords(in: $0).contains(title) } ?? false)
+                    }
+                    seen[seen.count - 1] += ", then in the window"
+                }
                 let live = try await liveEditor(of: paused.id)
                 emit(raw(live.continueButton), "clicked")
                 _ = try await pending.value
                 try await until("\(name)'s toast or notification to go as its request went on", seconds: 2) {
                     !self.toastWords(in: shown).contains(title) && !self.app.notified.contains { $0.id == attention.id }
                 }
-                try await overWindow[name]?.close()
+                if !(over?.hasToasts ?? true) {
+                    try await overWindow[name]?.close()
+                }
                 // Once its request has gone on, as its app waits only so long for an answer.
                 if index == 1 {
                     try await checkToastOverAKeptOne(in: devices, beside: rules)

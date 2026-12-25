@@ -164,8 +164,9 @@ extension App {
     /// Gets your attention for `attention`, as ``AttentionWay`` says for `activeWindow`, the Reqly
     /// window that's active, or none: a toast in the live window or a file's, or in one of the
     /// windows that belong to the live window, each of which has a toast overlay, or in the dialog
-    /// over it, which hides what it shows: see ``SecondaryWindow/toastPlace``. Where no toast could
-    /// show, a notification, so it's never lost. Says which way it took, for the self-check.
+    /// over it, which hides what it shows, and once the dialog closes, again where you are then:
+    /// see ``SecondaryWindow/toastPlace``. Where no toast could show, a notification, so it's never
+    /// lost. Says which way it took, for the self-check.
     @discardableResult
     func getAttention(_ attention: Attention, activeWindow: Widget?) -> AttentionWay {
         let showsIt = activeWindow.map { active -> Bool in
@@ -200,6 +201,9 @@ extension App {
                 break
             }
             keepToast(toast, for: attention.id)
+            if let dialog = visibleDialog(over: active), secondaries.contains(where: { $0.window == active }) {
+                sayAgain(attention, as: dialog, closes: toast)
+            }
         case .nothing:
             break
         }
@@ -219,6 +223,20 @@ extension App {
             !notified.contains(where: { $0.id == attention.id })
         else { return }
         getAttention(attention, activeWindow: activeReqlyWindow)
+    }
+
+    /// Once `dialog`, over a window of the live window's, closes, with `toast` in it, which says
+    /// `attention`, gets your attention for it again where you are then, unless it's answered by
+    /// then: the toast would go with the dialog, or stay out of sight in it until it shows again,
+    /// as Your Android App… does, while what it says still waits for you.
+    private func sayAgain(_ attention: Attention, as dialog: Widget, closes toast: OpaquePointer) {
+        let handler = ClosedHandler()
+        handler.id = connect(dialog, "closed") { [weak self] in
+            g_signal_handler_disconnect(raw(dialog), handler.id)
+            guard let self, attentionToasts[attention.id] == toast else { return }
+            dismissToast(attention.id)
+            getAttention(attention, activeWindow: activeReqlyWindow)
+        }
     }
 
     /// Keeps `toast`, which says what `id` is about, until that's answered, when it goes, in place
@@ -359,4 +377,9 @@ extension App {
             show(Attention(deviceWaiting: id, address: model.waitingDevice?.address ?? ""), fromDesktop: true)
         }
     }
+}
+
+/// The handler ``App/sayAgain(_:as:closes:)`` connects, which disconnects itself as it runs.
+private final class ClosedHandler {
+    var id: UInt = 0
 }
