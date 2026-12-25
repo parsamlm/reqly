@@ -323,7 +323,8 @@ import X509
                 try channel.pipeline.syncOperations.handler(type: NIOSSLClientHandler.self).peerCertificate?
                     .toDERBytes()
             }.get()
-            return try #require(der)
+            let found: [UInt8] = try #require(der)
+            return found
         }
         if let multiplexer {
             let response = try await sendOverStream(multiplexer, .GET, "/hello", authority: target)

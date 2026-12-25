@@ -347,7 +347,7 @@ extension SelfCheck {
         // From a row past the group in the same list, such as Block's Status, the list's keys that
         // the row doesn't take would go from the chosen row, where the list's cursor stays as Tab
         // leaves the group: the Down ones do nothing there, rather than take the focus up through
-        // the row after the chosen one, and the Up ones go up to the chosen row, through no other.
+        // the row after the chosen one, and the Up ones put it on the chosen row, through no other.
         var pastNote = ""
         let past = after(0)
         if let list = gtk_widget_get_parent(rows[0]), gtk_widget_get_parent(past) == list {
@@ -388,7 +388,7 @@ extension SelfCheck {
                 try press()
                 await settle(window)
                 g_signal_handler_disconnect(raw(window), watch)
-                let isUp = (has(past) || focus() == rows[0]) && !went.contains(where: unchosen.contains)
+                let isUp = focus() == rows[0] && !went.contains(where: unchosen.contains)
                 let isRight = isDown ? has(past) && went.isEmpty : isUp
                 try require(
                     isRight && chosen() == 0,
