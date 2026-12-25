@@ -271,6 +271,16 @@ extension SelfCheck {
         return (isChecked ? "the tab \(place)" : "another page's tab \(place)") + shows
     }
 
+    /// What has the composer's keyboard focus, for a step that failed as it should have stayed on a
+    /// widget in its details: as ``focusWords(_:)`` has it, and for a widget that isn't a tab, where.
+    private func otherFocusWords(_ composer: ComposerWindow) -> String {
+        guard let focus = gtk_root_get_focus(cast(composer.window)), !tabHasFocus(composer) else {
+            return focusWords(composer)
+        }
+        let place = gtk_widget_is_ancestor(focus, composer.details.widget) != 0 ? "elsewhere in" : "outside"
+        return "a \(typeName(raw(focus))) \(place) the response"
+    }
+
     /// The live session's request `id`, once it's answered or failed.
     private func finishedRequest(_ id: ExchangeID) async throws -> Exchange {
         let session = try await session()
@@ -384,7 +394,8 @@ extension SelfCheck {
     }
 
     /// Narrowed until the response's tabs go under its pages, and widened again, a focus on its
-    /// chosen page's tab goes with them; narrow, the response's page comes over the request's as
+    /// chosen page's tab goes with them, and one on a widget in its Overview page, or in its
+    /// Response page, stays there; narrow, the response's page comes over the request's as
     /// it's sent, and once you've gone back, Show Response, which shows only then, brings it again,
     /// its page's tab focused, also the first time since the composer narrowed from where the
     /// response's tabs were under its pages; at 360 pixels, with the text at 1 and 1.25, everything
@@ -425,6 +436,37 @@ extension SelfCheck {
             chosenTabHasFocus(composer, in: details.switcher),
             "as the composer widened, the focus on the response's Timing tab went to \(focusWords(composer)), "
                 + "not its tab in the header bar")
+        // A focus in a page, rather than on a tab, stays on its widget as the tabs move either way:
+        // Overview's first widget that takes it, and Response's.
+        var kept: [String] = []
+        for page in [DetailsPane.Page.overview, .response] {
+            details.show(page: page)
+            try await until("the response's \(page.title) page") { details.isBuilt(page) }
+            await settle(composer.window)
+            let box = try present(details.contents[page], "the response's \(page.title) page has no box")
+            let first = try present(
+                DetailsPane.focusables(in: box).first { gtk_widget_get_mapped($0) != 0 },
+                "the response's \(page.title) page has nothing that takes the focus")
+            gtk_widget_grab_focus(first)
+            await settle(composer.window)
+            let focus = try present(gtk_root_get_focus(cast(composer.window)), "nothing has the composer's focus")
+            try require(
+                gtk_widget_is_ancestor(focus, box) != 0,
+                "the response's \(page.title) page's \(typeName(raw(first))) doesn't take the focus")
+            let name = "the \(typeName(raw(focus))) in the response's \(page.title) page"
+            for (width, way) in [(Int32(1000), "narrowed"), (1180, "widened")] {
+                try await resizeWindow(composer.window, to: width)
+                let isNarrow = adw_breakpoint_bin_get_current_breakpoint(cast(details.widget)) == details.narrow
+                try require(
+                    isNarrow == (width == 1000),
+                    "at \(width) pixels, the response's tabs are \(isNarrow ? "under its pages" : "in its header bar")")
+                try require(
+                    gtk_root_get_focus(cast(composer.window)) == focus,
+                    "as the composer \(way) to \(width) pixels, the focus on \(name) went to "
+                        + otherFocusWords(composer))
+            }
+            kept.append(name)
+        }
         details.show(page: .overview)
         await settle(composer.window)
         details.focusTab()
@@ -480,7 +522,8 @@ extension SelfCheck {
         }
         note(
             "narrow: from 1180 pixels to 1000 and back, a focus on the response's Timing tab goes with the tabs, "
-                + "under its pages and back in its header bar; "
+                + "under its pages and back in its header bar, and one on \(kept.joined(separator: " and on ")) "
+                + "stays there; "
                 + "from 1000 to 700, the first Show Response gives the focus to the tab in the header bar; "
                 + "at 700, Send brings the response over the request, and Show Response brings it back; "
                 + "at 360 it fits; "
