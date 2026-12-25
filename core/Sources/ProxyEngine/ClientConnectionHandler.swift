@@ -1222,7 +1222,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
 
     /// Sends a whole response to the app, framed for its body as it is now. A response to HEAD or
     /// a 304 has no body, so it keeps the server's Content-Length, and the Content-Encoding `kept`
-    /// names until it goes on with a body.
+    /// names until it goes on with a body, or gets the length of a body a breakpoint or a script
+    /// gave it.
     private func deliver(
         _ head: HTTPResponseHead, body: Data, kept: RuleActions.KeptEncoding? = nil, trailers: HTTPHeaders?,
         context: ChannelHandlerContext
@@ -1233,15 +1234,18 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         let hasNoLength = (100..<200).contains(code) || code == 204
         let statusHasBody = !hasNoLength && code != 304
         let hasBody = statusHasBody && !forwarding.appAskedForHead
+        // A response to HEAD without a length would go to the app as chunked, so it gets one.
+        let lengthFromBody = hasBody || (statusHasBody && !head.headers.contains(name: "Content-Length"))
         head.headers.remove(name: "Transfer-Encoding")
-        if hasBody {
+        // A response to HEAD that gets the length of a body it was given loses the server's encoding
+        // too. With the server's own body, which it doesn't send, it keeps it.
+        if hasBody || (lengthFromBody && body != kept?.body) {
             kept?.remove(from: &head.headers, goingWith: body)
         }
         if hasNoLength {
             // A 1xx or a 204 never has a length, and an HTTP/2 app ends the stream over one.
             head.headers.remove(name: "Content-Length")
-        } else if hasBody || (statusHasBody && !head.headers.contains(name: "Content-Length")) {
-            // A response to HEAD without a length would go to the app as chunked, so it gets one.
+        } else if lengthFromBody {
             head.headers.replaceOrAdd(name: "Content-Length", value: String(body.count))
         }
         forwarding.responseStarted = true
