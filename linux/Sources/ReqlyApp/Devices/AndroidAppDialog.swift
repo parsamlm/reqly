@@ -9,8 +9,8 @@ import GtkBinding
 /// trusts; Add the Config, with the debug builds' network security config; Name It in the
 /// Manifest, with the attribute and what Android ignores then; Run a Debug Build, and what an app
 /// with a config of its own adds; Release Builds Too, an expander row closed at first, with the
-/// config for every build and its warning; and what no config changes, with More on reqly.net.
-/// Its words are ``AndroidAppWords``'.
+/// config for every build and its warning, which scrolls into view as it opens; and what no
+/// config changes, with More on reqly.net. Its words are ``AndroidAppWords``'.
 ///
 /// Each snippet is the core's own, in a code view colored as a body's XML is, which keeps its
 /// lines whole and scrolls sideways where the dialog is narrow, with Copy beside it, which copies
@@ -137,6 +137,11 @@ final class AndroidAppDialog {
         adw_expander_row_add_row(cast(releaseRow), releaseHolder)
         let release = adw_preferences_group_new()!
         adw_preferences_group_add(cast(release), releaseRow)
+        // At the page's bottom edge, what it opens would open out of sight, so the page scrolls to
+        // it as it opens, by a click as by the keyboard, as on the Mac and Windows.
+        let opens = releaseRow
+        let revealer = Self.firstDescendant(of: releaseRow, type: gtk_revealer_get_type())
+        connect(releaseRow, "notify::expanded") { AndroidAppDialog.scrollIntoView(opens, once: revealer) }
 
         let after = adw_preferences_group_new()!
         let pins = Self.paragraph(AndroidAppWords.pins)
@@ -199,6 +204,37 @@ final class AndroidAppDialog {
             return token.location >= 0 ? token : nil
         }
         return CodeText(text: text, tokens: tokens, isCode: true)
+    }
+
+    /// Scrolls the page until all of `row`, Release Builds Too, is in view as it opens, or, if it's
+    /// taller than the page shows, until its title is at the top. It waits until `revealer` has
+    /// slid it open and GTK has laid it out so, as before then it isn't as tall yet, and gives up
+    /// after about two seconds, or once it closes again.
+    private static func scrollIntoView(_ row: Widget, once revealer: Widget?) {
+        guard adw_expander_row_get_expanded(cast(row)) != 0,
+            let scroller = gtk_widget_get_ancestor(row, gtk_scrolled_window_get_type()),
+            let scroll = gtk_scrolled_window_get_vadjustment(cast(scroller))
+        else { return }
+        var frames = 0
+        var revealedAt: Int?
+        tick(row) {
+            frames += 1
+            guard adw_expander_row_get_expanded(cast(row)) != 0, frames <= 120 else { return false }
+            if revealedAt == nil, revealer.map({ gtk_revealer_get_child_revealed(cast($0)) != 0 }) ?? true {
+                revealedAt = frames
+            }
+            // From the second frame after, once GTK has laid it out open.
+            guard let revealedAt, frames >= revealedAt + 2 else { return true }
+            var bounds = graphene_rect_t()
+            guard gtk_widget_compute_bounds(row, scroller, &bounds) != 0 else { return false }
+            let top = Double(bounds.origin.y)
+            let below = top + Double(bounds.size.height) - gtk_adjustment_get_page_size(scroll)
+            if below > 0 {
+                // GTK keeps it within the page's ends.
+                gtk_adjustment_set_value(scroll, gtk_adjustment_get_value(scroll) + min(below, top))
+            }
+            return false
+        }
     }
 
     private static func group(_ title: String) -> Widget {

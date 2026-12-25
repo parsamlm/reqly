@@ -11,7 +11,8 @@ extension SelfCheck {
     /// Its words in order, their code on one line, its three Copy buttons' clipboard text, the
     /// core's own, each said with a toast of its own, the names screen readers hear and the step's
     /// words they hear with each, and the focus they hear go in as it opens, each time; Release
-    /// Builds Too closed and the page at its top, each time; pictures in light and dark, at 880
+    /// Builds Too closed and the page at its top, each time, and, opened by a click at the page's
+    /// bottom edge, scrolled into view; pictures in light and dark, at 880
     /// pixels, at 360, the narrowest, where it fits and its code scrolls sideways, and at 360 by
     /// 294, the window's smallest; Escape and Ctrl+W close it, the focus back on the button that
     /// opened it, or, once that has hidden, on Allow Devices on This Network.
@@ -124,6 +125,7 @@ extension SelfCheck {
             "opened again, Release Builds Too is still open")
         let top = gtk_adjustment_get_value(try androidAppScroll(dialog))
         try require(top == 0, "opened again, the page is scrolled \(top) down")
+        let clicked = try await checkAndroidAppReleaseByClick(dialog, in: devices)
         try FakeInput.press("Control_L", "w", in: devices.window)
         try await until("Ctrl+W to close Your Android App", seconds: 5) {
             !dialog.isShowing && gtk_widget_get_parent(dialog.dialog) == nil
@@ -160,7 +162,7 @@ extension SelfCheck {
         note(
             "from Phones and Tablets, beside “\(row.title)”, after the certificate's row: \(wide); at 360 pixels, "
                 + "under its line: \(narrow); the same dialog opened again, from its top, Release Builds Too "
-                + "closed, \(heard); Ctrl+W closed it, the Devices window still open, the focus back on Your "
+                + "closed, \(heard); \(clicked); Ctrl+W closed it, the Devices window still open, the focus back on Your "
                 + "Android App…; opened again and Set Up a Device hidden, Escape left the focus on "
                 + "“\(DeviceWords.allowTitle)”")
     }
@@ -370,6 +372,42 @@ extension SelfCheck {
         return "\(header.role) “\(header.name)”, \(isOpen ? "expanded" : "not expanded"), described by its warning"
     }
 
+    /// Release Builds Too, opened by a click with the page scrolled to its end, where it's at the
+    /// page's bottom edge: the page scrolls until the release builds config is in view, with
+    /// nothing else, such as the keyboard's focus, to scroll it there.
+    private func checkAndroidAppReleaseByClick(_ dialog: AndroidAppDialog, in devices: DevicesWindow)
+        async throws -> String
+    {
+        let scroller = try androidAppScroller(dialog)
+        let scroll = try androidAppScroll(dialog)
+        gtk_adjustment_set_value(scroll, gtk_adjustment_get_upper(scroll) - gtk_adjustment_get_page_size(scroll))
+        await settle(devices.window)
+        let before = gtk_adjustment_get_value(scroll)
+        let name = AndroidAppWords.Snippet.releaseBuilds.name
+        let code = try present(dialog.codes[.releaseBuilds], "the dialog has no \(name)")
+        try FakeInput.click(dialog.releaseHeader)
+        try await until("a click to open Release Builds Too", seconds: 5) {
+            adw_expander_row_get_expanded(cast(dialog.releaseRow)) != 0
+        }
+        try await until("\(name) to scroll into view", seconds: 5) { self.isInView(code.widget, in: scroller) }
+        await settle(devices.window)
+        try require(
+            isInView(code.widget, in: scroller), "once Release Builds Too opened by a click, \(name) is out of view")
+        let after = gtk_adjustment_get_value(scroll)
+        return "a click opened Release Builds Too at the page's end, scrolled \(Int(before)) pixels down, and the "
+            + "page scrolled to \(Int(after)), its config in view"
+    }
+
+    /// Whether all of `widget` shows in `scroller`'s view.
+    private func isInView(_ widget: Widget, in scroller: Widget) -> Bool {
+        var bounds = graphene_rect_t()
+        guard gtk_widget_get_mapped(widget) != 0, gtk_widget_compute_bounds(widget, scroller, &bounds) != 0 else {
+            return false
+        }
+        return bounds.size.height > 0 && bounds.origin.y >= -0.5
+            && bounds.origin.y + bounds.size.height <= Float(gtk_widget_get_height(scroller)) + 0.5
+    }
+
     /// Pictures in light and dark, at 880 pixels, from the top, then at the end with Release
     /// Builds Too open; then at 360, where the dialog fits, and the code that's too wide scrolls
     /// sideways; then at the window's smallest size, 360 by 294, where its page scrolls and its
@@ -493,11 +531,16 @@ extension SelfCheck {
     }
 
     /// The scroller of the dialog's page.
-    private func androidAppScroll(_ dialog: AndroidAppDialog) throws -> UnsafeMutablePointer<GtkAdjustment> {
-        let scroller = try present(
+    private func androidAppScroller(_ dialog: AndroidAppDialog) throws -> Widget {
+        try present(
             allWidgets(under: dialog.page).first {
                 g_type_check_instance_is_a(cast($0), gtk_scrolled_window_get_type()) != 0
             }, "the dialog's page has no scroller")
+    }
+
+    /// How far the dialog's page is scrolled down.
+    private func androidAppScroll(_ dialog: AndroidAppDialog) throws -> UnsafeMutablePointer<GtkAdjustment> {
+        let scroller = try androidAppScroller(dialog)
         return try present(gtk_scrolled_window_get_vadjustment(cast(scroller)), "the dialog's page doesn't scroll")
     }
 
