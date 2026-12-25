@@ -77,8 +77,8 @@ public sealed partial class MainWindow
 
     public void CopyAddress(string address) => CopyText(address);
 
-    /// <summary>Copies a snippet for your own Android app, such as its network security config, as it is.</summary>
-    public void CopySnippet(string snippet) => CopyText(snippet);
+    /// <summary>Copies a snippet for your own Android app, such as its network security config, as it is, and says whether it could.</summary>
+    public bool CopySnippet(string snippet) => CopyText(snippet);
 
     /// <summary>Why capturing last failed to start or stop, while it does.</summary>
     public string? CaptureProblem => problem;

@@ -24,7 +24,8 @@ public sealed class AndroidAppDialog
     private readonly StackPanel release = new() { Spacing = 12 };
     /// <summary>Whether opening Release builds too scrolls it into view smoothly: it does, except for the self-check's picture.</summary>
     private bool scrollsSmoothly = true;
-    private readonly Action<string> copy;
+    /// <summary>Copies a snippet, and says whether it could.</summary>
+    private readonly Func<string, bool> copy;
     /// <summary>What the dialog says, in order, for the self-check.</summary>
     private readonly List<string> words = [];
     /// <summary>The code blocks, by their names for screen readers, and whether each is in Release builds too, for the self-check.</summary>
@@ -32,7 +33,7 @@ public sealed class AndroidAppDialog
     /// <summary>The Copy buttons, by their names for screen readers, and what pressing one does.</summary>
     private readonly Dictionary<string, (Button Button, Func<Task> Press)> copies = [];
 
-    public AndroidAppDialog(XamlRoot root, Action<string> copy)
+    public AndroidAppDialog(XamlRoot root, Func<string, bool> copy)
     {
         this.copy = copy;
         content.Children.Add(Paragraph("Since Android 7, apps trust only the system's certificates. Your app's debug builds can trust Reqly's too, with a network security config. Release builds go on trusting only the system's."));
@@ -105,7 +106,7 @@ public sealed class AndroidAppDialog
     /// turned off, the focus goes to <paramref name="fallback"/>'s control as the dialog closes,
     /// rather than nowhere.
     /// </summary>
-    public static Button OpenButton(Action<string> copy, Func<Control?>? fallback = null)
+    public static Button OpenButton(Func<string, bool> copy, Func<Control?>? fallback = null)
     {
         var button = new Button { Content = "Your Android app…", HorizontalAlignment = HorizontalAlignment.Left };
         button.Click += async (_, _) =>
@@ -319,7 +320,8 @@ public sealed class AndroidAppDialog
 
     /// <summary>
     /// Copy, named for what it copies: it puts the snippet on the clipboard as it is, then says
-    /// Copied for a moment, as the crash report's Copy does, and tells screen readers so.
+    /// Copied for a moment, as the crash report's Copy does, and tells screen readers so. If
+    /// another app holds the clipboard, it says Couldn't copy instead.
     /// </summary>
     private Button CopyButton(string name, string snippet)
     {
@@ -329,12 +331,12 @@ public sealed class AndroidAppDialog
         var presses = 0;
         async Task PressAsync()
         {
-            copy(snippet);
+            var says = copy(snippet) ? "Copied" : "Couldn't copy";
             var press = ++presses;
-            button.Content = "Copied";
-            // The button's peer, made now if a screen reader hasn't asked for it yet.
-            (FrameworkElementAutomationPeer.FromElement(button) ?? FrameworkElementAutomationPeer.CreatePeerForElement(button))?.RaiseNotificationEvent(
-                AutomationNotificationKind.ActionCompleted, AutomationNotificationProcessing.ImportantMostRecent, "Copied", "copy");
+            button.Content = says;
+            // The button's peer: the one it has, or one made now if a screen reader hasn't asked for it yet.
+            FrameworkElementAutomationPeer.CreatePeerForElement(button)?.RaiseNotificationEvent(
+                AutomationNotificationKind.ActionCompleted, AutomationNotificationProcessing.ImportantMostRecent, says, "copy");
             await Task.Delay(TimeSpan.FromSeconds(2));
             // Unless it was pressed again since.
             if (press == presses)

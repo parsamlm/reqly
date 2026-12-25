@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -211,17 +212,30 @@ public sealed partial class MainWindow
         }
     }
 
-    private void CopyText(string text)
+    /// <summary>
+    /// Puts text on the clipboard, and says whether it could. Windows refuses while another app
+    /// holds the clipboard, as clipboard managers and remote desktops do for a moment.
+    /// </summary>
+    private bool CopyText(string text)
     {
         lastCopied = text;
         // The self-check runs on your desktop, and leaves your clipboard alone.
         if (options.SmokeReport is not null)
         {
-            return;
+            return true;
         }
-        var package = new DataPackage();
-        package.SetText(text);
-        Clipboard.SetContent(package);
+        try
+        {
+            var package = new DataPackage();
+            package.SetText(text);
+            Clipboard.SetContent(package);
+            return true;
+        }
+        catch (COMException error)
+        {
+            AppLog.Write($"couldn't copy: {error.Message}");
+            return false;
+        }
     }
 
     /// <summary>What was copied last, for the self-check, which can't read the clipboard from a test run.</summary>
