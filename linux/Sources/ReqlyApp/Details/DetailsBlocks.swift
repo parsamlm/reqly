@@ -9,17 +9,24 @@ import GtkBinding
 /// a secret, its Show button.
 @MainActor
 enum DetailsBlocks {
-    /// The toast ``toast(_:from:button:isUrgent:onButton:)`` added last, held: its words, where it
-    /// went, its overlay or Settings, whether it has a button, and whether it showed at once.
-    private static var lastToast:
-        (words: String, toast: OpaquePointer, place: Widget, hasButton: Bool, showedAtOnce: Bool)?
+    /// The toast ``toast(_:from:button:isUrgent:onButton:)`` added last in each place, an overlay
+    /// or Settings, held: its words, whether it has a button, and whether it showed at once. Each
+    /// place keeps its own, as a toast in another window or in Settings changes nothing of the
+    /// toasts that wait in this one, until its next toast takes its place, or the place goes, as
+    /// its window closes.
+    private static var lastToasts: [Widget: LastToast] = [:]
+    private typealias LastToast = (words: String, toast: OpaquePointer, hasButton: Bool, showedAtOnce: Bool)
+
+    /// The words of the toast added last, anywhere, and how long it shows, in seconds, or 0 for
+    /// until it's used or closed.
+    private static var lastAdded: (words: String, timeout: UInt32)?
 
     /// The words of the toast added last, for the self-check.
-    static var lastToastWords: String? { lastToast?.words }
+    static var lastToastWords: String? { lastAdded?.words }
 
     /// How long the toast added last shows, in seconds, or 0 for until it's used or closed, for
     /// the self-check.
-    static var lastToastTimeout: UInt32? { lastToast.map { adw_toast_get_timeout($0.toast) } }
+    static var lastToastTimeout: UInt32? { lastAdded?.timeout }
 
     /// When each toast that showed at once was added, in monotonic microseconds, while the toast
     /// it took the place of may still be sliding away: see ``dismiss(_:)``.
@@ -193,14 +200,15 @@ enum DetailsBlocks {
     /// AdwPreferencesDialog, has its own. libadwaita says a toast to screen readers itself from
     /// 1.7, with its button, as the self-check hears, but 1.5 doesn't, so there they hear it from
     /// here, with the button too, as they do when no toast can show. A toast with the same words
-    /// as the one before takes its place, so quick copies show one "Copied", said once, rather
-    /// than one after another. With `button`, such as Undo or Show, the toast has a button that
+    /// as the one before in its window takes its place, so quick copies show one "Copied", said
+    /// once, rather than one after another. With `button`, such as Undo or Show, the toast has a button that
     /// runs `onButton`, and stays while a screen reader runs until it's used or closed, as Tab may
     /// take longer to reach it than libadwaita's 5 s; an urgent one shows at once, before toasts
     /// that wait, as every toast does while a screen reader runs. A toast with a button that one
     /// showing at once takes the place of shows again after it; one without, which has shown and
     /// been heard, goes, rather than come back out of turn, maybe minutes later, once a toast that
-    /// stays is closed. Gives the toast, which its overlay holds, or nil when none could show.
+    /// stays is closed, whatever toasts other windows showed meanwhile. Gives the toast, which its
+    /// overlay holds, or nil when none could show.
     @discardableResult
     static func toast(
         _ words: String, from widget: Widget, button: String? = nil, isUrgent: Bool = false,
@@ -235,22 +243,25 @@ enum DetailsBlocks {
             } else {
                 adw_toast_overlay_add_toast(cast(overlay), toast)
             }
-            if let last = lastToast {
-                // The one before goes only once this one is in: dismissed first, it would let a
-                // toast that waits, such as one that stays while a screen reader runs, show for a
+            if let last = lastToasts[place] {
+                // The one before here goes only once this one is in: dismissed first, it would let
+                // a toast that waits, such as one that stays while a screen reader runs, show for a
                 // moment, and from libadwaita 1.7 be said again. Where this one shows at once, the
                 // one before waits behind it now, so it goes at once, as nothing shows as it goes;
                 // and one without a button that showed at once, and so was heard, goes too, rather
                 // than show again after this one. Gone already, it changes nothing.
-                let waitsBehind = showsAtOnce && last.place == place
-                if waitsBehind, last.words == words || (last.showedAtOnce && !last.hasButton) {
+                if showsAtOnce, last.words == words || (last.showedAtOnce && !last.hasButton) {
                     adw_toast_dismiss(last.toast)
                 } else if last.words == words {
                     dismiss(last.toast)
                 }
                 g_object_unref(raw(last.toast))
+            } else {
+                // Once the place goes, so does what it kept.
+                connect(place, "destroy") { forget(place) }
             }
-            lastToast = (words, toast, place, button != nil, showsAtOnce)
+            lastToasts[place] = (words, toast, button != nil, showsAtOnce)
+            lastAdded = (words, adw_toast_get_timeout(toast))
             shown = toast
         }
         if !(isSettings || overlay != nil) {
@@ -259,6 +270,13 @@ enum DetailsBlocks {
             announce(widget, spokenToast(words, button: button))
         }
         return shown
+    }
+
+    /// Lets go of the toast `place` added last, as the place goes.
+    private static func forget(_ place: Widget) {
+        if let last = lastToasts.removeValue(forKey: place) {
+            g_object_unref(raw(last.toast))
+        }
     }
 
     /// Dismisses `toast`: at once, unless it showed at once in the place of another moments ago,

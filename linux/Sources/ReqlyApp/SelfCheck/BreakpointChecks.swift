@@ -914,7 +914,7 @@ extension SelfCheck {
                 try await overWindow[name]?.close()
                 // Once its request has gone on, as its app waits only so long for an answer.
                 if index == 1 {
-                    try await checkToastOverAKeptOne(in: devices)
+                    try await checkToastOverAKeptOne(in: devices, beside: rules)
                 }
             }
         } catch {
@@ -936,7 +936,7 @@ extension SelfCheck {
                 + "\(seen.joined(separator: ", "))"
                 + " (0 s: until it's used or closed, with a screen reader); Undo's 0 s and Copied's 5 s with one; "
                 + "Copied shown and heard at once over Undo's kept toast in Devices, which came back after it, and "
-                + "Copied not, once a device's toast over it was closed; \(byCommand)")
+                + "Copied not, once a device's toast over it was closed, with a toast in Rules between; \(byCommand)")
     }
 
     /// Orca run by a command, as `orca --replace`, leaves the accessibility bus's word as it was,
@@ -982,8 +982,8 @@ extension SelfCheck {
     /// it. A toast without a button that one takes the place of doesn't come back: Copied over
     /// another Copied takes its place with Undo's not showing between them, and once a toast that
     /// stays, a device's with Review…, comes over Copied and is closed, Undo's shows again, not
-    /// Copied.
-    private func checkToastOverAKeptOne(in devices: DevicesWindow) async throws {
+    /// Copied, though a toast showed in `rules` between Copied and the device's.
+    private func checkToastOverAKeptOne(in devices: DevicesWindow, beside rules: RulesWindow) async throws {
         let kept = RuleWords.deleted
         let undo = try present(DetailsBlocks.toast(kept, from: devices.toasts, button: "Undo"), "no Undo toast")
         g_object_ref(raw(undo))
@@ -1020,6 +1020,14 @@ extension SelfCheck {
         try? await Task.sleep(for: .milliseconds(600))
         DetailsBlocks.toast("Copied", from: devices.toasts)
         let showedBetween = toastWords(in: devices.window).contains(kept)
+        // A toast in another window meanwhile, which changes nothing of the toasts in Devices.
+        let elsewhere = try present(
+            DetailsBlocks.toast(kept, from: rules.toasts, button: "Undo"), "no Undo toast in Rules")
+        g_object_ref(raw(elsewhere))
+        defer {
+            DetailsBlocks.dismiss(elsewhere)
+            g_object_unref(raw(elsewhere))
+        }
         // A device's toast over Copied, closed once Copied has slid away under it.
         let device = Attention(deviceWaiting: "self-check", address: "192.0.2.1")
         let review = try present(
