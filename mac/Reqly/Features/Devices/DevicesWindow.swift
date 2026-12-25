@@ -58,6 +58,9 @@ struct DevicesWindow: View {
             .navigationSplitViewColumnWidth(min: 520, ideal: 620)
         }
         .navigationTitle((pane ?? .network).title)
+        // SwiftUI adds the toolbar to this, so the sheet Your Android App… opens fits under it
+        // with room to spare and never hangs below the window.
+        .frame(minHeight: AndroidAppSheet.height + 40)
     }
 }
 

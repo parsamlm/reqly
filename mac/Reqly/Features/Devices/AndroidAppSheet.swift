@@ -6,6 +6,11 @@ import SwiftUI
 /// system's certificates unless their network security config says otherwise. The Android
 /// emulators pane and the phones pane open it.
 struct AndroidAppSheet: View {
+    /// The Devices window is never shorter than this and its toolbar, with room to spare, so the
+    /// sheet always fits in it. The steps scroll, and Run a Debug Build's words show in part at
+    /// the bottom, so it's plain that there's more.
+    static let height: CGFloat = 520
+
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -26,10 +31,17 @@ struct AndroidAppSheet: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 16)
         }
-        // Short enough for the Devices window at its default size. The steps scroll, and the
-        // first ones past the bottom show in part, so it's plain that there's more.
-        .frame(width: 560, height: 600)
-        .onExitCommand { dismiss() }
+        .frame(width: 560, height: Self.height)
+        .background {
+            // Escape closes it too, as the Linux and Windows apps' dialogs do. Nothing in the sheet
+            // takes focus without Full Keyboard Access, so a shortcut catches it where
+            // onExitCommand can't.
+            Button("Done") {
+                dismiss()
+            }
+            .keyboardShortcut(.cancelAction)
+            .hidden()
+        }
     }
 }
 
@@ -54,13 +66,13 @@ private struct AndroidAppSteps: View {
                     )
                     SnippetBlock(
                         text: AndroidAppConfig.debugBuilds, name: "network_security_config.xml",
-                        copyTitle: "Copy Config")
+                        copyTitle: "Copy the Config")
                 }
                 step("Name It in the Manifest") {
                     Text("In \(code("AndroidManifest.xml")), add this to the \(code("<application>")) element:")
                     SnippetBlock(
                         text: AndroidAppConfig.manifestAttribute, name: "Manifest attribute",
-                        copyTitle: "Copy Manifest Attribute")
+                        copyTitle: "Copy the Manifest Attribute")
                 }
                 step("Run a Debug Build") {
                     Text(
@@ -86,13 +98,14 @@ private struct AndroidAppSteps: View {
                         )
                         SnippetBlock(
                             text: AndroidAppConfig.allBuilds, name: "Release builds config",
-                            copyTitle: "Copy Release Builds Config")
+                            copyTitle: "Copy the Release Builds Config")
                     }
                     .padding(.top, 8)
                 } label: {
+                    // It looks like a heading but stays a disclosure triangle for VoiceOver, which
+                    // says whether it's open. A header trait would make it a heading.
                     Text("Release Builds Too")
                         .font(.headline)
-                        .accessibilityAddTraits(.isHeader)
                 }
                 .id(Self.allBuilds)
                 Text(
