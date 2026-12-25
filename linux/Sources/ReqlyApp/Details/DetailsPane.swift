@@ -476,10 +476,14 @@ final class DetailsPane {
         let goes = [content, heading, switcher, switcherBar]
         let wasInWhatGoes = focus.map { focus in goes.contains { Self.isInside(focus, $0) } } ?? false
         var hadEditorsFocus = false
+        // The editor that goes is taken away last, once the focus has left it: GTK forgets a focus
+        // taken away with its widget only in the widget's parent, so the pages' stack would keep
+        // the editor's slot as where its focus is, and Tab would pass the pages by.
+        var leaving: (any PausedEditing)?
         if let editor = pausedEditor, !isHeld || editor.id != shown {
             hadEditorsFocus = focus.map { gtk_widget_is_ancestor($0, editor.widget) != 0 } ?? false
             pausedEditor = nil
-            gtk_box_remove(cast(pausedSlot), editor.widget)
+            leaving = editor
         }
         var made = false
         if isHeld, pausedEditor == nil, let id = shown, let editor = makePausedEditor(for: id) {
@@ -493,6 +497,9 @@ final class DetailsPane {
         if showsPages {
             showPagesBars(true)
         }
+        let hasTabsFocus = hadEditorsFocus && !made && focusTab()
+        // GtkStack gives a focus still in the editor to the pages' first widget, if no tab shows
+        // yet to take it.
         gtk_stack_set_visible_child(cast(content), showing)
         if made, let editor = pausedEditor {
             // A focus still in the pane follows it, and so does none, or one on a widget that has
@@ -503,12 +510,16 @@ final class DetailsPane {
             }
             editorLeftWithFocus = nil
         } else if hadEditorsFocus {
-            // The pages' first widget, if no tab shows yet to take it, or More, so it stays in the
-            // pane rather than going to the window's first widget a frame later.
-            if !focusTab(), gtk_widget_child_focus(content, GTK_DIR_TAB_FORWARD) == 0 {
+            // Or More, so it stays in the pane rather than going to the window's first widget a
+            // frame later.
+            let now = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
+            if !hasTabsFocus, let leaving, now.map({ gtk_widget_is_ancestor($0, leaving.widget) != 0 }) ?? true {
                 gtk_widget_grab_focus(menuButton)
             }
             editorLeftWithFocus = shown
+        }
+        if let leaving {
+            gtk_box_remove(cast(pausedSlot), leaving.widget)
         }
         if !showsPages {
             showPagesBars(false)
