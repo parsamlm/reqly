@@ -289,9 +289,9 @@ enum RuleActions {
         }
 
         /// Takes the kept Content-Encoding off a response that goes on with a body after all, or with
-        /// the length of one, with a status a breakpoint or a script gave it, as Reqly doesn't pack
-        /// that body. A body that's still the one the server packed keeps it, and so does a
-        /// Content-Encoding set since. An empty body has nothing packed in it.
+        /// the length of one a breakpoint or a script gave it, as Reqly doesn't pack that body. A
+        /// body that's still the one the server packed keeps it, and so does a Content-Encoding set
+        /// since. An empty body has nothing packed in it.
         func remove(from headers: inout HTTPHeaders, goingWith body: Data) {
             guard body.isEmpty || body != self.body, headers["Content-Encoding"] == encoding else { return }
             headers.remove(name: "Content-Encoding")

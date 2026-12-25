@@ -553,6 +553,38 @@ import Testing
         }
     }
 
+    @Test func takesTheEncodingOffAResponseToHEADThatAScriptGivesABody() async throws {
+        // The server answers a HEAD with a packed 304 that has no length. A script that makes it a
+        // 200 with a body of its own sends that body's length without the server's encoding; one
+        // that changes only the status keeps the server's empty body and its encoding. A GET on the
+        // same connection still works after either.
+        let cases: [(script: String, encoding: [String], length: [String])] = [
+            ("function onResponse(r) { r.status = 200; r.body = 'hi' }", [], ["2"]),
+            ("function onResponse(r) { r.status = 200 }", ["gzip"], ["0"]),
+        ]
+        for (script, encoding, length) in cases {
+            try await withHarness { harness in
+                harness.proxy.setRules(
+                    rules(
+                        Rule(
+                            name: "Script", match: RequestMatch(path: "/gzipped"),
+                            action: .script(Script(code: script)))))
+                let (head, get) = try await withProxyConnection(port: harness.proxyPort) { app in
+                    (
+                        try await app.send(
+                            .HEAD, "\(harness.originURL)/gzipped", headers: ["If-None-Match": "\"hello\""]),
+                        try await app.send(.GET, "\(harness.originURL)/hello")
+                    )
+                }
+                #expect(head.status == 200)
+                #expect(head.headers["Content-Encoding"] == encoding)
+                #expect(head.headers["Content-Length"] == length)
+                #expect(head.data.isEmpty)
+                #expect(get.body == "hello")
+            }
+        }
+    }
+
     @Test func cancelsARequestAtABreakpoint() async throws {
         try await withHarness { harness in
             harness.proxy.setRules(
