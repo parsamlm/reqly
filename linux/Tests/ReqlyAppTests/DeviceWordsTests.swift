@@ -92,19 +92,21 @@ import Testing
         // Every app's words, the same as the Mac's and Windows'.
         let words = [
             AndroidAppWords.intro, AndroidAppWords.configTitle, AndroidAppWords.config, AndroidAppWords.manifestTitle,
-            AndroidAppWords.manifest, AndroidAppWords.runTitle, AndroidAppWords.run, AndroidAppWords.existingConfig,
-            AndroidAppWords.releaseTitle, AndroidAppWords.release, AndroidAppWords.pins, AndroidAppWords.more,
+            AndroidAppWords.manifest, AndroidAppWords.cleartext, AndroidAppWords.runTitle, AndroidAppWords.run,
+            AndroidAppWords.existingConfig, AndroidAppWords.releaseTitle, AndroidAppWords.release, AndroidAppWords.pins,
+            AndroidAppWords.more,
         ].map(AndroidAppWords.plain)
         #expect(
             words == [
-                "Since Android 7, apps trust only the system's certificates. Your app's debug builds can trust Reqly's too, with a network security config. Release builds stay as they are.",
+                "Since Android 7, apps trust only the system's certificates. Your app's debug builds can trust Reqly's too, with a network security config. Release builds go on trusting only the system's.",
                 "Add the Config",
                 "Save this in your app's resources as res/xml/network_security_config.xml, such as in app/src/main/res/xml.",
                 "Name It in the Manifest",
                 "In AndroidManifest.xml, add this to the <application> element:",
+                "Once your app has a network security config, Android ignores the manifest's android:usesCleartextTraffic. If your app sends plain HTTP, as React Native's debug builds do to Metro, allow it in the config instead: More on reqly.net says how.",
                 "Run a Debug Build",
-                "Install Reqly's certificate on the device or emulator and point it at Reqly, then run your app's debug build.",
-                #"If your app has a network security config already, add <certificates src="user" /> to the trust anchors of its <debug-overrides>."#,
+                "Install Reqly's certificate on the device or emulator and point it at Reqly, then run your app's debug build. Its HTTPS requests to the hosts you decrypt then show up in Reqly, decrypted.",
+                #"If your app has a network security config already, add <certificates src="user" /> to the trust anchors of its <debug-overrides>. If it has no <debug-overrides>, add the one above."#,
                 "Release Builds Too",
                 "To trust Reqly's certificate in release builds as well, use this config instead. Anyone who installs a certificate could then read your app's HTTPS, so keep it out of the builds you publish.",
                 "Pins your app checks in its own code, such as with OkHttp's CertificatePinner, still apply. Flutter's HTTP client uses neither Android's proxy setting nor these certificates.",
@@ -121,7 +123,7 @@ import Testing
         // The code on one line: no-break spaces, and a word joiner after each hyphen.
         #expect(
             AndroidAppWords.markup(AndroidAppWords.existingConfig)
-                == "If your app has a network security config already, add <tt>&lt;certificates\u{00A0}src=\"user\"\u{00A0}/&gt;</tt> to the trust anchors of its <tt>&lt;debug-\u{2060}overrides&gt;</tt>."
+                == "If your app has a network security config already, add <tt>&lt;certificates\u{00A0}src=\"user\"\u{00A0}/&gt;</tt> to the trust anchors of its <tt>&lt;debug-\u{2060}overrides&gt;</tt>. If it has no <tt>&lt;debug-\u{2060}overrides&gt;</tt>, add the one above."
         )
         #expect(AndroidAppWords.markup("Fish & chips, <b>") == "Fish &amp; chips, &lt;b&gt;")
         #expect(AndroidAppWords.markup("Run `a b-c` now") == "Run <tt>a\u{00A0}b-\u{2060}c</tt> now")
@@ -129,7 +131,7 @@ import Testing
         // As the label shows it: no backticks, and the code on one line.
         #expect(
             AndroidAppWords.shown(AndroidAppWords.existingConfig)
-                == "If your app has a network security config already, add <certificates\u{00A0}src=\"user\"\u{00A0}/> to the trust anchors of its <debug-\u{2060}overrides>."
+                == "If your app has a network security config already, add <certificates\u{00A0}src=\"user\"\u{00A0}/> to the trust anchors of its <debug-\u{2060}overrides>. If it has no <debug-\u{2060}overrides>, add the one above."
         )
         #expect(AndroidAppWords.shown(AndroidAppWords.config) == AndroidAppWords.plain(AndroidAppWords.config))
         #expect(
@@ -144,7 +146,7 @@ import Testing
             snippets.map(\.text) == [
                 AndroidAppConfig.debugBuilds, AndroidAppConfig.manifestAttribute, AndroidAppConfig.allBuilds,
             ])
-        #expect(snippets.map(\.name) == ["network_security_config.xml", "Manifest Attribute", "Release Builds Config"])
+        #expect(snippets.map(\.name) == ["network_security_config.xml", "Manifest attribute", "Release builds config"])
         #expect(
             snippets.map(\.copy) == [
                 "Copy the Config", "Copy the Manifest Attribute", "Copy the Release Builds Config",

@@ -210,9 +210,9 @@ extension SelfCheck {
         let texts = labels.compactMap { string(gtk_label_get_text(cast($0))) }
         let expected = [
             AndroidAppWords.intro, AndroidAppWords.configTitle, AndroidAppWords.config,
-            AndroidAppWords.manifestTitle, AndroidAppWords.manifest, AndroidAppWords.runTitle, AndroidAppWords.run,
-            AndroidAppWords.existingConfig, AndroidAppWords.releaseTitle, AndroidAppWords.release,
-            AndroidAppWords.pins, AndroidAppWords.more,
+            AndroidAppWords.manifestTitle, AndroidAppWords.manifest, AndroidAppWords.cleartext,
+            AndroidAppWords.runTitle, AndroidAppWords.run, AndroidAppWords.existingConfig,
+            AndroidAppWords.releaseTitle, AndroidAppWords.release, AndroidAppWords.pins, AndroidAppWords.more,
         ].map(AndroidAppWords.shown)
         var next = expected.startIndex
         for text in texts where next < expected.endIndex && text == expected[next] {
@@ -325,19 +325,20 @@ extension SelfCheck {
             + "it, and \(release)"
     }
 
-    /// Before Release Builds Too opens: screen readers hear it described by its warning, and
-    /// Run a Debug Build's two paragraphs, which take the focus, as nothing else in that step does.
+    /// Before Release Builds Too opens: screen readers hear it described by its warning, and the
+    /// note under the manifest attribute and Run a Debug Build's two paragraphs take the focus, so
+    /// Tab reaches the words that describe no code.
     private func checkAndroidAppHeardClosed(_ dialog: AndroidAppDialog) async throws -> String {
         let shown = try await androidAppHeard()
         let release = try androidAppReleaseHeard(in: shown, isOpen: false)
-        for words in [AndroidAppWords.run, AndroidAppWords.existingConfig] {
+        for words in [AndroidAppWords.cleartext, AndroidAppWords.run, AndroidAppWords.existingConfig] {
             let label = shown.first { $0.role == "label" && $0.name == AndroidAppWords.shown(words) }
             try require(
                 label?.has("focusable") == true,
                 "screen readers have “\(AndroidAppWords.plain(words))” as \(label?.line ?? "nothing")")
         }
-        return "with Release Builds Too closed, screen readers hear \(release), and Run a Debug Build's two "
-            + "paragraphs, which take the focus"
+        return "with Release Builds Too closed, screen readers hear \(release), and the manifest's note and Run a "
+            + "Debug Build's two paragraphs, which take the focus"
     }
 
     /// What screen readers have of the dialog, the dialog itself first, named by its title.

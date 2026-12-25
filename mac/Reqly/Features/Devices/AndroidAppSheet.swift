@@ -7,8 +7,8 @@ import SwiftUI
 /// emulators pane and the phones pane open it.
 struct AndroidAppSheet: View {
     /// The Devices window is never shorter than this and its toolbar, with room to spare, so the
-    /// sheet always fits in it. The steps scroll, and Run a Debug Build's words show in part at
-    /// the bottom, so it's plain that there's more.
+    /// sheet always fits in it. The steps scroll, the words at the bottom cut off partway, so it's
+    /// plain that there's more.
     static let height: CGFloat = 520
 
     @Environment(\.dismiss) private var dismiss
@@ -57,7 +57,7 @@ private struct AndroidAppSteps: View {
                         .font(.title2)
                         .accessibilityAddTraits(.isHeader)
                     Text(
-                        "Since Android 7, apps trust only the system's certificates. Your app's debug builds can trust Reqly's too, with a network security config. Release builds stay as they are."
+                        "Since Android 7, apps trust only the system's certificates. Your app's debug builds can trust Reqly's too, with a network security config. Release builds go on trusting only the system's."
                     )
                 }
                 step("Add the Config") {
@@ -73,15 +73,20 @@ private struct AndroidAppSteps: View {
                     SnippetBlock(
                         text: AndroidAppConfig.manifestAttribute, name: "Manifest attribute",
                         copyTitle: "Copy the Manifest Attribute")
+                    Text(
+                        "Once your app has a network security config, Android ignores the manifest's \(code("android:usesCleartextTraffic")). If your app sends plain HTTP, as React Native's debug builds do to Metro, allow it in the config instead: More on reqly.net says how."
+                    )
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
                 }
                 step("Run a Debug Build") {
                     Text(
-                        "Install Reqly's certificate on the device or emulator and point it at Reqly, then run your app's debug build."
+                        "Install Reqly's certificate on the device or emulator and point it at Reqly, then run your app's debug build. Its HTTPS requests to the hosts you decrypt then show up in Reqly, decrypted."
                     )
                 }
                 Label {
                     Text(
-                        "If your app has a network security config already, add \(code(AndroidAppConfig.userCertificates)) to the trust anchors of its \(code("<debug-overrides>"))."
+                        "If your app has a network security config already, add \(code(AndroidAppConfig.userCertificates)) to the trust anchors of its \(code("<debug-overrides>")). If it has no \(code("<debug-overrides>")), add the one above."
                     )
                 } icon: {
                     Image(systemName: "info.circle")

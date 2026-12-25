@@ -150,17 +150,20 @@ enum AndroidAppWords {
     static let phonesLine = "Your own Android app's debug builds can trust Reqly's certificate too."
 
     static let intro =
-        "Since Android 7, apps trust only the system's certificates. Your app's debug builds can trust Reqly's too, with a network security config. Release builds stay as they are."
+        "Since Android 7, apps trust only the system's certificates. Your app's debug builds can trust Reqly's too, with a network security config. Release builds go on trusting only the system's."
     static let configTitle = "Add the Config"
     static let config =
         "Save this in your app's resources as `\(AndroidAppConfig.path)`, such as in `app/src/main/res/xml`."
     static let manifestTitle = "Name It in the Manifest"
     static let manifest = "In `AndroidManifest.xml`, add this to the `<application>` element:"
+    /// Under the attribute: what Android ignores once the app has a config.
+    static let cleartext =
+        "Once your app has a network security config, Android ignores the manifest's `android:usesCleartextTraffic`. If your app sends plain HTTP, as React Native's debug builds do to Metro, allow it in the config instead: More on reqly.net says how."
     static let runTitle = "Run a Debug Build"
     static let run =
-        "Install Reqly's certificate on the device or emulator and point it at Reqly, then run your app's debug build."
+        "Install Reqly's certificate on the device or emulator and point it at Reqly, then run your app's debug build. Its HTTPS requests to the hosts you decrypt then show up in Reqly, decrypted."
     static let existingConfig =
-        "If your app has a network security config already, add `\(AndroidAppConfig.userCertificates)` to the trust anchors of its `<debug-overrides>`."
+        "If your app has a network security config already, add `\(AndroidAppConfig.userCertificates)` to the trust anchors of its `<debug-overrides>`. If it has no `<debug-overrides>`, add the one above."
     static let releaseTitle = "Release Builds Too"
     static let release =
         "To trust Reqly's certificate in release builds as well, use this config instead. Anyone who installs a certificate could then read your app's HTTPS, so keep it out of the builds you publish."
@@ -185,8 +188,8 @@ enum AndroidAppWords {
         var name: String {
             switch self {
             case .config: AndroidAppConfig.path.split(separator: "/").last.map(String.init) ?? AndroidAppConfig.path
-            case .manifestAttribute: "Manifest Attribute"
-            case .releaseBuilds: "Release Builds Config"
+            case .manifestAttribute: "Manifest attribute"
+            case .releaseBuilds: "Release builds config"
             }
         }
 

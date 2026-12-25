@@ -7,10 +7,10 @@ import GtkBinding
 /// page: how your own Android app's debug builds trust Reqly's certificate, as the Mac's sheet and
 /// Windows' dialog say it. An AdwDialog over the Devices window, its page in order: what Android
 /// trusts; Add the Config, with the debug builds' network security config; Name It in the
-/// Manifest, with the attribute; Run a Debug Build, and what an app with a config of its own adds;
-/// Release Builds Too, an expander row closed at first, with the config for every build and its
-/// warning; and what no config changes, with More on reqly.net. Its words are
-/// ``AndroidAppWords``'.
+/// Manifest, with the attribute and what Android ignores then; Run a Debug Build, and what an app
+/// with a config of its own adds; Release Builds Too, an expander row closed at first, with the
+/// config for every build and its warning; and what no config changes, with More on reqly.net.
+/// Its words are ``AndroidAppWords``'.
 ///
 /// Each snippet is the core's own, in a code view colored as a body's XML is, which keeps its
 /// lines whole and scrolls sideways where the dialog is narrow, with Copy beside it, which copies
@@ -92,6 +92,12 @@ final class AndroidAppDialog {
         adw_preferences_group_add(cast(manifest), addIt)
         adw_preferences_group_add(cast(manifest), lines[.manifestAttribute]!)
         setAccessibleRelation(codes[.manifestAttribute]!.view, GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, [addIt])
+        // A note on what follows from the attribute, after it, which Tab goes to, as Run a Debug
+        // Build's paragraphs.
+        let cleartext = Self.paragraph(AndroidAppWords.cleartext, selectable: true)
+        gtk_widget_add_css_class(cleartext, "dim-label")
+        gtk_widget_set_margin_top(cleartext, 8)
+        adw_preferences_group_add(cast(manifest), cleartext)
 
         let run = Self.group(AndroidAppWords.runTitle)
         adw_preferences_group_add(cast(run), Self.paragraph(AndroidAppWords.run, selectable: true))

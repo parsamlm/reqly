@@ -35,7 +35,7 @@ public sealed class AndroidAppDialog
     public AndroidAppDialog(XamlRoot root, Action<string> copy)
     {
         this.copy = copy;
-        content.Children.Add(Paragraph("Since Android 7, apps trust only the system's certificates. Your app's debug builds can trust Reqly's too, with a network security config. Release builds stay as they are."));
+        content.Children.Add(Paragraph("Since Android 7, apps trust only the system's certificates. Your app's debug builds can trust Reqly's too, with a network security config. Release builds go on trusting only the system's."));
 
         content.Children.Add(Heading("Add the config"));
         content.Children.Add(Paragraph($"Save this in your app's resources as `{AndroidAppConfig.Path}`, such as in `app/src/main/res/xml`."));
@@ -44,11 +44,14 @@ public sealed class AndroidAppDialog
         content.Children.Add(Heading("Name it in the manifest"));
         content.Children.Add(Paragraph("In `AndroidManifest.xml`, add this to the `<application>` element:"));
         content.Children.Add(Code(AndroidAppConfig.ManifestAttribute, "Manifest attribute", "Copy the manifest attribute"));
+        content.Children.Add(Paragraph(
+            "Once your app has a network security config, Android ignores the manifest's `android:usesCleartextTraffic`. If your app sends plain HTTP, as React Native's debug builds do to Metro, allow it in the config instead: More on reqly.net says how.",
+            secondary: true));
 
         content.Children.Add(Heading("Run a debug build"));
-        content.Children.Add(Paragraph("Install Reqly's certificate on the device or emulator and point it at Reqly, then run your app's debug build."));
+        content.Children.Add(Paragraph("Install Reqly's certificate on the device or emulator and point it at Reqly, then run your app's debug build. Its HTTPS requests to the hosts you decrypt then show up in Reqly, decrypted."));
         content.Children.Add(Paragraph(
-            $"If your app has a network security config already, add `{AndroidAppConfig.UserCertificates}` to the trust anchors of its `<debug-overrides>`.",
+            $"If your app has a network security config already, add `{AndroidAppConfig.UserCertificates}` to the trust anchors of its `<debug-overrides>`. If it has no `<debug-overrides>`, add the one above.",
             secondary: true));
 
         // The config that trusts Reqly's certificate in every build, closed at first, as it's for
