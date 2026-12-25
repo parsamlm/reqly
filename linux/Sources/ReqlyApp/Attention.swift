@@ -164,12 +164,17 @@ extension App {
     /// Gets your attention for `attention`, as ``AttentionWay`` says for `activeWindow`, the Reqly
     /// window that's active, or none: a toast in the live window or a file's, or in one of the
     /// windows that belong to the live window, each of which has a toast overlay, or in the dialog
-    /// over it, which hides what it shows, and once the dialog closes, again where you are then:
-    /// see ``SecondaryWindow/toastPlace``. Where no toast could show, a notification, so it's never
-    /// lost. Says which way it took, for the self-check.
+    /// over it, and once the dialog closes, again where you are then: see
+    /// ``toastPlace(in:toasts:)``. A dialog over one of the live window's own windows hides what it
+    /// shows; the live window still shows it under a dialog, as the Mac's window does under a
+    /// sheet. Where no toast could show, a notification, so it's never lost. Says which way it
+    /// took, for the self-check.
     @discardableResult
     func getAttention(_ attention: Attention, activeWindow: Widget?) -> AttentionWay {
         let showsIt = activeWindow.map { active -> Bool in
+            // Under a dialog too: the row it selects, and its banner or its paused editor, show
+            // behind the dialog, are said as they show, and stay once it closes, where a toast in
+            // the dialog would go after its 5 s.
             if let liveWindow, active == liveWindow.window {
                 return liveWindow.shows(attention)
             }
@@ -184,24 +189,25 @@ extension App {
         case .toast:
             guard let active = activeWindow else { break }
             let show: @MainActor () -> Void = { [weak self] in self?.show(attention) }
-            let toast: OpaquePointer? =
+            // Its toast overlay: the live window's or a file's, while it's open, or that of one of
+            // the live window's own windows.
+            let toasts: Widget? =
                 if let window = ([liveWindow].compactMap { $0 } + fileWindows).first(where: { $0.window == active }) {
-                    window.toast(attention.title, button: attention.button, isUrgent: true, onButton: show)
-                } else if let secondary = secondaries.first(where: { $0.window == active }) {
-                    secondary.toastPlace.flatMap { place in
-                        DetailsBlocks.toast(
-                            attention.title, from: place, button: attention.button, isUrgent: true, onButton: show)
-                    }
+                    window.isClosed ? nil : window.toasts
                 } else {
-                    nil
+                    secondaries.first { $0.window == active }?.toasts
                 }
+            let toast = toasts.flatMap { toastPlace(in: active, toasts: $0) }.flatMap { place in
+                DetailsBlocks.toast(
+                    attention.title, from: place, button: attention.button, isUrgent: true, onButton: show)
+            }
             guard let toast else {
                 way = .notification
                 sendNotification(attention)
                 break
             }
             keepToast(toast, for: attention.id)
-            if let dialog = visibleDialog(over: active), secondaries.contains(where: { $0.window == active }) {
+            if let dialog = visibleDialog(over: active) {
                 sayAgain(attention, as: dialog, closes: toast)
             }
         case .nothing:
@@ -225,7 +231,7 @@ extension App {
         getAttention(attention, activeWindow: activeReqlyWindow)
     }
 
-    /// Once `dialog`, over a window of the live window's, closes, with `toast` in it, which says
+    /// Once `dialog`, over the window you're in, closes, with `toast` in it, which says
     /// `attention`, gets your attention for it again where you are then, unless it's answered by
     /// then: the toast would go with the dialog, or stay out of sight in it until it shows again,
     /// as Your Android App… does, while what it says still waits for you. Not once the toast has

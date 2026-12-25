@@ -20,20 +20,21 @@ protocol SecondaryWindow: AnyObject {
     var toasts: Widget { get }
 }
 
-extension SecondaryWindow {
-    /// Where what needs you shows as a toast while it's the window you're in: in its toast overlay,
-    /// or, while a dialog shows over it, in the dialog's own toasts, as a toast under the dialog is
-    /// out of reach of the keyboard and of screen readers until the dialog closes. Those of a
-    /// preferences dialog, as Keyboard Shortcuts is before libadwaita 1.8, and the toast overlay in
-    /// any other, as a rule's editor and Your Android App… have. None in a dialog without one, such
-    /// as libadwaita's own Keyboard Shortcuts or a body shown whole: a notification says it then.
-    var toastPlace: Widget? {
-        guard let dialog = visibleDialog(over: window) else { return toasts }
-        if g_type_check_instance_is_a(cast(dialog), adw_preferences_dialog_get_type()) != 0 {
-            return dialog
-        }
-        return firstWidget(under: dialog, of: adw_toast_overlay_get_type())
+/// Where what needs you shows as a toast while `window` is the window you're in, the live window,
+/// a file's or one of the live window's own: in `toasts`, its toast overlay, or, while a dialog
+/// shows over it, in the dialog's own toasts, as a toast under the dialog is out of reach of the
+/// keyboard and of screen readers until the dialog closes. Those of a preferences dialog, as
+/// Settings and Keyboard Shortcuts before libadwaita 1.8 are, and the toast overlay in any other,
+/// as About, a rule's editor and Your Android App… have. None in a dialog without one, such as
+/// libadwaita's own Keyboard Shortcuts, Export as HAR… or a body shown whole: a notification says
+/// it then.
+@MainActor
+func toastPlace(in window: Widget, toasts: Widget) -> Widget? {
+    guard let dialog = visibleDialog(over: window) else { return toasts }
+    if g_type_check_instance_is_a(cast(dialog), adw_preferences_dialog_get_type()) != 0 {
+        return dialog
     }
+    return firstWidget(under: dialog, of: adw_toast_overlay_get_type())
 }
 
 /// The first widget of `type` under `widget`, depth first.
