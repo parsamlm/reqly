@@ -317,6 +317,35 @@ import Testing
         }
     }
 
+    @Test func framesAResponseYouGiveAStatusWithNoBody() async throws {
+        try await withDecryptingHarness { harness in
+            harness.proxy.setRules(
+                rules(Rule(name: "Hold", match: RequestMatch(path: "/hello"), action: .breakpoint(.response))))
+            // HTTP/2 checks a response's length against its body, unless the response is to HEAD
+            // or a 304.
+            let multiplexer = try await harness.openSecureConnection(inside: .http2)
+            var responses: [TestResponse] = []
+            for (held, status, reason) in [(1, "204", "No Content"), (2, "304", "Not Modified")] {
+                async let response = sendOverStream(multiplexer, .GET, "/hello", authority: harness.origin.authority)
+                let events = try await harness.log.wait { $0.compactMap(\.paused).count == held }
+                let (exchange, message) = try #require(events.compactMap(\.paused).last)
+                var edit = PausedEdit(message, breakpoint: "Hold")
+                (edit.status, edit.reason) = (status, reason)
+                harness.proxy.decide(exchange, .resume(try edit.edited()))
+                responses.append(try await response)
+            }
+            #expect(responses.map(\.status) == [204, 304])
+            #expect(responses.map(\.data.isEmpty) == [true, true])
+            // A 204 never has a length. A 304 keeps the one its body had.
+            #expect(responses[0].headers["Content-Length"].isEmpty)
+            let later = try await harness.log.wait { $0.filter(\.isResponseEnd).count == 2 }
+            #expect(later.compactMap(\.responseHead).map { $0.headers["Content-Length"] } == [nil, "5"])
+            try await Task.sleep(for: .milliseconds(100))
+            let events = try await harness.log.wait { _ in true }
+            #expect(events.compactMap(\.failure).isEmpty)
+        }
+    }
+
     @Test func cancelsARequestAtABreakpoint() async throws {
         try await withHarness { harness in
             harness.proxy.setRules(

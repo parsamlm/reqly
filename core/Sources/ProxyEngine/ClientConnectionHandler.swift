@@ -1211,17 +1211,21 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         }
     }
 
-    /// Sends a whole response to the app, framed for its body as it is now. A response with no
-    /// body, to HEAD or with a status such as 304, keeps the server's Content-Length.
+    /// Sends a whole response to the app, framed for its body as it is now. A response to HEAD or
+    /// a 304 has no body, so it keeps the server's Content-Length.
     private func deliver(_ head: HTTPResponseHead, body: Data, trailers: HTTPHeaders?, context: ChannelHandlerContext) {
         guard case .forwarding(var forwarding) = state else { return }
         var head = head
-        let statusHasBody =
-            !(100..<200).contains(head.status.code) && head.status.code != 204 && head.status.code != 304
+        let code = head.status.code
+        let hasNoLength = (100..<200).contains(code) || code == 204
+        let statusHasBody = !hasNoLength && code != 304
         let hasBody = statusHasBody && !forwarding.appAskedForHead
         head.headers.remove(name: "Transfer-Encoding")
-        // A response to HEAD without a length would go to the app as chunked, so it gets one.
-        if hasBody || (statusHasBody && !head.headers.contains(name: "Content-Length")) {
+        if hasNoLength {
+            // A 1xx or a 204 never has a length, and an HTTP/2 app ends the stream over one.
+            head.headers.remove(name: "Content-Length")
+        } else if hasBody || (statusHasBody && !head.headers.contains(name: "Content-Length")) {
+            // A response to HEAD without a length would go to the app as chunked, so it gets one.
             head.headers.replaceOrAdd(name: "Content-Length", value: String(body.count))
         }
         forwarding.responseStarted = true

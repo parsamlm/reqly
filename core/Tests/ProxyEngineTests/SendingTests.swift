@@ -189,6 +189,37 @@ import Testing
         }
     }
 
+    @Test func recordsTheFramingOfAResponseWithNoBodyAtABreakpoint() async throws {
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                RuleSet(
+                    rules: [Rule(name: "Hold", match: RequestMatch(), action: .breakpoint(.response))],
+                    kindsOn: [.breakpoint]))
+            // Sends a request, and goes on from its paused response with the status `status`, if
+            // there is one.
+            func recorded(_ method: String, _ path: String, as status: String? = nil) async throws -> ResponseHead {
+                let ids = harness.proxy.send(
+                    OutgoingRequest(method: method, url: try #require(URL(string: "\(harness.originURL)\(path)"))))
+                let held = try await harness.log.wait { $0.contains { $0.paused?.0 == ids.exchange } }
+                let message = try #require(held.compactMap(\.paused).first { $0.0 == ids.exchange }?.1)
+                var edit = PausedEdit(message, breakpoint: "Hold")
+                if let status {
+                    edit.status = status
+                }
+                harness.proxy.decide(ids.exchange, .resume(try edit.edited()))
+                let events = try await harness.log.wait(until: closed(ids.connection))
+                    .filter { $0.exchange == ids.exchange }
+                #expect(events.compactMap(\.failure).isEmpty)
+                return try #require(events.compactMap(\.responseHead).first)
+            }
+            // A 204 never has a length. A 304 keeps the one its body had.
+            let noContent = try await recorded("GET", "/hello", as: "204")
+            #expect(noContent.headers["Content-Length"] == nil)
+            let notModified = try await recorded("GET", "/hello", as: "304")
+            #expect(notModified.headers["Content-Length"] == "5")
+        }
+    }
+
     @Test func cancelsAResponseAtABreakpoint() async throws {
         try await withHarness { harness in
             harness.proxy.setRules(

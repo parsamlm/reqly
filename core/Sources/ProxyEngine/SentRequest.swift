@@ -376,18 +376,20 @@ final class SentExchange {
         }
     }
 
-    /// Records a whole response, framed for its body as it is now. A response with no body, to
-    /// HEAD or with a status such as 304, keeps the server's Content-Length.
+    /// Records a whole response, framed for its body as it is now. A response to HEAD or a 304 has
+    /// no body, so it keeps the server's Content-Length.
     private func deliver(_ head: HTTPResponseHead, body: Data) {
         guard !isFinished else { return }
         var head = head
+        let code = head.status.code
+        let hasNoLength = (100..<200).contains(code) || code == 204
+        let hasBody = !askedForHead && !hasNoLength && code != 304
         head.headers.remove(name: "Transfer-Encoding")
-        let hasBody =
-            !askedForHead && !(100..<200).contains(head.status.code) && head.status.code != 204
-            && head.status.code != 304
-        if hasBody {
+        if hasNoLength {
+            // A 1xx or a 204 never has a length.
             head.headers.remove(name: "Content-Length")
-            head.headers.add(name: "Content-Length", value: String(body.count))
+        } else if hasBody {
+            head.headers.replaceOrAdd(name: "Content-Length", value: String(body.count))
         }
         engine.emit(.responseHead(exchange, ResponseHead(head), at: Date()))
         if hasBody, !body.isEmpty {
