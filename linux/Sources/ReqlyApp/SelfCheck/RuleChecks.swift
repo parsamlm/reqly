@@ -256,10 +256,11 @@ extension SelfCheck {
     /// to from `before` and leaves for what follows the group with that row chosen, `after`, and
     /// Shift+Tab back; Down and Up choose the row after or before, with the focus, and stay at the
     /// ends rather than leave the group, Home and End choose the first and the last, and the
-    /// list's other keys, such as Page Down, leave the focus on the chosen row, as they do in
-    /// `after` when it's a row of the same list, such as Block's Status, or put it there; a click on
-    /// a row or its check chooses the row, with the focus. Ends with the first row chosen and the
-    /// focus back where it was, and gives what it did, for a note.
+    /// list's other keys, such as Page Down, leave the focus on the chosen row; in `after`, when
+    /// it's a row of the same list, such as Block's Status, the list's Down keys leave the focus
+    /// there, and its Up keys put it on the chosen row, through no other; a click on a row or its
+    /// check chooses the row, with the focus. Ends with the first row chosen and the focus back
+    /// where it was, and gives what it did, for a note.
     func requireChoiceKeys(
         _ rows: [Widget], checks: [Widget], before: Widget, after: (Int) -> Widget, in window: Widget
     ) async throws -> String {
@@ -270,10 +271,12 @@ extension SelfCheck {
         let chosen = { checks.firstIndex { gtk_check_button_get_active(cast($0)) != 0 } }
         let title = { (index: Int) in string(adw_preferences_row_get_title(cast(rows[index]))) ?? "" }
         // Where the focus is, and what's chosen, for a failure.
-        func state() -> String {
+        func place() -> String {
             let row = focus().flatMap { focus in rows.firstIndex { isIn(focus, $0) } }
-            let place = row.map { "“\(title($0))”" } ?? focus().map { typeName(raw($0)) } ?? "nothing"
-            return "\(place), with “\(chosen().map(title) ?? "none")” chosen"
+            return row.map { "“\(title($0))”" } ?? focus().map { typeName(raw($0)) } ?? "nothing"
+        }
+        func state() -> String {
+            "\(place()), with “\(chosen().map(title) ?? "none")” chosen"
         }
         func expect(_ what: String, _ condition: () -> Bool) async throws {
             do {
@@ -341,33 +344,43 @@ extension SelfCheck {
                 focus() == rows[0] && chosen() == 0, "\(keys) on “\(title(0))”, chosen, went to \(state())")
         }
         // From a row past the group in the same list, such as Block's Status, the list's keys that
-        // the row doesn't take go from the chosen row, where the list's cursor stays as Tab leaves
-        // the group, and the one after it isn't chosen: the focus stays there, or goes back to the
-        // chosen row.
+        // the row doesn't take would go from the chosen row, where the list's cursor stays as Tab
+        // leaves the group: the Down ones do nothing there, rather than take the focus up through
+        // the row after the chosen one, and the Up ones go up to the chosen row, through no other.
         var pastNote = ""
         let past = after(0)
         if let list = gtk_widget_get_parent(rows[0]), gtk_widget_get_parent(past) == list {
             let isRow = g_type_check_instance_is_a(cast(past), adw_preferences_row_get_type()) != 0
             let name = (isRow ? string(adw_preferences_row_get_title(cast(past))) : nil) ?? typeName(raw(past))
-            let fromPast: [(String, () throws -> Void)] = [
-                ("Ctrl+Down", { try FakeInput.press("Control_L", "Down", in: window) }),
-                ("Shift+Down", { try FakeInput.press("Shift_L", "Down", in: window) }),
-                ("Ctrl+Shift+Down", { try FakeInput.press("Control_L", "Shift_L", "Down", in: window) }),
-                ("Shift+Page Down", { try FakeInput.press("Shift_L", "Next", in: window) }),
-                ("Ctrl+Up", { try FakeInput.press("Control_L", "Up", in: window) }),
+            let unchosen = rows.indices.dropFirst().map { "“\(title($0))”" }
+            let fromPast: [(keys: String, isDown: Bool, press: () throws -> Void)] = [
+                ("Ctrl+Down", true, { try FakeInput.press("Control_L", "Down", in: window) }),
+                ("Shift+Down", true, { try FakeInput.press("Shift_L", "Down", in: window) }),
+                ("Ctrl+Shift+Down", true, { try FakeInput.press("Control_L", "Shift_L", "Down", in: window) }),
+                ("Ctrl+Down on the keypad", true, { try FakeInput.press("Control_L", "KP_Down", in: window) }),
+                ("Shift+Page Down", true, { try FakeInput.press("Shift_L", "Next", in: window) }),
+                ("Ctrl+Shift+Page Down", true, { try FakeInput.press("Control_L", "Shift_L", "Next", in: window) }),
+                ("Shift+Page Down on the keypad", true, { try FakeInput.press("Shift_L", "KP_Next", in: window) }),
+                ("Ctrl+Up", false, { try FakeInput.press("Control_L", "Up", in: window) }),
             ]
-            for (keys, press) in fromPast {
+            for (keys, isDown, press) in fromPast {
                 gtk_widget_grab_focus(rows[0])
                 try await expect("the focus to go to “\(title(0))”") { focus() == rows[0] }
                 try FakeInput.press("Tab", in: window)
                 try await expect("Tab to go on to \(name) from “\(title(0))”") { has(past) }
+                var went: [String] = []
+                let watch = connect(window, "notify::focus-widget") { went.append(place()) }
                 try press()
                 await settle(window)
+                g_signal_handler_disconnect(raw(window), watch)
+                let isUp = (has(past) || focus() == rows[0]) && !went.contains(where: unchosen.contains)
+                let isRight = isDown ? has(past) && went.isEmpty : isUp
                 try require(
-                    (has(past) || focus() == rows[0]) && chosen() == 0,
-                    "\(keys) in \(name), with “\(title(0))” chosen, went to \(state())")
+                    isRight && chosen() == 0,
+                    "\(keys) in \(name), with “\(title(0))” chosen, moved the focus to "
+                        + (went.isEmpty ? "nothing" : went.joined(separator: ", then ")) + ", ending on \(state())")
             }
-            pastNote = ", nor do the list's keys in \(name)"
+            pastNote = ", nor do the list's keys in \(name), where the Down ones do nothing"
         }
         // A click on a row's check chooses the row, and the focus goes with it, as it would to one
         // of GTK's own radio buttons, and so does a click on the row.
