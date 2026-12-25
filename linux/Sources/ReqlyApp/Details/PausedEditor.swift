@@ -52,9 +52,10 @@ final class PausedEditor: PausedEditing {
     private var redrawsOnLeaving = false
     private var hasFocus = false
     /// Whether the focus that leaves the editor comes back to a widget in it, as the pane gives it
-    /// back once its tabs have moved.
+    /// back once its tabs have moved, or a breakpoint of its window's has changed.
     private let focusComesBack: (Widget) -> Bool
-    /// Whether the focus left the editor only as the pane's tabs moved, to come back.
+    /// Whether the focus left the editor only as the pane's tabs moved, or a breakpoint of its
+    /// window's changed, to come back.
     private var leftAsTabsMoved = false
     private var editsObserver: Int?
     private var appObserver: Int?
@@ -80,7 +81,8 @@ final class PausedEditor: PausedEditing {
     }
 
     /// The editor of `id`, held in `model`, the live session, or none once it isn't held. The pane
-    /// says whether a focus that leaves a widget comes back to it, as its tabs move.
+    /// says whether a focus that leaves a widget comes back to it, as its tabs move, or a
+    /// breakpoint of its window's changes.
     init?(id: ExchangeID, model: SessionModel, focusComesBack: @escaping (Widget) -> Bool = { _ in false }) {
         guard model.isLive, let draft = model.app.pausedEdits.draft(id, in: model.app) else { return nil }
         self.id = id
@@ -421,9 +423,10 @@ final class PausedEditor: PausedEditing {
         }
         gtk_widget_add_controller(widget, keys)
 
-        // While the focus is in it, what another editor changes waits. As the pane's tabs move, GTK
-        // and libadwaita take the focus out of the editor for a frame, and the pane gives it back,
-        // so it waits on, as showing it could take away the row the focus goes back to.
+        // While the focus is in it, what another editor changes waits. As the pane's tabs move, or
+        // a breakpoint of its window's changes, GTK and libadwaita take the focus out of the editor
+        // for a frame, and the pane gives it back, so it waits on, as showing it could take away
+        // the row the focus goes back to.
         let focus = gtk_event_controller_focus_new()!
         connect(focus, "enter") { [weak self] in self?.hasFocus = true }
         connect(focus, "leave") { [weak self] in
@@ -484,10 +487,11 @@ final class PausedEditor: PausedEditing {
         }
     }
 
-    /// The pane's wait to give the focus back as its tabs moved is over: unless the focus came back
-    /// to the editor, it has left it.
+    /// One of the pane's waits to give the focus back, as its tabs moved or a breakpoint of its
+    /// window's changed, is over: unless the focus came back to the editor, or another wait is
+    /// still to give it back, it has left it.
     func focusWaitEnded() {
-        guard leftAsTabsMoved else { return }
+        guard leftAsTabsMoved, !focusComesBack(widget) else { return }
         leftAsTabsMoved = false
         let focus = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
         if let focus, focus == widget || gtk_widget_is_ancestor(focus, widget) != 0 {

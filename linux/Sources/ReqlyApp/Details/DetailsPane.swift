@@ -153,8 +153,9 @@ final class DetailsPane {
     /// The request the comment field's words are about, and whether it has the focus.
     private var commentOf: ExchangeID?
     private var isInComment = false
-    /// Whether the focus left the comment field only as the tabs moved, to have it back once the
-    /// pane shows what it holds again, so you're still writing.
+    /// Whether the focus left the comment field only as the tabs moved, or a breakpoint of the
+    /// window's changed, to have it back once the pane shows what it holds again, so you're still
+    /// writing.
     private var commentLeftAsTabsMoved = false
     /// The menu's entries as they read now, so each changes only when its words do.
     private var menuEntries = ["Pin Request", "Add Comment…", ""]
@@ -173,9 +174,9 @@ final class DetailsPane {
     /// How many times the tabs moved between the header bar and the bottom of the pages, so a wait
     /// for them to show ends once they move again.
     private var tabMoves = 0
-    /// Gives the focus back to the widget in the pane that had it, rather than a tab, as the tabs
-    /// move: see tabsMoved().
-    private var keptFocus: BreakpointFocus?
+    /// Give the focus back to the widget in the pane that had it, rather than a tab, as the tabs
+    /// move, and as the window's own breakpoints change: see tabsMoved() and keepFocus(in:).
+    private var keptFocus: [BreakpointFocus] = []
     /// What the pane hears from its session and HTTPS, until it goes, as a composer's does before
     /// the live session.
     private var listener: Int?
@@ -330,22 +331,7 @@ final class DetailsPane {
         // The tabs move as the breakpoint's setters show and hide them.
         connect(switcher, "notify::visible") { [weak self] in self?.tabsMoved() }
         connect(switcherBar, "notify::reveal") { [weak self] in self?.tabsMoved() }
-        keptFocus = BreakpointFocus(widget) { [weak self] focus in
-            guard let self else { return false }
-            return !Self.isInside(focus, switcher) && !Self.isInside(focus, switcherBar)
-        }
-        // What the comment field, the paused editor and a live page do as the focus leaves them
-        // waits while their widget waits to have the focus back, and happens once that wait ends,
-        // if the focus didn't come back.
-        keptFocus?.onEnd = { [weak self] in
-            guard let self else { return }
-            if commentLeftAsTabsMoved {
-                commentLeftAsTabsMoved = false
-                commentLeft()
-            }
-            pausedEditor?.focusWaitEnded()
-            focusMoved()
-        }
+        keepFocus(through: widget)
         listener = model.listen { [weak self] event in
             guard let self, let shown, case .rows(_, _, _, let steps) = event else { return }
             // A live request changes as it goes, and one a filter hides sends no change.
@@ -516,7 +502,7 @@ final class DetailsPane {
             leaving = editor
         }
         var made = false
-        let comesBack: (Widget) -> Bool = { [weak self] in self?.keptFocus?.keeps(in: $0) == true }
+        let comesBack: (Widget) -> Bool = { [weak self] in self?.focusComesBack(to: $0) == true }
         if isHeld, pausedEditor == nil, let id = shown,
             let editor = makePausedEditor(for: id, focusComesBack: comesBack)
         {
@@ -705,7 +691,8 @@ final class DetailsPane {
 
     /// The keyboard's focus moved, as the window hears: a page that waited for it to leave is built
     /// now, and a message's row it left says its place. GTK and libadwaita move the focus out of the
-    /// pane for a frame as the tabs move, and a page whose widget has it again then still waits.
+    /// pane for a frame as the tabs move, or a breakpoint of the window's changes, and a page whose
+    /// widget has it again then still waits.
     func focusMoved() {
         messagesPage?.focusMoved()
         guard let page = waiting else { return }
@@ -715,7 +702,7 @@ final class DetailsPane {
             return
         }
         let focus = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
-        guard focus.map({ gtk_widget_is_ancestor($0, box) == 0 }) ?? true, keptFocus?.keeps(in: box) != true
+        guard focus.map({ gtk_widget_is_ancestor($0, box) == 0 }) ?? true, !focusComesBack(to: box)
         else { return }
         waiting = nil
         refresh(page)
@@ -723,9 +710,10 @@ final class DetailsPane {
 
     /// Builds `page` with `build` from `what`, unless it showed `what` already, or unless it
     /// `waitsForFocus` while the live request it shows has the keyboard's focus in it, or will have
-    /// it again once the pane shows what it holds as the tabs move. Built again for the same
-    /// request, the page stays where it was scrolled to, and the widget in the place of the one that
-    /// had the focus has it. A body's view stays as it was, as `build` puts it back.
+    /// it again once the pane shows what it holds as the tabs move, or as a breakpoint of the
+    /// window's changes. Built again for the same request, the page stays where it was scrolled
+    /// to, and the widget in the place of the one that had the focus has it. A body's view stays as
+    /// it was, as `build` puts it back.
     private func rebuild<What: Hashable>(
         _ page: Page, showing what: What, _ build: (What, Widget) -> Void, _ waitsForFocus: Bool
     ) {
@@ -734,7 +722,7 @@ final class DetailsPane {
         let isSameRequest = built[page] != nil
         let focus = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
         if waitsForFocus, isSameRequest, summary?.state.isFinished == false,
-            focus.map({ gtk_widget_is_ancestor($0, box) != 0 }) == true || keptFocus?.keeps(in: box) == true
+            focus.map({ gtk_widget_is_ancestor($0, box) != 0 }) == true || focusComesBack(to: box)
         {
             waiting = page
             return
@@ -918,14 +906,15 @@ final class DetailsPane {
     /// field, as while the menu Add Comment… came from closes, so you're still writing. So does
     /// leaving it before the request's row is read, as libadwaita gives it the focus it had in
     /// the details as they open over the list, and takes it away: you haven't written in it yet.
-    /// As the tabs move, GTK and libadwaita take the focus out of the field for a frame, and the
-    /// pane gives it back: what leaving does waits till then, and happens only if it didn't.
+    /// As the tabs move, or a breakpoint of the window's changes, GTK and libadwaita take the focus
+    /// out of the field for a frame, and the pane gives it back: what leaving does waits till then,
+    /// and happens only if it didn't.
     private func commentLeft() {
         let focus = gtk_widget_get_root(commentField).flatMap { gtk_root_get_focus($0) }
         if let focus, focus == commentField || gtk_widget_is_ancestor(focus, commentField) != 0 {
             return
         }
-        if keptFocus?.keeps(in: commentField) == true {
+        if focusComesBack(to: commentField) {
             commentLeftAsTabsMoved = true
             return
         }
@@ -1150,6 +1139,45 @@ final class DetailsPane {
             until = deadline
             return now < deadline
         }
+    }
+
+    /// As `window`'s own breakpoints change, the focus in the pane goes back to its widget too, as
+    /// when the tabs move: the window's breakpoint bin hides all it holds for that frame, the pane
+    /// with it. Where the change folds the pane away, as when a composer's response goes under its
+    /// request, the widget doesn't show, and what leaving it does happens once the window shows
+    /// again.
+    func keepFocus(in window: Widget) {
+        guard let content = adw_application_window_get_content(cast(window)), let bin = gtk_widget_get_parent(content),
+            g_type_check_instance_is_a(cast(bin), adw_breakpoint_bin_get_type()) != 0
+        else { return }
+        keepFocus(through: bin)
+    }
+
+    /// Gives the focus in the pane back to its widget, but for a tab's, as `bin`'s breakpoint
+    /// changes. What the comment field, the paused editor and a live page do as the focus leaves
+    /// them waits while their widget waits to have the focus back, and happens once each wait has
+    /// ended, if the focus didn't come back.
+    private func keepFocus(through bin: Widget) {
+        let kept = BreakpointFocus(bin) { [weak self] focus in
+            guard let self else { return false }
+            return Self.isInside(focus, widget) && !Self.isInside(focus, switcher) && !Self.isInside(focus, switcherBar)
+        }
+        kept.onEnd = { [weak self] in
+            guard let self else { return }
+            if commentLeftAsTabsMoved {
+                commentLeftAsTabsMoved = false
+                commentLeft()
+            }
+            pausedEditor?.focusWaitEnded()
+            focusMoved()
+        }
+        keptFocus.append(kept)
+    }
+
+    /// Whether the focus goes back to a widget in `ancestor` once the pane, or its window, shows
+    /// what it holds again.
+    private func focusComesBack(to ancestor: Widget) -> Bool {
+        keptFocus.contains { $0.keeps(in: ancestor) }
     }
 
     /// The tab that's on among `tabs`, the button that takes the focus and shows checked.

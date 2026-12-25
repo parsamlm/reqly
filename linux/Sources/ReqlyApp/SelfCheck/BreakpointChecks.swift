@@ -25,8 +25,9 @@ extension SelfCheck {
     /// composer's response: a header added there shows here, marked "Changed" for screen readers too,
     /// a header removed there goes here, a body typed there shows here once the typing stops, and a
     /// focus on a header's value there stays as its tabs go under its pages at 1000 pixels and back
-    /// at 1180, a header added here meanwhile shown there once the focus leaves; a bad URL's
-    /// problem in both; Continue with Ctrl+Return and an edited URL, and both editors go.
+    /// at 1180, a header added here meanwhile shown there once the focus leaves, and one here as the
+    /// live window's own breakpoints change, beside the list and over it; a bad URL's problem in
+    /// both; Continue with Ctrl+Return and an edited URL, and both editors go.
     /// A held response, its status and body changed; a request and then its response held, the
     /// keyboard's focus going from the request's editor to the response's and on to the page's tab,
     /// and Tab from the heading's last button then reaching the page, going to the editor of one
@@ -271,6 +272,7 @@ extension SelfCheck {
         gtk_text_buffer_set_text(gtk_text_view_get_buffer(cast(otherBody)), "", -1)
         try await until("the body emptied there to empty here", seconds: 3) { live.bodyText == "" }
         try await checkAnEditorsFocusAsTabsMove(composer, live: live, other: other)
+        try await checkAnEditorsFocusAsTheWindowChanges(live: live, other: other)
 
         // A URL that isn't one: both editors say so, and it stays held.
         RulesCheckKit.type("ftp://nowhere", in: live.fieldWidgets.second)
@@ -356,6 +358,117 @@ extension SelfCheck {
         note(
             "held: a focus on a header's value in the composer's editor stays there as its tabs go under its pages at "
                 + "1000 pixels and back at 1180, a header added in the live window's meanwhile shown once it leaves")
+    }
+
+    /// A focus on a header's value in the live window's editor stays there as the window's own
+    /// breakpoints change while the details' doesn't, though GTK and libadwaita take it out of the
+    /// editor for a frame each time: beside the list, with the text at 0.8, its 1400 sp one at
+    /// 1080 pixels and back at 1180; and over the list, its 640 sp one at 620 and back at 700, and
+    /// its 760 sp one at 800 and back. A header added in the composer's editor meanwhile, which
+    /// takes the live window's header rows away as it shows, shows there once the focus leaves.
+    private func checkAnEditorsFocusAsTheWindowChanges(live: PausedEditor, other: PausedEditor) async throws {
+        let window = window
+        let details = window.details
+        let settings = gtk_settings_get_default()
+        var width: Int32 = 0
+        var height: Int32 = 0
+        gtk_window_get_default_size(cast(window.window), &width, &height)
+        let showsContent = adw_navigation_split_view_get_show_content(window.inner)
+        defer {
+            gtk_settings_reset_property(settings, "gtk-xft-dpi")
+            adw_navigation_split_view_set_show_content(window.inner, showsContent)
+            gtk_window_set_default_size(cast(window.window), width, height)
+        }
+        let names = [
+            (window.listNarrows, "1400 sp"), (window.detailsOver, "1100 sp"), (window.sidebarFolds, "760 sp"),
+            (window.columnsGo, "640 sp"), (window.headerNarrows, "520 sp"), (window.sizeGoes, "400 sp"),
+        ]
+        let name = { (breakpoint: OpaquePointer?) in names.first { $0.0 == breakpoint }?.1 ?? "none" }
+        // Each width after the first changes the window's breakpoint, and only the window's.
+        typealias Width = (pixels: Int32, breakpoint: OpaquePointer?)
+        let layouts: [(text: Double, isOver: Bool, widths: [Width])] = [
+            (0.8, false, [(1180, nil), (1080, window.listNarrows), (1180, nil)]),
+            (
+                1, true,
+                [
+                    (700, window.sidebarFolds), (620, window.columnsGo), (700, window.sidebarFolds),
+                    (800, window.detailsOver), (700, window.sidebarFolds),
+                ]
+            ),
+        ]
+        gtk_window_present(cast(window.window))
+        for layout in layouts {
+            let place = layout.isOver ? "over the list" : "beside the list, the text at \(layout.text)"
+            try await resizeWindow(window.window, to: layout.widths[0].pixels, text: layout.text)
+            if layout.isOver {
+                window.openDetails()
+            }
+            try await until("the live window's editor to show \(place)", seconds: 5) {
+                gtk_widget_get_mapped(live.widget) != 0 && window.detailsAreOver == layout.isOver
+            }
+            await settle()
+            let current = { adw_application_window_get_current_breakpoint(cast(window.window)) }
+            let tabsUnder = { adw_breakpoint_bin_get_current_breakpoint(cast(details.widget)) == details.narrow }
+            try require(
+                current() == layout.widths[0].breakpoint,
+                "at \(layout.widths[0].pixels) px, \(place), the window's breakpoint is \(name(current()))")
+            let wereUnder = tabsUnder()
+            let row = try present(live.headerWidgets.last, "the live window's editor has no headers")
+            gtk_widget_grab_focus(row.value)
+            await settle()
+            let focus = try present(gtk_root_get_focus(cast(window.window)), "nothing has the live window's focus")
+            g_object_ref(raw(focus))
+            defer { g_object_unref(raw(focus)) }
+            try require(
+                focus == row.value || gtk_widget_is_ancestor(focus, row.value) != 0,
+                "a header's value in the live window's editor doesn't take the focus: the \(typeName(raw(focus))) "
+                    + "has it")
+            let count = live.headerWidgets.count
+            emit(raw(other.addHeaderButton), "clicked")
+            await settle()
+            try require(
+                other.headerWidgets.count == count + 1 && live.headerWidgets.count == count,
+                "with Add Header in the composer's editor, it has \(other.headerWidgets.count) headers, and the live "
+                    + "window's, the focus in it, \(live.headerWidgets.count), not \(count + 1) and \(count)")
+            for shown in layout.widths.dropFirst() {
+                try await resizeWindow(window.window, to: shown.pixels, text: layout.text)
+                try require(
+                    current() == shown.breakpoint && tabsUnder() == wereUnder && window.detailsAreOver == layout.isOver,
+                    "at \(shown.pixels) px, the window's breakpoint is \(name(current())), not \(name(shown.breakpoint)), "
+                        + "the details' tabs are \(tabsUnder() ? "under" : "above") the pages, and the details are "
+                        + "\(window.detailsAreOver ? "over" : "beside") the list")
+                let now = gtk_root_get_focus(cast(window.window))
+                try require(
+                    now == focus && live.headerWidgets.count == count,
+                    "at \(shown.pixels) px, \(place), the focus on a header's value in the live window's editor went to "
+                        + "\(now.map { typeName(raw($0)) } ?? "nothing"), and the editor has \(live.headerWidgets.count) "
+                        + "headers, not \(count)")
+            }
+            gtk_widget_grab_focus(details.menuButton)
+            try await until("the live window's editor to show the added header once the focus left it", seconds: 3) {
+                live.headerWidgets.count == count + 1
+            }
+            let added = try present(other.headerWidgets.last, "the composer's editor has no headers")
+            emit(raw(added.remove), "clicked")
+            try await until("the added header to go from both editors", seconds: 3) {
+                live.headerWidgets.count == count && other.headerWidgets.count == count
+            }
+        }
+        note(
+            "held: a focus on a header's value in the live window's editor stays there as the window's 1400 sp "
+                + "breakpoint changes beside the list, the text at 0.8, and its 640 sp and 760 sp ones over the list, "
+                + "a header added in the composer's meanwhile shown once it leaves")
+        // Back under the list first: libadwaita warns of a shadow it draws as they go, with no size,
+        // as the window widens meanwhile.
+        adw_navigation_split_view_set_show_content(window.inner, showsContent)
+        await settle()
+        gtk_settings_reset_property(settings, "gtk-xft-dpi")
+        gtk_window_set_default_size(cast(window.window), width, height)
+        try await until("the details to show beside the list again", seconds: 5) {
+            gtk_widget_get_width(window.window) > width - 20
+                && adw_navigation_split_view_get_collapsed(window.inner) == 0
+        }
+        await settle()
     }
 
     // MARK: - A held response

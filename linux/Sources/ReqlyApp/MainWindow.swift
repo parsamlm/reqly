@@ -384,6 +384,9 @@ final class MainWindow {
         for breakpoint in [columnsGo, headerNarrows, sizeGoes] {
             adw_application_window_add_breakpoint(cast(window), breakpoint)
         }
+        // As each changes, libadwaita hides all the window holds for a frame, as it hides the
+        // details as their tabs move.
+        details.keepFocus(in: window)
         self.detailsOver = detailsOver
         self.sidebarFolds = sidebarFolds
         self.listNarrows = listNarrows
