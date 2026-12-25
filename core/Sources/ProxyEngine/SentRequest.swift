@@ -329,6 +329,7 @@ final class SentExchange {
         // it keeps the encoding its length is for.
         let code = head.status.code
         let hasNoBody = askedForHead || (100..<200).contains(code) || code == 204 || code == 304
+        let kept = hasNoBody ? RuleActions.KeptEncoding(head, body: body) : nil
         if !hasNoBody, let encoding = head.headers.first(name: "Content-Encoding"),
             encoding.lowercased() != "identity", let unpacked = BodyDecoder.decode(body, contentEncoding: encoding)
         {
@@ -343,7 +344,7 @@ final class SentExchange {
         }
         let scripts = plan.responseScripts
         guard !scripts.isEmpty, let request = scriptRequest else {
-            pauseOrDeliver(head, body: body, channel: channel)
+            pauseOrDeliver(head, body: body, kept: kept, channel: channel)
             return
         }
         let sent = NIOLoopBound(self, eventLoop: loop)
@@ -353,15 +354,18 @@ final class SentExchange {
         Task {
             let changed = await engine.runResponseScripts(scripts, on: response, to: request, for: exchange)
             loop.execute {
-                sent.value.pauseOrDeliver(changed.applied(to: received), body: changed.body, channel: channel)
+                sent.value.pauseOrDeliver(
+                    changed.applied(to: received), body: changed.body, kept: kept, channel: channel)
             }
         }
     }
 
     /// Pauses the whole response at its breakpoint, if it has one, or records it.
-    private func pauseOrDeliver(_ head: HTTPResponseHead, body: Data, channel: any Channel) {
+    private func pauseOrDeliver(
+        _ head: HTTPResponseHead, body: Data, kept: RuleActions.KeptEncoding?, channel: any Channel
+    ) {
         guard let rule = plan.responseBreakpoint else {
-            deliver(head, body: body)
+            deliver(head, body: body, kept: kept)
             channel.close(promise: nil)
             return
         }
@@ -373,9 +377,9 @@ final class SentExchange {
                 var head = head
                 head.status = HTTPResponseStatus(statusCode: edited.status, reasonPhrase: edited.reason)
                 head.headers = RuleActions.resumed(edited.headers, framedAs: head.headers)
-                deliver(head, body: editedBody)
+                deliver(head, body: editedBody, kept: kept)
             case .resume(.request):
-                deliver(head, body: body)
+                deliver(head, body: body, kept: kept)
             case .cancel:
                 fail(.cancelledAtBreakpoint(part: .response))
             }
@@ -384,14 +388,18 @@ final class SentExchange {
     }
 
     /// Records a whole response, framed for its body as it is now. A response to HEAD or a 304 has
-    /// no body, so it keeps the server's Content-Length.
-    private func deliver(_ head: HTTPResponseHead, body: Data) {
+    /// no body, so it keeps the server's Content-Length, and the Content-Encoding `kept` names until
+    /// it goes on with a body.
+    private func deliver(_ head: HTTPResponseHead, body: Data, kept: RuleActions.KeptEncoding? = nil) {
         guard !isFinished else { return }
         var head = head
         let code = head.status.code
         let hasNoLength = (100..<200).contains(code) || code == 204
         let hasBody = !askedForHead && !hasNoLength && code != 304
         head.headers.remove(name: "Transfer-Encoding")
+        if hasBody {
+            kept?.remove(from: &head.headers, goingWith: body)
+        }
         if hasNoLength {
             // A 1xx or a 204 never has a length.
             head.headers.remove(name: "Content-Length")

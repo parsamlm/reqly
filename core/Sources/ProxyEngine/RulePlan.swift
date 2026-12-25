@@ -274,6 +274,29 @@ enum RuleActions {
         return headers
     }
 
+    /// The Content-Encoding a held response with no body, to HEAD or a 304, keeps, as there's
+    /// nothing to unpack, and the body it was held with.
+    struct KeptEncoding: Sendable {
+        let encoding: [String]
+        let body: Data
+
+        /// What `head` keeps, or `nil` when it has no Content-Encoding.
+        init?(_ head: HTTPResponseHead, body: Data) {
+            let encoding = head.headers["Content-Encoding"]
+            guard !encoding.isEmpty else { return nil }
+            (self.encoding, self.body) = (encoding, body)
+        }
+
+        /// Takes the kept Content-Encoding off a response that goes on with a body after all, with a
+        /// status a breakpoint or a script gave it, as Reqly doesn't pack that body. A body that's
+        /// still the one the server packed keeps it, and so does a Content-Encoding set since. An
+        /// empty body has nothing packed in it.
+        func remove(from headers: inout HTTPHeaders, goingWith body: Data) {
+            guard body.isEmpty || body != self.body, headers["Content-Encoding"] == encoding else { return }
+            headers.remove(name: "Content-Encoding")
+        }
+    }
+
     /// One report for each rule, with everything it did.
     private static func grouped(_ done: [(Rule, String)]) -> [AppliedRule] {
         var order: [UUID] = []

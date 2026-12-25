@@ -228,6 +228,57 @@ import Testing
         }
     }
 
+    @Test func recordsAResponseWithNoBodyThatGoesOnWithOneWithoutItsEncoding() async throws {
+        try await withHarness { harness in
+            // Sends a GET for /gzipped, which the server answers with a 304 that has its
+            // Content-Encoding and no body, and records it once `editing` it at the response
+            // breakpoint, or once `script` runs on it.
+            func recorded(script: String? = nil, editing: (inout PausedEdit) -> Void = { _ in }) async throws
+                -> (head: ResponseHead, body: Data)
+            {
+                let match = RequestMatch(path: "/gzipped")
+                let rule =
+                    script.map { Rule(name: "Script", match: match, action: .script(Script(code: $0))) }
+                    ?? Rule(name: "Hold", match: match, action: .breakpoint(.response))
+                harness.proxy.setRules(RuleSet(rules: [rule], kindsOn: [rule.kind]))
+                let ids = harness.proxy.send(
+                    OutgoingRequest(
+                        method: "GET", url: try #require(URL(string: "\(harness.originURL)/gzipped")),
+                        headers: ["If-None-Match": "\"hello\""]))
+                if script == nil {
+                    let held = try await harness.log.wait { $0.contains { $0.paused?.0 == ids.exchange } }
+                    let message = try #require(held.compactMap(\.paused).first { $0.0 == ids.exchange }?.1)
+                    var edit = PausedEdit(message, breakpoint: "Hold")
+                    editing(&edit)
+                    harness.proxy.decide(ids.exchange, .resume(try edit.edited()))
+                }
+                let events = try await harness.log.wait(until: closed(ids.connection))
+                    .filter { $0.exchange == ids.exchange }
+                #expect(events.compactMap(\.failure).isEmpty)
+                let head = try #require(events.compactMap(\.responseHead).first)
+                return (head, events.compactMap(\.responseData).reduce(Data(), +))
+            }
+            // The 304 goes on as a 200 with a body you typed, or one a script gave it, which Reqly
+            // doesn't pack.
+            let edited = try await recorded { edit in
+                (edit.status, edit.reason) = ("200", "OK")
+                edit.body = "hi"
+            }
+            let scripted = try await recorded(script: "function onResponse(r) { r.status = 200; r.body = 'hi' }")
+            for response in [edited, scripted] {
+                #expect(response.head.status == 200)
+                #expect(response.head.headers["Content-Encoding"] == nil)
+                #expect(response.head.headers["Content-Length"] == "2")
+                #expect(response.body == Data("hi".utf8))
+            }
+            // A 304 that stays one keeps the server's encoding.
+            let notModified = try await recorded()
+            #expect(notModified.head.status == 304)
+            #expect(notModified.head.headers["Content-Encoding"] == "gzip")
+            #expect(notModified.body.isEmpty)
+        }
+    }
+
     @Test func cancelsAResponseAtABreakpoint() async throws {
         try await withHarness { harness in
             harness.proxy.setRules(
