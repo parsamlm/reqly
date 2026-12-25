@@ -29,6 +29,10 @@ enum ChoiceRows {
             // check in a group grabs the focus either way, and says it took it, so Tab would stop
             // on the row.
             gtk_widget_set_can_focus(check, 0)
+            // Clicks go through it to its row, which then takes the focus and chooses itself, as
+            // a click on one of GTK's own radio buttons does. The check would choose its row and
+            // leave the focus on the row that was chosen, which would then be a second Tab stop.
+            gtk_widget_set_can_target(check, 0)
             setAccessibleHidden(check, true)
             if let first = rows.first {
                 gtk_check_button_set_group(cast(check), cast(first.check))

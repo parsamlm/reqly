@@ -257,8 +257,9 @@ extension SelfCheck {
     /// Shift+Tab back; Down and Up choose the row after or before, with the focus, and stay at the
     /// ends rather than leave the group, Home and End choose the first and the last, and the
     /// list's other keys, such as Page Down, leave the focus on the chosen row, as they do in
-    /// `after` when it's a row of the same list, such as Block's Status, or put it there. Ends with
-    /// the first row chosen and the focus back where it was, and gives what it did, for a note.
+    /// `after` when it's a row of the same list, such as Block's Status, or put it there; a click on
+    /// a row or its check chooses the row, with the focus. Ends with the first row chosen and the
+    /// focus back where it was, and gives what it did, for a note.
     func requireChoiceKeys(
         _ rows: [Widget], checks: [Widget], before: Widget, after: (Int) -> Widget, in window: Widget
     ) async throws -> String {
@@ -368,11 +369,24 @@ extension SelfCheck {
             }
             pastNote = ", nor do the list's keys in \(name)"
         }
+        // A click on a row's check chooses the row, and the focus goes with it, as it would to one
+        // of GTK's own radio buttons, and so does a click on the row.
+        gtk_widget_grab_focus(rows[0])
+        try await expect("the focus to go to “\(title(0))”") { focus() == rows[0] }
+        try FakeInput.click(checks[1])
+        try await expect("a click on the check of “\(title(1))” to choose it") { chosen() == 1 }
+        await settle(window)
+        try require(focus() == rows[1], "a click on the check of “\(title(1))” chose it, with the focus on \(state())")
+        try FakeInput.click(rows[0])
+        try await expect("a click on “\(title(0))” to choose it") { chosen() == 0 }
+        await settle(window)
+        try require(focus() == rows[0], "a click on “\(title(0))” chose it, with the focus on \(state())")
         if let start {
             gtk_widget_grab_focus(start)
         }
         return "one Tab stop, the chosen row, either way; Down and Up choose, staying at the ends, and Home and End; "
-            + "no key leaves the focus on a row that isn't chosen\(pastNote)"
+            + "no key leaves the focus on a row that isn't chosen\(pastNote); a click on a row or its check chooses "
+            + "it, with the focus"
     }
 
     /// Map Local from a file, Block with a status and by closing, Map Remote and Rewrite, each made
