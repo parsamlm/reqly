@@ -506,8 +506,8 @@ final class DetailsPane {
             showPagesBars(true)
         }
         let hasTabsFocus = hadEditorsFocus && !made && focusTab()
-        // GtkStack gives a focus still in the editor to the pages' first widget, if no tab shows
-        // yet to take it.
+        // GtkStack gives a focus still in the editor to the widget the pages last had it on, or to
+        // their first, if no tab shows yet to take it.
         gtk_stack_set_visible_child(cast(content), showing)
         if made, let editor = pausedEditor {
             // A focus still in the pane follows it, and so does none, or one on a widget that has

@@ -20,13 +20,13 @@ extension SelfCheck {
     /// bad URL's problem in both; Continue with Ctrl+Return and an edited URL, and both editors go.
     /// A held response, its status and body changed; a request and then its response held, the
     /// keyboard's focus going from the request's editor to the response's and on to the page's tab,
-    /// from where Tab reaches the page, going to the editor of one that pauses while it's in the
-    /// page, staying where it was as another pauses, and going to its editor with a toast's Show;
-    /// Cancel Request; two held, each shown in turn, the banner saying two are held; one hidden by
-    /// the search, shown at once; Continue All, with Ctrl+Alt+Return from the composer's window;
-    /// Clear while held, the editor gone within 8 s, as Windows checks; a narrow window's banner
-    /// and Show; and capturing stopped with a request held, as the live window hides. GTK warns of
-    /// nothing meanwhile.
+    /// and Tab from the heading's last button then reaching the page, going to the editor of one
+    /// that pauses while it's in the page, staying where it was as another pauses, and going to its
+    /// editor with a toast's Show; Cancel Request; two held, each shown in turn, the banner saying
+    /// two are held; one hidden by the search, shown at once; Continue All, with Ctrl+Alt+Return
+    /// from the composer's window; Clear while held, the editor gone within 8 s, as Windows checks;
+    /// a narrow window's banner and Show; and capturing stopped with a request held, as the live
+    /// window hides. GTK warns of nothing meanwhile.
     func checkBreakpoints() async throws {
         // Wide enough for the details beside the list, where the paused editor shows by itself.
         var width: Int32 = 0
