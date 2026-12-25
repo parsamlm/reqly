@@ -1151,12 +1151,19 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         guard case .forwarding(let forwarding) = state else { return }
         var head = held.head
         var body = held.body
-        // The server may compress the body anyway. Unpacked, its text can be changed.
-        if let encoding = head.headers.first(name: "Content-Encoding"), encoding.lowercased() != "identity",
-            let unpacked = BodyDecoder.decode(body, contentEncoding: encoding)
+        // The server may compress the body anyway. Unpacked, its text can be changed, and its length
+        // is the unpacked one. A response with no body, to HEAD or a 304, has nothing to unpack, so
+        // it keeps the encoding its length is for.
+        let code = head.status.code
+        let hasNoBody = forwarding.appAskedForHead || (100..<200).contains(code) || code == 204 || code == 304
+        if !hasNoBody, let encoding = head.headers.first(name: "Content-Encoding"),
+            encoding.lowercased() != "identity", let unpacked = BodyDecoder.decode(body, contentEncoding: encoding)
         {
             body = unpacked
             head.headers.remove(name: "Content-Encoding")
+            if head.headers.contains(name: "Content-Length") {
+                head.headers.replaceOrAdd(name: "Content-Length", value: String(body.count))
+            }
         }
         for applied in RuleActions.rewrite(&body, part: .response, with: forwarding.plan.responseRewrites) {
             engine.emit(.ruleApplied(forwarding.exchange, applied))

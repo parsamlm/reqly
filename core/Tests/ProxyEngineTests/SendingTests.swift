@@ -217,6 +217,14 @@ import Testing
             #expect(noContent.headers["Content-Length"] == nil)
             let notModified = try await recorded("GET", "/hello", as: "304")
             #expect(notModified.headers["Content-Length"] == "5")
+            // The server compressed these anyway. One to HEAD has no body to unpack, so it keeps the
+            // encoding its length is for. One Reqly unpacked has the unpacked body's length.
+            let head = try await recorded("HEAD", "/gzipped")
+            #expect(head.headers["Content-Encoding"] == "gzip")
+            #expect(head.headers["Content-Length"] == "25")
+            let unpacked = try await recorded("GET", "/gzipped", as: "304")
+            #expect(unpacked.headers["Content-Encoding"] == nil)
+            #expect(unpacked.headers["Content-Length"] == "5")
         }
     }
 

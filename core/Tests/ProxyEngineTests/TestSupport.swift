@@ -240,6 +240,20 @@ final class OriginHandler: ChannelInboundHandler {
                 context.writeAndFlush(wrapOutboundOut(.body(.byteBuffer(ByteBuffer(string: piece)))), promise: nil)
             }
             context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
+        case "/gzipped":
+            // "hello" compressed with gzip, whatever the request asked for, as some servers do.
+            let packed = Data([
+                0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xcb, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00,
+                0x86, 0xa6, 0x10, 0x36, 0x05, 0x00, 0x00, 0x00,
+            ])
+            let responseHead = HTTPResponseHead(
+                version: .http1_1, status: .ok,
+                headers: ["Content-Encoding": "gzip", "Content-Length": String(packed.count)])
+            context.write(wrapOutboundOut(.head(responseHead)), promise: nil)
+            if head.method != .HEAD {
+                context.write(wrapOutboundOut(.body(.byteBuffer(ByteBuffer(bytes: packed)))), promise: nil)
+            }
+            context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
         case "/close":
             send("bye", headers: ["Connection": "close"], context: context, thenClose: true)
         case "/no-content":

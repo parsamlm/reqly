@@ -346,6 +346,42 @@ import Testing
         }
     }
 
+    @Test func keepsTheEncodingOfAHeldResponseWithNoBody() async throws {
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(Rule(name: "Hold", match: RequestMatch(path: "/gzipped"), action: .breakpoint(.response))))
+            async let responses = withProxyConnection(port: harness.proxyPort) { app in
+                (
+                    try await app.send(.HEAD, "\(harness.originURL)/gzipped"),
+                    try await app.send(.GET, "\(harness.originURL)/gzipped"),
+                    try await app.send(.GET, "\(harness.originURL)/gzipped")
+                )
+            }
+            for held in 1...3 {
+                let events = try await harness.log.wait { $0.compactMap(\.paused).count == held }
+                let (exchange, message) = try #require(events.compactMap(\.paused).last)
+                var edit = PausedEdit(message, breakpoint: "Hold")
+                if held == 2 {
+                    (edit.status, edit.reason) = ("304", "Not Modified")
+                }
+                harness.proxy.decide(exchange, .resume(try edit.edited()))
+            }
+            let (head, notModified, get) = try await responses
+            // The server compressed the response anyway. One to HEAD has no body to unpack, so it
+            // keeps the encoding its length is for.
+            #expect(head.headers["Content-Encoding"] == ["gzip"])
+            #expect(head.headers["Content-Length"] == ["25"])
+            #expect(notModified.status == 304)
+            #expect(get.headers["Content-Encoding"].isEmpty)
+            #expect(get.body == "hello")
+            // A response Reqly unpacked has the unpacked body's length, which a 304 keeps.
+            let later = try await harness.log.wait { $0.filter(\.isResponseEnd).count == 3 }
+            let recorded = later.compactMap(\.responseHead)
+            #expect(recorded.map { $0.headers["Content-Encoding"] } == ["gzip", nil, nil])
+            #expect(recorded.map { $0.headers["Content-Length"] } == ["25", "5", "5"])
+        }
+    }
+
     @Test func cancelsARequestAtABreakpoint() async throws {
         try await withHarness { harness in
             harness.proxy.setRules(
