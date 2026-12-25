@@ -17,9 +17,12 @@ extension SelfCheck {
     /// as Reqly's, and its details show in the response's page, with its status said; a body that
     /// isn't text goes as it was, and Remove Body takes it away; a body's \r\n line ends stay,
     /// edited or not; every control has its name; the window's title waits while you type in the
-    /// URL; narrow, the response's page comes over the request's as it's sent, and Show Response
-    /// brings it back, and at 360 pixels, with the text at 1.25 too, everything fits; Ctrl+W closes
-    /// it. GTK warns of nothing meanwhile.
+    /// URL; narrowed to 1000 pixels, where the response's tabs go under its pages, and widened back
+    /// to 1180, a focus on its chosen page's tab goes with them, and one on a widget in its Overview
+    /// or Response page stays there; narrow, the response's page comes over the request's as it's
+    /// sent, and Show Response brings it back, its tab focused, also the first time since the
+    /// composer narrowed from 1000 pixels, and at 360 pixels, with the text at 1.25 too, everything
+    /// fits; Ctrl+W closes it. GTK warns of nothing meanwhile.
     func checkComposer() async throws {
         let window = window
         _ = try await emptyTheList()
