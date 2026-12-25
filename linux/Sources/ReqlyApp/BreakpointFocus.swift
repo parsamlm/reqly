@@ -2,22 +2,23 @@ import CGtk
 import GtkBinding
 
 /// Keeps the keyboard's focus on the widget in a breakpoint bin that had it as the bin's
-/// breakpoint changed, as libadwaita 1.9 means to, on 1.5 and 1.7 too.
+/// breakpoint changed, as libadwaita 1.9 means to, on 1.5, 1.7 and 1.9 alike.
 ///
 /// Laid out again, as its window narrows or widens, a breakpoint bin hides what it holds for the
 /// frame in which its breakpoint changes. As that frame ends, GTK moves the focus out of what the
 /// bin hides, asking the bin for it, then the widgets around it, and the window's first widget,
 /// and libadwaita gives it to the bin's first widget that takes it as the bin shows again in the
-/// next frame: 1.5 and 1.7 always, and 1.9, which keeps the widget to give it back to, once
-/// something asks the bin for the focus, as GTK does. Another bin GTK asked on the way, whose
-/// breakpoint changed in the same frame, as a composer's request and response do, gives it to one
-/// of its own, and the last bin to show again has it.
+/// next frame. 1.9 means to give it back to the widget that had it, but never notes which one
+/// that was, and would forget it once something asks the bin for the focus, as GTK does. Another
+/// bin GTK asked on the way, whose breakpoint changed in the same frame, as a composer's request
+/// and response do, gives it to one of its own, and the last bin to show again has it.
 ///
 /// So the widget that had the focus has it again in that next frame, once every bin shows what it
 /// holds and the window is laid out, if it shows then, and if you haven't pressed a key or clicked
-/// meanwhile. If that frame is late, the wait is over after half a second. The widget is held
-/// weakly till then, and has the focus as the window gives it, without selecting the text of a
-/// field or a label, as grabbing it would.
+/// meanwhile. If the bin still hides what it holds in that frame, the wait ends half a second
+/// later. The widget is held weakly till then, and has the focus as the window gives it, without
+/// selecting the text of a field or a label, as grabbing it would. A widget whose focus controller
+/// hears it leave meanwhile can ask ``keeps(in:)`` whether it comes back, and wait for ``onEnd``.
 @MainActor
 final class BreakpointFocus {
     /// Runs as a wait for the bin to show what it holds again ends, whether the focus went back or

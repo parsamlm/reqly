@@ -153,6 +153,9 @@ final class DetailsPane {
     /// The request the comment field's words are about, and whether it has the focus.
     private var commentOf: ExchangeID?
     private var isInComment = false
+    /// Whether the focus left the comment field only as the tabs moved, to have it back once the
+    /// pane shows what it holds again, so you're still writing.
+    private var commentLeftAsTabsMoved = false
     /// The menu's entries as they read now, so each changes only when its words do.
     private var menuEntries = ["Pin Request", "Add Comment…", ""]
     /// Each request shown counts up, so a read for one that's gone is dropped. One read at a time,
@@ -331,9 +334,18 @@ final class DetailsPane {
             guard let self else { return false }
             return !Self.isInside(focus, switcher) && !Self.isInside(focus, switcherBar)
         }
-        // A page that waited for the focus to leave it, but for the focus that goes back to it, is
-        // built once the wait is over, if the focus has left it by then.
-        keptFocus?.onEnd = { [weak self] in self?.focusMoved() }
+        // What the comment field, the paused editor and a live page do as the focus leaves them
+        // waits while their widget waits to have the focus back, and happens once that wait ends,
+        // if the focus didn't come back.
+        keptFocus?.onEnd = { [weak self] in
+            guard let self else { return }
+            if commentLeftAsTabsMoved {
+                commentLeftAsTabsMoved = false
+                commentLeft()
+            }
+            pausedEditor?.focusWaitEnded()
+            focusMoved()
+        }
         listener = model.listen { [weak self] event in
             guard let self, let shown, case .rows(_, _, _, let steps) = event else { return }
             // A live request changes as it goes, and one a filter hides sends no change.
@@ -504,7 +516,10 @@ final class DetailsPane {
             leaving = editor
         }
         var made = false
-        if isHeld, pausedEditor == nil, let id = shown, let editor = makePausedEditor(for: id) {
+        let comesBack: (Widget) -> Bool = { [weak self] in self?.keptFocus?.keeps(in: $0) == true }
+        if isHeld, pausedEditor == nil, let id = shown,
+            let editor = makePausedEditor(for: id, focusComesBack: comesBack)
+        {
             pausedEditor = editor
             gtk_box_append(cast(pausedSlot), editor.widget)
             made = true
@@ -903,9 +918,15 @@ final class DetailsPane {
     /// field, as while the menu Add Comment… came from closes, so you're still writing. So does
     /// leaving it before the request's row is read, as libadwaita gives it the focus it had in
     /// the details as they open over the list, and takes it away: you haven't written in it yet.
+    /// As the tabs move, GTK and libadwaita take the focus out of the field for a frame, and the
+    /// pane gives it back: what leaving does waits till then, and happens only if it didn't.
     private func commentLeft() {
         let focus = gtk_widget_get_root(commentField).flatMap { gtk_root_get_focus($0) }
         if let focus, focus == commentField || gtk_widget_is_ancestor(focus, commentField) != 0 {
+            return
+        }
+        if keptFocus?.keeps(in: commentField) == true {
+            commentLeftAsTabsMoved = true
             return
         }
         isInComment = false
