@@ -221,6 +221,11 @@ import Testing
         return notes
     }
 
+    @Test func comparesWithoutTheHeadersThePausedEditorsLeaveOut() {
+        // A header the editors leave out but the notes compare would make every message say it changed.
+        #expect(RuleActions.framingHeaders == PausedEdit.framingHeaders)
+    }
+
     @Test func saysNothingOfAMessageThatGoesOnAsItWas() async throws {
         // The request and the response have a Content-Length, and the next response is chunked.
         let echoed = try await notes(.POST, "/echo", body: "ping") { _ in }
@@ -314,6 +319,35 @@ import Testing
             #expect(chunked.data.isEmpty)
             // Nothing else went to the app after them, so the next request on the connection works.
             #expect(get.body == "howdy")
+        }
+    }
+
+    @Test func sendsNoBodyToAnAppThatAskedWithHead() async throws {
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(Rule(name: "Hold", match: RequestMatch(path: "/hello"), action: .breakpoint(.both))))
+            async let responses = withProxyConnection(port: harness.proxyPort) { app in
+                (
+                    try await app.send(.HEAD, "\(harness.originURL)/hello"),
+                    try await app.send(.GET, "\(harness.originURL)/hello")
+                )
+            }
+            // The HEAD goes to the server as a GET, so its response comes back with a body.
+            for held in 1...4 {
+                let events = try await harness.log.wait { $0.compactMap(\.paused).count == held }
+                let (exchange, message) = try #require(events.compactMap(\.paused).last)
+                var edit = PausedEdit(message, breakpoint: "Hold")
+                if held == 1 {
+                    edit.method = "GET"
+                }
+                harness.proxy.decide(exchange, .resume(try edit.edited()))
+            }
+            let (head, get) = try await responses
+            // The app asked with HEAD, so it gets the body's length and none of the body.
+            #expect(head.headers["Content-Length"] == ["5"])
+            #expect(head.data.isEmpty)
+            // Nothing else went to the app after it, so the next request on the connection works.
+            #expect(get.body == "hello")
         }
     }
 
