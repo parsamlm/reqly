@@ -16,16 +16,19 @@ extension SelfCheck {
     /// from the composer, held: its row selected and the paused editor in the live window's
     /// details, with its banner, its line, its fields and its headers; the same edit in the
     /// composer's response: a header added there shows here, marked "Changed" for screen readers too,
-    /// a header removed there goes here, a body typed there shows here once the typing stops; a
-    /// bad URL's problem in both; Continue with Ctrl+Return and an edited URL, and both editors go.
+    /// a header removed there goes here, a body typed there shows here once the typing stops, and a
+    /// focus on a header's value there stays as its tabs go under its pages at 1000 pixels and back
+    /// at 1180, a header added here meanwhile shown there once the focus leaves; a bad URL's
+    /// problem in both; Continue with Ctrl+Return and an edited URL, and both editors go.
     /// A held response, its status and body changed; a request and then its response held, the
     /// keyboard's focus going from the request's editor to the response's and on to the page's tab,
-    /// staying where it was as another pauses, and going to its editor with a toast's Show; Cancel
-    /// Request; two held, each shown in turn, the banner saying two are held; one hidden by the
-    /// search, shown at once; Continue All, with Ctrl+Alt+Return from the composer's window; Clear
-    /// while held, the editor gone within 8 s, as Windows checks; a narrow window's banner and
-    /// Show; and capturing stopped with a request held, as the live window hides. GTK warns of
-    /// nothing meanwhile.
+    /// and Tab from the heading's last button then reaching the page, going to the editor of one
+    /// that pauses while it's in the page, staying where it was as another pauses, and going to its
+    /// editor with a toast's Show; Cancel Request; two held, each shown in turn, the banner saying
+    /// two are held; one hidden by the search, shown at once; Continue All, with Ctrl+Alt+Return
+    /// from the composer's window; Clear while held, the editor gone within 8 s, as Windows checks;
+    /// a narrow window's banner and Show; and capturing stopped with a request held, as the live
+    /// window hides. GTK warns of nothing meanwhile.
     func checkBreakpoints() async throws {
         // Wide enough for the details beside the list, where the paused editor shows by itself.
         var width: Int32 = 0
@@ -245,6 +248,7 @@ extension SelfCheck {
         }
         gtk_text_buffer_set_text(gtk_text_view_get_buffer(cast(otherBody)), "", -1)
         try await until("the body emptied there to empty here", seconds: 3) { live.bodyText == "" }
+        try await checkAnEditorsFocusAsTabsMove(composer, live: live, other: other)
 
         // A URL that isn't one: both editors say so, and it stays held.
         RulesCheckKit.type("ftp://nowhere", in: live.fieldWidgets.second)
@@ -278,6 +282,58 @@ extension SelfCheck {
             "held: GET /held/composed in both editors; X-Added added in one, X-Before removed, both shown in the "
                 + "other; ftp:// refused in both; Ctrl+Return sent it on to /text, which answered; Overview: "
                 + edits.map { "\($0.name): \($0.detail)" }.joined(separator: "; "))
+    }
+
+    /// A focus on a header's value in the composer's editor stays there as the response's tabs go
+    /// under its pages at 1000 pixels and back at 1180, though GTK and libadwaita take it out of
+    /// the editor for a frame each time, and a header added in the live window's editor meanwhile,
+    /// which takes the composer's header rows away as it shows, shows there once the focus leaves.
+    private func checkAnEditorsFocusAsTabsMove(
+        _ composer: ComposerWindow, live: PausedEditor, other: PausedEditor
+    ) async throws {
+        let details = composer.details
+        let row = try present(other.headerWidgets.last, "the composer's editor has no headers")
+        gtk_window_present(cast(composer.window))
+        gtk_widget_grab_focus(row.value)
+        await settle(composer.window)
+        let focus = try present(gtk_root_get_focus(cast(composer.window)), "nothing has the composer's focus")
+        g_object_ref(raw(focus))
+        defer { g_object_unref(raw(focus)) }
+        try require(
+            focus == row.value || gtk_widget_is_ancestor(focus, row.value) != 0,
+            "a header's value in the composer's editor doesn't take the focus: the \(typeName(raw(focus))) has it")
+        let count = other.headerWidgets.count
+        emit(raw(live.addHeaderButton), "clicked")
+        await settle(composer.window)
+        try require(
+            live.headerWidgets.count == count + 1 && other.headerWidgets.count == count,
+            "with Add Header in the live window's editor, it has \(live.headerWidgets.count) headers, and the "
+                + "composer's, the focus in it, \(other.headerWidgets.count), not \(count + 1) and \(count)")
+        for (width, way) in [(Int32(1000), "narrowed"), (1180, "widened")] {
+            try await resizeWindow(composer.window, to: width)
+            let isNarrow = adw_breakpoint_bin_get_current_breakpoint(cast(details.widget)) == details.narrow
+            try require(
+                isNarrow == (width == 1000),
+                "at \(width) pixels, the response's tabs are \(isNarrow ? "under its pages" : "in its header bar")")
+            let now = gtk_root_get_focus(cast(composer.window))
+            try require(
+                now == focus && other.headerWidgets.count == count,
+                "as the composer \(way) to \(width) pixels, the focus on a header's value in its editor went to "
+                    + "\(now.map { typeName(raw($0)) } ?? "nothing"), and the editor has \(other.headerWidgets.count) "
+                    + "headers, not \(count)")
+        }
+        gtk_widget_grab_focus(composer.urlEntry)
+        try await until("the composer's editor to show the added header once the focus left it", seconds: 3) {
+            other.headerWidgets.count == count + 1
+        }
+        let added = try present(live.headerWidgets.last, "the live window's editor has no headers")
+        emit(raw(added.remove), "clicked")
+        try await until("the added header to go from both editors", seconds: 3) {
+            live.headerWidgets.count == count && other.headerWidgets.count == count
+        }
+        note(
+            "held: a focus on a header's value in the composer's editor stays there as its tabs go under its pages at "
+                + "1000 pixels and back at 1180, a header added in the live window's meanwhile shown once it leaves")
     }
 
     // MARK: - A held response
@@ -317,11 +373,12 @@ extension SelfCheck {
     /// “Both” holds a request, then its response. Ctrl+Return in the request's editor lets it go,
     /// and the response's editor, which takes its place, has the keyboard's focus, rather than the
     /// window's first widget, the sidebar's Main Menu, as the page's tab had it between the two;
-    /// Ctrl+Return there lets the response go, and the focus goes to the page's tab. Another request
-    /// that pauses while the focus is on Main Menu leaves it there; a toast's Show, as the
-    /// notification's does, gives it to that request's editor; and Continue there gives it to its
-    /// response's editor, through the tab, again. Quickly, without settling, as the apps wait 5 s at
-    /// most for their answers.
+    /// Ctrl+Return there lets the response go, and the focus goes to the page's tab; then Tab from
+    /// the heading's last button goes into the page, rather than passing it by. A request that
+    /// pauses while the focus is in the page gives the focus to its editor. Another that pauses while
+    /// the focus is on Main Menu leaves it there; a toast's Show, as the notification's does, gives
+    /// it to that request's editor; and Continue there gives it to its response's editor, through
+    /// the tab, again. Quickly, without settling, as the apps wait 5 s at most for their answers.
     private func checkBothHeld(_ traffic: Traffic) async throws {
         let port = traffic.server.port
         let details = window.details
@@ -367,6 +424,32 @@ extension SelfCheck {
         try require(
             liveFocusIsIn(details.switcher) || liveFocusIsIn(details.switcherBar),
             "once the response went on, the focus is on \(focusName()), not on the page's tab")
+        // Tab from the heading's last button goes on into the page, rather than passing it by.
+        try await until("the heading and the page to show the request") {
+            gtk_widget_get_mapped(details.headingView.commentButton) != 0 && details.isBuilt(details.page)
+        }
+        gtk_widget_grab_focus(details.headingView.commentButton)
+        try FakeInput.press("Tab", in: window.window)
+        try await until("Tab to move the focus on from Add Comment", seconds: 3) {
+            !liveFocusIsIn(details.headingView.commentButton)
+        }
+        try require(
+            liveFocusIsIn(cast(details.stack)),
+            "after Continue, Tab from Add Comment goes to \(focusName()), not into the page")
+
+        // Paused while the focus is in the page: it goes to the paused editor.
+        let inPage = sending(traffic.client, "http://127.0.0.1:\(port)/held/in-page")
+        let pausedInPage = try await held("the request paused while the focus is in the page") {
+            $0.edit.url.hasSuffix("/held/in-page")
+        }
+        let inPageEditor = try await liveEditor(of: pausedInPage.id)
+        await afterAFewFrames()
+        try require(
+            liveFocusIsIn(inPageEditor.widget),
+            "as a request paused while the focus was in the page, the focus went to \(focusName()), not its editor")
+        try FakeInput.press("Control_L", "Return", in: window.window)
+        _ = try await inPage.value
+        try await until("its editor to go") { !details.showsPausedEditor }
 
         // Paused while the focus is elsewhere: it stays there, and a toast's Show gives it to the
         // editor. The sidebar's Main Menu, or the list's while the sidebar doesn't show.
@@ -392,7 +475,8 @@ extension SelfCheck {
         try await until("the editor to go") { !details.showsPausedEditor }
         note(
             "a request and its response held: the focus went from the request's editor to the response's, then "
-                + "to the page's tab; another paused left it on Main Menu; Show gave it to that one's editor")
+                + "to the page's tab, and Tab from the heading went into the page; one paused with the focus there "
+                + "took it to its editor; another paused left it on Main Menu; Show gave it to that one's editor")
     }
 
     // MARK: - Cancel Request

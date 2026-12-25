@@ -68,6 +68,9 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
     private var said: ExchangeID?
     /// Whether the header rows are one over the other, as the request's page is narrow.
     private var rowsAreNarrow = false
+    /// Gives the focus back to the widget in the request's page that had it as its rows narrow or
+    /// widen, which takes it away for a frame.
+    private let requestFocus: BreakpointFocus
     private var listener: Int?
     private let toasts: Widget
     /// Whether the window has gone: its tasks that finish later do nothing.
@@ -216,6 +219,7 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         adw_breakpoint_bin_set_child(cast(requestBin), requestView)
         let rowsNarrow = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 500sp"))!
         adw_breakpoint_bin_add_breakpoint(cast(requestBin), rowsNarrow)
+        requestFocus = BreakpointFocus(requestBin)
 
         // The response's page.
         let nothing = namedStatusPage("Response")

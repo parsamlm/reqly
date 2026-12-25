@@ -272,11 +272,12 @@ extension SelfCheck {
     /// "Details", and the page's tab has the focus. At 1280 pixels, a body fits the details in each
     /// of its modes, and every scroller, and every button, has a name for screen readers; with a
     /// request shown, Ctrl+1 to Ctrl+5 choose its pages, which screen readers hear. The focus stays
-    /// on what shows as the panes fold and the hex lines narrow. Ctrl+K leaves it on the pinned row
-    /// that's left, Clear's button on the capture switch, and Tab from the sidebar still reaches
-    /// the list's header bar. Then three copies of Reqly: with an empty session, the first focus is
-    /// the capture switch, and with capturing on launch too, once it has started; with the session
-    /// the Mac saved, the list, once its requests show. In a copy, this part checks only that.
+    /// on what shows as the panes fold and the hex lines narrow, and on a button in the details as
+    /// their tabs move. Ctrl+K leaves it on the pinned row that's left, Clear's button on the
+    /// capture switch, and Tab from the sidebar still reaches the list's header bar. Then three
+    /// copies of Reqly: with an empty session, the first focus is the capture switch, and with
+    /// capturing on launch too, once it has started; with the session the Mac saved, the list, once
+    /// its requests show. In a copy, this part checks only that.
     func checkKeyboard() async throws {
         if app.options.startsCapturing != nil {
             try await checkTheFirstFocus()
@@ -538,8 +539,9 @@ extension SelfCheck {
     /// 1280 pixels gives it to the list's pane as the details fold away under it at 1000; a tab of
     /// the details over the list, as the tabs move under the pages at 500, gives it to the tab
     /// there, and back at 700 to the tab in the header bar, and so does one beside the list, as
-    /// checkTheTabsMovingBeside() has it; and a hex line, as the lines go from 16 bytes to 8 at
-    /// 800, to the line that has its first byte.
+    /// checkTheTabsMovingBeside() has it; Copy Headers in the details over the list keeps it as the
+    /// tabs move under the pages at 545 and back at 620; and a hex line, as the lines go from 16
+    /// bytes to 8 at 800, to the line that has its first byte.
     private func checkTheFocusAsPanesChange(_ ids: [ExchangeID]) async throws {
         let window = window
         let details = window.details
@@ -602,6 +604,40 @@ extension SelfCheck {
         try await Task.sleep(for: .milliseconds(500))
         try require(isOnTabAbove(), "500 ms later, the \(focusType) has the focus, not the tab: \(moves)")
         seen.append("and as they go back into the header bar at 700 px: the tab there")
+
+        // Copy Headers in the details over the list keeps it as the tabs go under the pages at 545
+        // px and back at 620, where only the details' breakpoint changes, not the window's.
+        let breakpoints = [
+            (window.listNarrows, "1400 sp"), (window.detailsOver, "1100 sp"), (window.sidebarFolds, "760 sp"),
+            (window.columnsGo, "640 sp"), (window.headerNarrows, "520 sp"), (window.sizeGoes, "400 sp"),
+        ]
+        let widths = {
+            let current = adw_application_window_get_current_breakpoint(cast(window.window))
+            let name = breakpoints.first { $0.0 == current }?.1 ?? "none"
+            return "the window \(gtk_widget_get_width(window.window)) px wide, its breakpoint \(name), the details "
+                + "\(gtk_widget_get_width(details.widget)) px"
+        }
+        try await resize(to: 620)
+        try require(
+            window.detailsAreOver
+                && adw_application_window_get_current_breakpoint(cast(window.window)) == window.columnsGo,
+            "at 620 px, the details aren't over the list, or the window's breakpoint isn't 640 sp: \(widths())")
+        gtk_widget_grab_focus(copy)
+        try await until("Copy Headers to have the focus at 620 px", seconds: 3) { self.focusWidget == copy }
+        for (width, isNarrow) in [(Int32(545), true), (620, false)] {
+            moves = []
+            try await resize(to: width)
+            let tabsUnder = adw_breakpoint_bin_get_current_breakpoint(cast(details.widget)) == details.narrow
+            try require(
+                adw_application_window_get_current_breakpoint(cast(window.window)) == window.columnsGo
+                    && tabsUnder == isNarrow,
+                "at \(width) px, the details' tabs are \(tabsUnder ? "under" : "above") the pages, with \(widths())")
+            try require(
+                focusWidget == copy,
+                "at \(width) px, the \(focusType) in the \(pane(of: focusWidget)) has the focus, not Copy Headers: "
+                    + "\(moves)")
+        }
+        seen.append("Copy Headers in the details over the list, as their tabs go under the pages at 545 px and back")
 
         try await resize(to: 1000)
         let view = try present(details.bodies[.response], "the Response page has no body")

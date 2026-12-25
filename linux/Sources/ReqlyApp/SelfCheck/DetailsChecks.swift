@@ -16,13 +16,14 @@ extension SelfCheck {
     /// cookies both ways and a secret Authorization, whose headers show as dots until Show, and
     /// stay shown, whose cookies' values show with Show Values, and whose Raw page shows them with
     /// Show Them; Copy Headers and Copy Raw Request; a pin, a color and a comment, saved with
-    /// Enter and on leaving the field, and removed, without reading the details again; the pages
+    /// Enter and on leaving the field, and removed, without reading the details again, and its
+    /// field keeping the focus, unsaved, as the details' tabs move over the list; the pages
     /// as screen readers have them, one Tab stop to a row; pictures of each page in light and
     /// dark; a failed one; an encrypted connection, whose note's button decrypts its host, and
-    /// stops; and live ones, which the details follow, but not while the focus is in the page or
-    /// the whole body is open. Then, in a copy of Reqly with the session the Mac saved, its
-    /// decrypted, failed, blocked, gRPC and encrypted requests, and one from a phone. In that copy,
-    /// this part checks only that.
+    /// stops; and live ones, which the details follow, but not while the focus is in the page,
+    /// also as the details' tabs move, or the whole body is open. Then, in a copy of Reqly with the
+    /// session the Mac saved, its decrypted, failed, blocked, gRPC and encrypted requests, and one
+    /// from a phone. In that copy, this part checks only that.
     func checkDetails() async throws {
         if app.options.smokeSession != nil {
             try await checkTheMacsDetails()
@@ -220,6 +221,7 @@ extension SelfCheck {
 
         try await checkTheMarks(id, session: session)
         try await checkTheComment(id, session: session)
+        try await checkTheCommentAsTabsMove(id, session: session)
         try await checkATabsClick()
         try await takePictures("details")
     }
@@ -300,6 +302,86 @@ extension SelfCheck {
         try require(
             focus == details.headingView.commentButton, "the Comment button doesn't have the focus once it's gone")
         note("comment: saved with Enter, trimmed, and on leaving the field; an empty one removes it")
+    }
+
+    /// With the details over the list at 620 pixels, Add Comment's field, empty and then with words
+    /// in it, keeps the keyboard's focus as the details' tabs go under the pages at 545 pixels and
+    /// back at 620, though GTK and libadwaita take it out of the field for a frame each time: its
+    /// section still shows, and nothing is saved till you leave it.
+    private func checkTheCommentAsTabsMove(_ id: ExchangeID, session: SessionHost) async throws {
+        let window = window
+        let details = window.details
+        let field = details.commentField
+        var width: Int32 = 0
+        var height: Int32 = 0
+        gtk_window_get_default_size(cast(window.window), &width, &height)
+        let showsContent = adw_navigation_split_view_get_show_content(window.inner)
+        defer {
+            adw_navigation_split_view_set_show_content(window.inner, showsContent)
+            gtk_window_set_default_size(cast(window.window), width, height)
+        }
+        try await resizeWindow(window.window, to: 620)
+        try await open(id)
+        try require(window.detailsAreOver, "at 620 px, the details aren't over the list")
+        let words = "Written as the tabs move"
+        for typed in ["", words] {
+            let what = typed.isEmpty ? "empty" : "with words in it"
+            details.editComment()
+            try await until("the comment field to have the focus", seconds: 3) {
+                gtk_widget_get_mapped(field) != 0 && self.focusWidget.map { self.window.isInside($0, field) } ?? false
+            }
+            gtk_editable_set_text(cast(field), typed)
+            await settle()
+            let had = try present(focusWidget, "nothing has the focus")
+            g_object_ref(raw(had))
+            defer { g_object_unref(raw(had)) }
+            for (shown, isNarrow) in [(Int32(545), true), (620, false)] {
+                try await resizeWindow(window.window, to: shown)
+                let tabsUnder = adw_breakpoint_bin_get_current_breakpoint(cast(details.widget)) == details.narrow
+                try require(
+                    tabsUnder == isNarrow && window.detailsAreOver,
+                    "at \(shown) px, the details' tabs are \(tabsUnder ? "under" : "above") the pages, "
+                        + "\(window.detailsAreOver ? "" : "not ")over the list")
+                try require(
+                    focusWidget == had && gtk_widget_get_visible(details.commentSection) != 0,
+                    "at \(shown) px, as the details' tabs moved, the \(focusType) has the focus, not the comment's "
+                        + typeName(raw(had))
+                        + ", and its section \(gtk_widget_get_visible(details.commentSection) != 0 ? "shows" : "hides")"
+                        + ", the field \(what)")
+                let saved = await annotation(id, session).comment
+                try require(
+                    saved == nil,
+                    "at \(shown) px, the comment, \(what), was saved as “\(saved ?? "")” while you were writing it")
+            }
+            if typed.isEmpty {
+                emit(raw(field), "activate")
+            } else {
+                gtk_widget_grab_focus(details.headingView.pinButton)
+                try await untilTheSession("leaving the field to save the comment", seconds: 3) {
+                    await self.annotation(id, session).comment == words
+                }
+                gtk_widget_grab_focus(field)
+                gtk_editable_set_text(cast(field), "")
+                emit(raw(field), "activate")
+            }
+            try await untilTheSession("the comment to go", seconds: 3) {
+                await self.annotation(id, session).comment == nil
+            }
+            await settle()
+            try require(
+                gtk_widget_get_visible(details.commentSection) == 0, "the comment still shows once it's gone")
+        }
+        note(
+            "comment: Add Comment's field, empty and with words, keeps the focus as the details' tabs go under the "
+                + "pages at 545 px and back at 620, its section shown, nothing saved till you leave it")
+        adw_navigation_split_view_set_show_content(window.inner, showsContent)
+        gtk_window_set_default_size(cast(window.window), width, height)
+        // GTK keeps the window on the screen, inside the shadow's margin.
+        try await until("the window back to its size", seconds: 5) {
+            let now = gtk_widget_get_width(window.window)
+            return now <= width && now > width - 20
+        }
+        await settle()
     }
 
     // MARK: - A failed request
@@ -469,6 +551,7 @@ extension SelfCheck {
         note("live: “\(waiting.last ?? "")”, then “\(words(in: details.heading).last ?? "")”, read again")
         try await checkAHiddenLiveRequest(client, server: server, session: session)
         try await checkALiveRequestsFocus(client, server: server, session: session)
+        try await checkALiveRequestsFocusAsTabsMove(client, server: server, session: session)
         try await checkAGrowingWholeBody(client, server: server, session: session)
         try await checkAFastGrowingBody(client, server: server, session: session)
         try await checkTheFocusAsABodyEnds(client, server: server, session: session, onTheButton: false)
@@ -672,6 +755,77 @@ extension SelfCheck {
         try await until("the details to follow the response to its end", seconds: 5) {
             details.summary?.state == .completed
         }
+    }
+
+    /// A response that comes a piece at a time, chosen as it comes, with the details over the list at
+    /// 620 pixels and the keyboard's focus in its Overview: as the details' tabs go under the pages
+    /// at 545 pixels and back at 620, GTK and libadwaita move the focus out of the details for a
+    /// frame, but the page still waits as its Received grows, so the widget that had the focus has
+    /// it again.
+    private func checkALiveRequestsFocusAsTabsMove(
+        _ client: ProxyClient, server: TestServer, session: SessionHost
+    ) async throws {
+        let window = window
+        let details = window.details
+        var width: Int32 = 0
+        var height: Int32 = 0
+        gtk_window_get_default_size(cast(window.window), &width, &height)
+        let showsContent = adw_navigation_split_view_get_show_content(window.inner)
+        defer {
+            adw_navigation_split_view_set_show_content(window.inner, showsContent)
+            gtk_window_set_default_size(cast(window.window), width, height)
+        }
+        try await resizeWindow(window.window, to: 620)
+        // Long enough for the window to settle at each width, which takes 5 s at most, as the
+        // heading's Received grows meanwhile.
+        let drip = Task { try await client.send(server.url(.drip, "pieces=250&gap=150")) }
+        let id = try await newest(session) { $0.path == "/drip" && $0.port == server.port && !$0.state.isFinished }
+        try await open(id)
+        try require(window.detailsAreOver, "at 620 px, the details aren't over the list")
+        try await pageWords(.overview)
+        await settle()
+        let box = try present(details.contents[.overview], "Overview has no box")
+        let stay = try present(
+            DetailsPane.focusables(in: box).first { gtk_widget_get_mapped($0) != 0 },
+            "Overview has nothing that takes the focus")
+        g_object_ref(raw(stay))
+        defer { g_object_unref(raw(stay)) }
+        gtk_widget_grab_focus(stay)
+        try await until("the Overview's first value to have the focus", seconds: 3) { self.focusWidget == stay }
+        var widths = "620 px"
+        for (shown, isNarrow) in [(Int32(545), true), (620, false)] {
+            // The page waits once the details have read more of the response with the focus in it.
+            let received = details.details?.exchange.bytesReceived ?? 0
+            try await until("the details to read more of the response at \(widths)", seconds: 5) {
+                (details.details?.exchange.bytesReceived ?? 0) > received
+            }
+            try await resizeWindow(window.window, to: shown)
+            widths += " and \(shown) px"
+            let tabsUnder = adw_breakpoint_bin_get_current_breakpoint(cast(details.widget)) == details.narrow
+            try require(
+                tabsUnder == isNarrow && window.detailsAreOver,
+                "at \(shown) px, the details' tabs are \(tabsUnder ? "under" : "above") the pages, "
+                    + "\(window.detailsAreOver ? "" : "not ")over the list")
+            try require(
+                details.summary?.state.isFinished == false, "the response ended before the check at \(shown) px")
+            let isInPage = gtk_widget_is_ancestor(stay, box) != 0
+            try require(
+                focusWidget == stay && isInPage,
+                "at \(shown) px, as the details' tabs moved, the \(focusType) has the focus, not the Overview's "
+                    + "\(typeName(raw(stay))), which \(isInPage ? "is still" : "isn't") in the page")
+        }
+        note(
+            "live, the focus in the Overview, the details over the list: it stays there as their tabs go under the "
+                + "pages at 545 px and back at 620")
+        _ = try await drip.value
+        adw_navigation_split_view_set_show_content(window.inner, showsContent)
+        gtk_window_set_default_size(cast(window.window), width, height)
+        // GTK keeps the window on the screen, inside the shadow's margin.
+        try await until("the window back to its size", seconds: 5) {
+            let now = gtk_widget_get_width(window.window)
+            return now <= width && now > width - 20
+        }
+        await settle()
     }
 
     /// A response too big to show inline that's still coming: its whole body, opened, stays open as
