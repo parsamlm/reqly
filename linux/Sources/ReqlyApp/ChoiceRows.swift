@@ -70,21 +70,24 @@ enum ChoiceRows {
             // list's cursor, and Tab left the cursor on the chosen row, so the focus would go to
             // the row after it.
             let focus = gtk_event_controller_focus_new()!
-            connect(focus, "enter") { giveFocusToChosen(from: row, in: made) }
+            connect(focus, "enter") { giveFocusToChosen(from: row) }
             gtk_widget_add_controller(row, focus)
         }
         return made
     }
 
-    /// Gives the focus from `row`, which just took it, to the chosen one of `rows`, if `row` still
-    /// has it and isn't chosen, and the chosen one shows. It waits until nothing more urgent does,
-    /// as a click on `row` gives it the focus before it chooses it.
-    private static func giveFocusToChosen(from row: Widget, in rows: [(row: Widget, check: Widget)]) {
+    /// Gives the focus from `row`, which just took it, to the chosen row of its group, if `row`
+    /// still has it and isn't chosen, and the chosen one shows. It waits until nothing more urgent
+    /// does, as a click on `row` gives it the focus before it chooses it. The other rows may be
+    /// gone by then, as when Escape closes the Block editor at once, with animations off, so it
+    /// reads only `row`, which it holds, and the rows of the list `row` is still in while it has
+    /// the focus.
+    private static func giveFocusToChosen(from row: Widget) {
         g_object_ref(raw(row))
         idle {
             defer { g_object_unref(raw(row)) }
-            let chosen = rows.first { gtk_check_button_get_active(cast($0.check)) != 0 }?.row
-            if gtk_widget_has_focus(row) != 0, let chosen, chosen != row, shows(chosen) {
+            guard gtk_widget_has_focus(row) != 0 else { return false }
+            if let chosen = reqly_choice_row_get_chosen(row), chosen != row, shows(chosen) {
                 gtk_widget_grab_focus(chosen)
             }
             return false

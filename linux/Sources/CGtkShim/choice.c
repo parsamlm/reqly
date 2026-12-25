@@ -80,3 +80,7 @@ GtkWidget *reqly_choice_row_new(GtkWidget *group) {
     }
     return GTK_WIDGET(row);
 }
+
+GtkWidget *reqly_choice_row_get_chosen(GtkWidget *row) {
+    return REQLY_IS_CHOICE_ROW(row) ? chosen_row(REQLY_CHOICE_ROW(row)) : NULL;
+}

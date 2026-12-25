@@ -389,6 +389,49 @@ extension SelfCheck {
             + "it, with the focus"
     }
 
+    /// Escape in a new Block editor with animations off, as GNOME's Reduce Animation has it, right
+    /// as the focus comes to the way that isn't chosen, which has ChoiceRows give the focus to the
+    /// chosen one once GTK is idle: libadwaita takes the editor away at once, and its rows go with
+    /// it before then. Nothing reads them once they've gone, which GTK would complain of, as their
+    /// checks are no longer check buttons to it.
+    private func checkChoiceRowsGoing() async throws {
+        let settings = gtk_settings_get_default()
+        set(raw(settings), "gtk-enable-animations", .bool(false))
+        defer { gtk_settings_reset_property(settings, "gtk-enable-animations") }
+        let chosenCheck = UnsafeMutablePointer<GWeakRef>.allocate(capacity: 1)
+        chosenCheck.initialize(to: GWeakRef())
+        defer {
+            g_weak_ref_clear(chosenCheck)
+            chosenCheck.deallocate()
+        }
+        let step = "Escape in the Block editor, with animations off, as the focus came to a way that isn't chosen"
+        try await withoutGTKWarnings(step) {
+            let rules = try await openRules(on: .block)
+            do {
+                let (_, editor) = try await newRuleEditor(.block)
+                let withStatus = try present(editor.kindRows["with-status"], "Block has no “\(RuleWords.withAStatus)”")
+                let closing = try present(editor.kindRows["closing-row"], "Block has no “\(RuleWords.byClosing)”")
+                gtk_check_button_set_active(cast(withStatus), 1)
+                gtk_widget_grab_focus(editor.methodRow)
+                await settle(rules.window)
+                g_weak_ref_init(chosenCheck, raw(withStatus))
+                // Before GTK is idle, as Escape handled before it would.
+                gtk_widget_grab_focus(closing)
+                adw_dialog_close(cast(editor.dialog))
+            }
+            // The self-check's own hold on the editor went at the end of the scope above.
+            if let check = g_weak_ref_get(chosenCheck) {
+                g_object_unref(check)
+                throw Failure("the Block editor's rows stayed once it closed with animations off")
+            }
+            try require(rules.editor == nil, "the Block editor stayed once it closed")
+            await settle(rules.window)
+        }
+        note(
+            "Block, with animations off: Escape as the focus came to “\(RuleWords.byClosing)”, not chosen, took the "
+                + "editor away at once, its rows gone before GTK was idle, and GTK said nothing")
+    }
+
     /// Map Local from a file, Block with a status and by closing, Map Remote and Rewrite, each made
     /// in its editor and fetched through Reqly; Breakpoint's choices; Scripts' editor.
     private func checkEachKind(_ traffic: Traffic) async throws {
@@ -472,6 +515,7 @@ extension SelfCheck {
         note(
             "Block: “\(blocked.name)”, 451 typed, then Ctrl+Return, answered 451, and the closing one closed the "
                 + "connection; its ways, as screen readers have them: \(ways); by keys: \(keys)")
+        try await checkChoiceRowsGoing()
 
         // Map Remote, to another of the server's paths, the query kept.
         (rules, editor) = try await newRuleEditor(.mapRemote)

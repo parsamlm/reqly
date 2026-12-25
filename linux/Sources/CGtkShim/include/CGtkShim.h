@@ -58,6 +58,10 @@ void reqly_numbers_set_count(GListModel *numbers, guint count);
 /// the group, on the row whose check is on (choice.c).
 GtkWidget *reqly_choice_row_new(GtkWidget *group);
 
+/// The row of `row`'s group whose check is on, found among the rows of the list `row` is in, or
+/// NULL, as when `row` is in none.
+GtkWidget *reqly_choice_row_get_chosen(GtkWidget *row);
+
 /// Whether this is the process's main thread: its thread ID is the process's.
 gboolean reqly_is_main_thread(void);
 
