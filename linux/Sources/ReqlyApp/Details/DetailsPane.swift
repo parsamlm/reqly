@@ -428,17 +428,19 @@ final class DetailsPane {
         }
         bodies = [:]
         messagesPage = nil
+        gtk_widget_set_visible(commentSection, 0)
+        gtk_widget_set_visible(heading, 0)
+        gtk_widget_set_sensitive(menuButton, cBool(id != nil))
+        showChosenPage()
+        // The paused editor takes the pages' place before they empty, so a focus in them goes to
+        // it, rather than going with what they held.
+        showPaused()
         for box in contents.values {
             DetailsBlocks.empty(box)
         }
         for widget in leaving {
             g_object_unref(raw(widget))
         }
-        gtk_widget_set_visible(commentSection, 0)
-        gtk_widget_set_visible(heading, 0)
-        gtk_widget_set_sensitive(menuButton, cBool(id != nil))
-        showChosenPage()
-        showPaused()
         updateActions()
         if id != nil {
             read()

@@ -20,12 +20,13 @@ extension SelfCheck {
     /// bad URL's problem in both; Continue with Ctrl+Return and an edited URL, and both editors go.
     /// A held response, its status and body changed; a request and then its response held, the
     /// keyboard's focus going from the request's editor to the response's and on to the page's tab,
-    /// from where Tab reaches the page, staying where it was as another pauses, and going to its
-    /// editor with a toast's Show; Cancel Request; two held, each shown in turn, the banner saying
-    /// two are held; one hidden by the search, shown at once; Continue All, with Ctrl+Alt+Return
-    /// from the composer's window; Clear while held, the editor gone within 8 s, as Windows checks;
-    /// a narrow window's banner and Show; and capturing stopped with a request held, as the live
-    /// window hides. GTK warns of nothing meanwhile.
+    /// from where Tab reaches the page, going to the editor of one that pauses while it's in the
+    /// page, staying where it was as another pauses, and going to its editor with a toast's Show;
+    /// Cancel Request; two held, each shown in turn, the banner saying two are held; one hidden by
+    /// the search, shown at once; Continue All, with Ctrl+Alt+Return from the composer's window;
+    /// Clear while held, the editor gone within 8 s, as Windows checks; a narrow window's banner
+    /// and Show; and capturing stopped with a request held, as the live window hides. GTK warns of
+    /// nothing meanwhile.
     func checkBreakpoints() async throws {
         // Wide enough for the details beside the list, where the paused editor shows by itself.
         var width: Int32 = 0
@@ -318,11 +319,11 @@ extension SelfCheck {
     /// and the response's editor, which takes its place, has the keyboard's focus, rather than the
     /// window's first widget, the sidebar's Main Menu, as the page's tab had it between the two;
     /// Ctrl+Return there lets the response go, and the focus goes to the page's tab; then Tab from
-    /// the heading's last button goes into the page, rather than passing it by. Another request that
-    /// pauses while the focus is on Main Menu leaves it there; a toast's Show, as the notification's
-    /// does, gives it to that request's editor; and Continue there gives it to its response's
-    /// editor, through the tab, again. Quickly, without settling, as the apps wait 5 s at most for
-    /// their answers.
+    /// the heading's last button goes into the page, rather than passing it by. A request that
+    /// pauses while the focus is in the page gives the focus to its editor. Another that pauses while
+    /// the focus is on Main Menu leaves it there; a toast's Show, as the notification's does, gives
+    /// it to that request's editor; and Continue there gives it to its response's editor, through
+    /// the tab, again. Quickly, without settling, as the apps wait 5 s at most for their answers.
     private func checkBothHeld(_ traffic: Traffic) async throws {
         let port = traffic.server.port
         let details = window.details
@@ -381,6 +382,20 @@ extension SelfCheck {
             liveFocusIsIn(cast(details.stack)),
             "after Continue, Tab from Add Comment goes to \(focusName()), not into the page")
 
+        // Paused while the focus is in the page: it goes to the paused editor.
+        let inPage = sending(traffic.client, "http://127.0.0.1:\(port)/held/in-page")
+        let pausedInPage = try await held("the request paused while the focus is in the page") {
+            $0.edit.url.hasSuffix("/held/in-page")
+        }
+        let inPageEditor = try await liveEditor(of: pausedInPage.id)
+        await afterAFewFrames()
+        try require(
+            liveFocusIsIn(inPageEditor.widget),
+            "as a request paused while the focus was in the page, the focus went to \(focusName()), not its editor")
+        try FakeInput.press("Control_L", "Return", in: window.window)
+        _ = try await inPage.value
+        try await until("its editor to go") { !details.showsPausedEditor }
+
         // Paused while the focus is elsewhere: it stays there, and a toast's Show gives it to the
         // editor. The sidebar's Main Menu, or the list's while the sidebar doesn't show.
         let elsewhere = gtk_widget_get_mapped(window.menuButton) != 0 ? window.menuButton : window.listMenuButton
@@ -405,8 +420,8 @@ extension SelfCheck {
         try await until("the editor to go") { !details.showsPausedEditor }
         note(
             "a request and its response held: the focus went from the request's editor to the response's, then "
-                + "to the page's tab, and Tab from the heading went into the page; another paused left it on Main "
-                + "Menu; Show gave it to that one's editor")
+                + "to the page's tab, and Tab from the heading went into the page; one paused with the focus there "
+                + "took it to its editor; another paused left it on Main Menu; Show gave it to that one's editor")
     }
 
     // MARK: - Cancel Request
