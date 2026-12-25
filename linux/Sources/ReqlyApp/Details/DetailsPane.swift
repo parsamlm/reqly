@@ -1088,21 +1088,20 @@ final class DetailsPane {
     }
 
     /// The tabs moved to the header bar or under the pages, as the pane widened or narrowed: the
-    /// focus on a tab that hid goes to the one that shows, rather than to the window's first
-    /// widget, where GTK would give it a frame later. The tab in the header bar shows at once; the
-    /// one under the pages shows a frame later, as their bar slides in, and takes the focus then,
-    /// if it shows within half a second and the tabs haven't moved again. A composer's response
-    /// laid out wider over the request than it was beside it moves them, just after its tab took
-    /// the focus, and so does a composer narrowed until its response's tabs go under its pages.
+    /// focus on a tab that hid goes to the tab that shows, rather than to wherever GTK would move
+    /// it a frame later. As the pane is first laid out after it shows, that tab shows at once and
+    /// takes the focus then, as when a composer's response first comes over the request wider than
+    /// it was beside it, just after its tab took the focus. Laid out again, as its window narrows
+    /// or widens, the pane hides what it holds for the frame in which the tabs move, as
+    /// libadwaita's breakpoint bin does, so the tab shows a frame later and takes the focus then, if
+    /// it shows within half a second and the tabs haven't moved again.
     private func tabsMoved() {
         tabMoves += 1
         guard let focus = gtk_widget_get_root(widget).flatMap({ gtk_root_get_focus($0) }) else { return }
         let hid =
             (Self.isInside(focus, switcher) && gtk_widget_get_visible(switcher) == 0)
             || (Self.isInside(focus, switcherBar) && adw_view_switcher_bar_get_reveal(cast(switcherBar)) == 0)
-        guard hid, !focusTab(), gtk_widget_get_mapped(widget) != 0,
-            adw_view_switcher_bar_get_reveal(cast(switcherBar)) != 0
-        else { return }
+        guard hid, !focusTab(), gtk_widget_get_mapped(widget) != 0 else { return }
         let move = tabMoves
         let until = monotonicMicroseconds() + 500_000
         tick(widget) { [weak self] in

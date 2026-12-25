@@ -249,6 +249,28 @@ extension SelfCheck {
         }
     }
 
+    /// Whether the keyboard's focus is on the composer's details' tab among `tabs` for the page
+    /// that shows: a tab there that shows, and is checked.
+    private func chosenTabHasFocus(_ composer: ComposerWindow, in tabs: Widget) -> Bool {
+        guard let focus = gtk_root_get_focus(cast(composer.window)) else { return false }
+        return gtk_widget_is_ancestor(focus, tabs) != 0 && gtk_widget_get_mapped(focus) != 0
+            && gtk_widget_get_state_flags(focus).rawValue & GTK_STATE_FLAG_CHECKED.rawValue != 0
+    }
+
+    /// What has the composer's keyboard focus, for a step that failed: a tab of its details, which
+    /// page's and where, or the widget's type.
+    private func focusWords(_ composer: ComposerWindow) -> String {
+        guard let focus = gtk_root_get_focus(cast(composer.window)) else { return "nothing" }
+        let place =
+            gtk_widget_is_ancestor(focus, composer.details.switcher) != 0
+            ? "in the header bar"
+            : gtk_widget_is_ancestor(focus, composer.details.switcherBar) != 0 ? "under the pages" : nil
+        guard let place else { return typeName(raw(focus)) }
+        let isChecked = gtk_widget_get_state_flags(focus).rawValue & GTK_STATE_FLAG_CHECKED.rawValue != 0
+        let shows = gtk_widget_get_mapped(focus) != 0 ? "" : ", hidden"
+        return (isChecked ? "the tab \(place)" : "another page's tab \(place)") + shows
+    }
+
     /// The live session's request `id`, once it's answered or failed.
     private func finishedRequest(_ id: ExchangeID) async throws -> Exchange {
         let session = try await session()
@@ -361,11 +383,12 @@ extension SelfCheck {
         note("\\r\\n line ends: untouched, the body went as it came; edited, with \\r\\n throughout; PROPFIND first")
     }
 
-    /// Narrowed until the response's tabs go under its pages, a focus on its tab goes with them;
-    /// narrow, the response's page comes over the request's as it's sent, and once you've gone back,
-    /// Show Response, which shows only then, brings it again, its page's tab focused, also the first
-    /// time since the composer narrowed from where the response's tabs were under its pages; at 360
-    /// pixels, with the text at 1 and 1.25, everything fits, each header's value under its name.
+    /// Narrowed until the response's tabs go under its pages, and widened again, a focus on its
+    /// chosen page's tab goes with them; narrow, the response's page comes over the request's as
+    /// it's sent, and once you've gone back, Show Response, which shows only then, brings it again,
+    /// its page's tab focused, also the first time since the composer narrowed from where the
+    /// response's tabs were under its pages; at 360 pixels, with the text at 1 and 1.25, everything
+    /// fits, each header's value under its name.
     private func checkNarrowComposer(_ composer: ComposerWindow, to server: TestServer) async throws {
         defer {
             gtk_settings_reset_property(gtk_settings_get_default(), "gtk-xft-dpi")
@@ -375,24 +398,37 @@ extension SelfCheck {
             gtk_widget_get_visible(composer.responseButton) == 0,
             "with the response beside the request, Show Response shows")
         // At 1180 pixels the response's tabs are in its header bar. At 1000 the response is beside
-        // the request, its tabs under its pages, and a focus on its tab goes with them; over the
-        // request, at 700, they're back in its header bar.
+        // the request, its tabs under its pages, and a focus on its tab goes with them, and back
+        // again as it widens; over the request, at 700, they're back in its header bar. With Timing
+        // chosen, a focus GTK or libadwaita leaves on another page's tab fails the step.
+        let details = composer.details
+        details.show(page: .timing)
+        await settle(composer.window)
         try require(
-            adw_breakpoint_bin_get_current_breakpoint(cast(composer.details.widget)) == nil
-                && composer.details.focusTab() && tabHasFocus(composer),
+            adw_breakpoint_bin_get_current_breakpoint(cast(details.widget)) == nil && details.focusTab()
+                && chosenTabHasFocus(composer, in: details.switcher),
             "at 1180 pixels, the response's tab in its header bar doesn't take the focus")
         try await resizeWindow(composer.window, to: 1000)
-        let narrowedFocus = gtk_root_get_focus(cast(composer.window))
         try require(
             adw_navigation_split_view_get_collapsed(composer.split) == 0
-                && adw_breakpoint_bin_get_current_breakpoint(cast(composer.details.widget)) == composer.details.narrow,
+                && adw_breakpoint_bin_get_current_breakpoint(cast(details.widget)) == details.narrow,
             "at 1000 pixels, the response isn't beside the request with its tabs under its pages")
         try require(
-            narrowedFocus.map {
-                gtk_widget_is_ancestor($0, composer.details.switcherBar) != 0 && gtk_widget_get_mapped($0) != 0
-            } == true,
-            "as the composer narrowed, the focus on the response's tab went to "
-                + (narrowedFocus.map { typeName(raw($0)) } ?? "nothing") + ", not its tab under the pages")
+            chosenTabHasFocus(composer, in: details.switcherBar),
+            "as the composer narrowed, the focus on the response's Timing tab went to \(focusWords(composer)), "
+                + "not its tab under the pages")
+        try await resizeWindow(composer.window, to: 1180)
+        try require(
+            adw_breakpoint_bin_get_current_breakpoint(cast(details.widget)) == nil,
+            "at 1180 pixels again, the response's tabs aren't in its header bar")
+        try require(
+            chosenTabHasFocus(composer, in: details.switcher),
+            "as the composer widened, the focus on the response's Timing tab went to \(focusWords(composer)), "
+                + "not its tab in the header bar")
+        details.show(page: .overview)
+        await settle(composer.window)
+        details.focusTab()
+        try await resizeWindow(composer.window, to: 1000)
         try await resizeWindow(composer.window, to: 700)
         try require(adw_navigation_split_view_get_collapsed(composer.split) != 0, "at 700 pixels, the pages are beside")
         adw_navigation_split_view_set_show_content(composer.split, 0)
@@ -443,7 +479,8 @@ extension SelfCheck {
             pictures.append(try await picturesInBothStyles(of: composer.window, settling: composer.window, name))
         }
         note(
-            "narrow: from 1180 pixels to 1000, a focus on the response's tab goes with the tabs under its pages; "
+            "narrow: from 1180 pixels to 1000 and back, a focus on the response's Timing tab goes with the tabs, "
+                + "under its pages and back in its header bar; "
                 + "from 1000 to 700, the first Show Response gives the focus to the tab in the header bar; "
                 + "at 700, Send brings the response over the request, and Show Response brings it back; "
                 + "at 360 it fits; "
