@@ -145,7 +145,10 @@ struct Following {
 /// in each frame, before GTK lays it out, the list moves to its end, until a frame's layout has
 /// left it there with its end where it was, and every change and the rows' contents in. On a
 /// slow computer, GTK may lay out the rows the list last asked for frames after the list was
-/// first at its end, so it gives up after a time rather than a number of frames. Rows that come
+/// first at its end, so it gives up after a time rather than a number of frames: a time from the
+/// first frame after the list asked, as GTK goes to the row only in that frame's layout, which
+/// may come long after the ask, as a desktop may draw no frames for a window that's covered
+/// whole, such as the live window under others as a request pauses there. Rows that come
 /// after the list asked wait for their own turn to show, as the list shows its newest row at most
 /// every 100 ms. It stops as you scroll up from where it left the list, as a touchscreen does: the
 /// list stops it itself for the keys, the wheel and the scrollbar.
@@ -167,14 +170,16 @@ struct GoingToTheEnd {
         case stop
     }
 
-    /// The longest it goes on after the list last asked for its newest row, in microseconds.
+    /// The longest it goes on after the first frame since the list last asked for its newest row,
+    /// in microseconds.
     static let timeLimit = 2_000_000
 
     /// Whether it goes on, frame after frame.
     private(set) var isGoing = false
     /// Counts each time it starts or stops, so a frame callback of an earlier time can stop.
     private(set) var round = 0
-    /// When the list last asked for its newest row, in monotonic microseconds.
+    /// When the list last asked for its newest row, in monotonic microseconds, and then when the
+    /// first frame after came, from which the time counts.
     private var askedAt = 0
     /// Whether the list asked for its newest row since the last frame, which GTK goes to in the
     /// next frame's layout, not before: a frame at the end until then isn't at its end for good,
@@ -242,7 +247,9 @@ struct GoingToTheEnd {
             return .scroll
         }
         guard !hasAsked else {
+            // GTK goes to the row in this frame's layout, however long after the ask it comes.
             hasAsked = false
+            askedAt = now
             leftAt = nil
             steadyEnd = nil
             return .wait

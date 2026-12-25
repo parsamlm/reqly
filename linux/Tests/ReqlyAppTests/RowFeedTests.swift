@@ -291,20 +291,37 @@ import Testing
         #expect(steps == [.wait, .move(to: 1_000), .wait, .wait, .wait, .wait, .move(to: 2_050), .wait, .stop])
     }
 
-    /// It gives up 2 s after the list last asked for its newest row, however many frames that is.
+    /// It gives up 2 s after the first frame since the list last asked for its newest row, however
+    /// many frames that is.
     @Test func givesUpAfterAWhile() {
         var ending = GoingToTheEnd()
         _ = ending.ask(now: 0)
         var steps = [ending.frame(0, 500, at: 16_000), ending.frame(0, 500, at: 1_000_000)]
-        // Asked again, it goes on 2 s from then.
+        // Asked again, it goes on 2 s from the frame after.
         let startedAgain = ending.ask(now: 1_500_000)
         steps += [ending.frame(500, 600, at: 1_516_000), ending.frame(500, 600, at: 3_000_000)]
-        steps.append(ending.frame(600, 700, at: 3_500_000))
+        steps.append(ending.frame(600, 700, at: 3_516_000))
         let wasGoing = ending.isGoing
         // The next time, it starts again.
         let startsNextTime = ending.ask(now: 4_000_000)
         #expect(!startedAgain && !wasGoing && startsNextTime)
         #expect(steps == [.wait, .move(to: 500), .wait, .move(to: 600), .stop])
+    }
+
+    /// Asked while the desktop drew no frames for the window, as for the live window covered
+    /// whole by others as a request paused there, it waits for the frames, however late: once they
+    /// come, it goes to the end GTK's layout has then, with the paused request's row in view.
+    @Test func goesOnOnceTheFramesComeLate() {
+        var ending = GoingToTheEnd()
+        let started = ending.ask(now: 0)
+        // The window shows 15 s later: the first frame lays the list out, and GTK leaves the new
+        // last row's top on the bottom edge.
+        var steps = [ending.frame(0, 500, at: 15_000_000)]
+        steps.append(ending.frame(479, 500, at: 15_016_000))
+        steps.append(ending.frame(500, 500, at: 15_033_000))
+        steps.append(ending.frame(500, 500, at: 15_050_000))
+        #expect(started && !ending.isGoing)
+        #expect(steps == [.wait, .move(to: 500), .wait, .stop])
     }
 
     /// Scrolled up from where it left the list, as a finger drags it, or no longer following, as
