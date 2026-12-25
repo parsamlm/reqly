@@ -119,6 +119,7 @@ public sealed partial class EmulatorsView : UserControl
             TextWrapping = TextWrapping.Wrap,
         });
         https.Children.Add(Blocks.Note("On Android 7 and later, apps trust it only if they opt in. Debug builds of your own apps can."));
+        https.Children.Add(AndroidAppDialog.OpenButton(main.CopySnippet));
         content.Children.Add(Card(https));
     }
 

@@ -684,8 +684,8 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Pictures the Devices window with devices left off, and a setup code for an address kept for
-    /// documentation. Nothing listens on the network, and adb never runs.
+    /// Pictures the Devices window with devices left off, Your Android app over it, and a setup code
+    /// for an address kept for documentation. Nothing listens on the network, and adb never runs.
     /// </summary>
     private async Task CheckDevicesAsync(string path)
     {
@@ -700,6 +700,7 @@ public sealed partial class MainWindow
         {
             Log($"devices: {(window.PageView as Devices.PhonesView)?.Describe()} · status “{StatusText.Text}”");
             await SaveScreenshotAsync(window.View, path + ".devices.png");
+            await CheckAndroidAppAsync(path, window);
             window.Close();
         }
         // As wide as the Phones page's cards, over the window for a moment, since its cards show the code only while devices are allowed.
@@ -716,8 +717,87 @@ public sealed partial class MainWindow
         Root.Children.Add(preview);
         await Task.Delay(1000);
         await SaveScreenshotAsync(preview, path + ".setup-code.png");
+        // The code's Your Android app…, pressed as a screen reader presses it, opens the dialog.
+        if (FindButton(preview, "Your Android app…") is { } android)
+        {
+            new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(android).Invoke();
+            var opened = await WaitForAsync(() => Devices.AndroidAppDialog.Showing is not null, 5);
+            Log($"your Android app from the phones page: {(opened ? "it opened" : "it didn't open")}");
+            Devices.AndroidAppDialog.Showing?.Hide();
+            await WaitForAsync(() => Devices.AndroidAppDialog.Showing is null, 5);
+        }
+        else
+        {
+            Log("your Android app from the phones page: no button");
+        }
         Root.Children.Remove(preview);
         await CheckSidebarWithDeviceAsync(path);
+    }
+
+    /// <summary>
+    /// Your Android app, over the Devices window: what it says, with Release builds too closed,
+    /// open, and in a narrower window, where its code scrolls sideways rather than being cut off;
+    /// and each Copy, which must copy the core's snippet exactly. Its button on the Android
+    /// emulators page isn't pressed, since that page runs adb.
+    /// </summary>
+    private async Task CheckAndroidAppAsync(string path, Devices.DevicesWindow window)
+    {
+        if (window.View.XamlRoot is not { } root)
+        {
+            Log("your Android app: not checked");
+            return;
+        }
+        var dialog = new Devices.AndroidAppDialog(root, CopySnippet);
+        var showing = dialog.ShowAsync();
+        await Task.Delay(1000);
+        Log($"your Android app: {dialog.Describe()}");
+        Log($"  at {window.AppWindow.ClientSize.Width}×{window.AppWindow.ClientSize.Height}: {dialog.Sizes()}");
+        await SaveScreenshotAsync(dialog.View, path + ".android-app.png");
+        dialog.ShowReleaseBuilds();
+        await Task.Delay(700);
+        await SaveScreenshotAsync(dialog.View, path + ".android-app-release.png");
+        (string Name, string Snippet)[] snippets =
+        [
+            ("Copy the config", Devices.AndroidAppConfig.DebugBuilds),
+            ("Copy the manifest attribute", Devices.AndroidAppConfig.ManifestAttribute),
+            ("Copy the release builds config", Devices.AndroidAppConfig.AllBuilds),
+        ];
+        foreach (var (name, snippet) in snippets)
+        {
+            lastCopied = null;
+            var says = dialog.Press(name);
+            var copied = lastCopied == snippet ? $"copied the snippet, {snippet.Length} characters"
+                : lastCopied is { } other ? $"copied something else: {other.ReplaceLineEndings("⏎")}"
+                : "copied nothing";
+            Log($"  {name}: {copied} · the button says {says}");
+        }
+        var size = window.AppWindow.Size;
+        window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32(560, 640));
+        await Task.Delay(1000);
+        Log($"  at {window.AppWindow.ClientSize.Width}×{window.AppWindow.ClientSize.Height}: {dialog.Sizes()}");
+        await SaveScreenshotAsync(dialog.View, path + ".android-app-narrow.png");
+        dialog.Hide();
+        await showing;
+        Log($"  closing it: {(Devices.AndroidAppDialog.Showing is null ? "closed" : "still open")}");
+        window.AppWindow.Resize(size);
+    }
+
+    /// <summary>The first button in an element whose title is this, as it's laid out.</summary>
+    private static Button? FindButton(DependencyObject element, string title)
+    {
+        for (var index = 0; index < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(element); index++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(element, index);
+            if (child is Button button && button.Content as string == title)
+            {
+                return button;
+            }
+            if (FindButton(child, title) is { } found)
+            {
+                return found;
+            }
+        }
+        return null;
     }
 
     /// <summary>

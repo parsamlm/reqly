@@ -244,6 +244,8 @@ public sealed partial class PhonesView : UserControl
         address.Children.Add(Blocks.IconButton("", "Copy address", () => main.CopyAddress(url)));
         words.Children.Add(address);
         words.Children.Add(Blocks.Note("The page there has Reqly's certificate, and the steps for iPhone, iPad and Android."));
+        words.Children.Add(Blocks.Note("Your own Android app's debug builds can trust Reqly's certificate too."));
+        words.Children.Add(AndroidAppDialog.OpenButton(main.CopySnippet));
         Grid.SetColumn(words, 1);
         grid.Children.Add(words);
         return grid;

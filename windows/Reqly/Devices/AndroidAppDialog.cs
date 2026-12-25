@@ -1,0 +1,270 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
+using Reqly.Inspector;
+
+namespace Reqly.Devices;
+
+/// <summary>
+/// Your Android app, as the Mac's sheet: how your own app's debug builds can trust Reqly's
+/// certificate, with a network security config and the manifest attribute that names it, each
+/// with Copy, and the config for release builds too, closed at first. The Devices window opens it
+/// from its Android emulators page and its phones page.
+/// </summary>
+public sealed class AndroidAppDialog
+{
+    private readonly ContentDialog dialog;
+    private readonly Expander releaseBuilds;
+    private readonly Action<string> copy;
+    /// <summary>What the dialog says, in order, for the self-check.</summary>
+    private readonly List<string> words = [];
+    /// <summary>The code blocks, by their names for screen readers, for the self-check.</summary>
+    private readonly List<(string Name, string Snippet, TextBlock Text, ScrollViewer Scroller)> blocks = [];
+    /// <summary>The Copy buttons, by their names for screen readers, and what pressing one does.</summary>
+    private readonly Dictionary<string, (Button Button, Func<Task> Press)> copies = [];
+
+    public AndroidAppDialog(XamlRoot root, Action<string> copy)
+    {
+        this.copy = copy;
+        var content = new StackPanel { Spacing = 12, Padding = new Thickness(0, 0, 12, 0) };
+        content.Children.Add(Paragraph("Since Android 7, apps trust only the system's certificates. Your app's debug builds can trust Reqly's too, with a network security config. Release builds stay as they are."));
+
+        content.Children.Add(Heading("Add the config"));
+        content.Children.Add(Paragraph($"Save this in your app's resources as `{AndroidAppConfig.Path}`, such as in `app/src/main/res/xml`."));
+        content.Children.Add(Code(AndroidAppConfig.DebugBuilds, "network_security_config.xml", "Copy the config"));
+
+        content.Children.Add(Heading("Name it in the manifest"));
+        content.Children.Add(Paragraph("In `AndroidManifest.xml`, add this to the `<application>` element:"));
+        content.Children.Add(Code(AndroidAppConfig.ManifestAttribute, "Manifest attribute", "Copy the manifest attribute"));
+
+        content.Children.Add(Heading("Run a debug build"));
+        content.Children.Add(Paragraph("Install Reqly's certificate on the device or emulator and point it at Reqly, then run your app's debug build."));
+        content.Children.Add(Paragraph(
+            $"If your app has a network security config already, add `{AndroidAppConfig.UserCertificates}` to the trust anchors of its `<debug-overrides>`.",
+            secondary: true));
+
+        // The config that trusts Reqly's certificate in every build, closed at first, as it's for
+        // builds you don't publish.
+        const string releaseTitle = "Release builds too";
+        words.Add(releaseTitle);
+        var release = new StackPanel { Spacing = 12 };
+        release.Children.Add(Paragraph("To trust Reqly's certificate in release builds as well, use this config instead. Anyone who installs a certificate could then read your app's HTTPS, so keep it out of the builds you publish."));
+        release.Children.Add(Code(AndroidAppConfig.AllBuilds, "Release builds config", "Copy the release builds config"));
+        releaseBuilds = new Expander
+        {
+            Header = new TextBlock { Text = releaseTitle, Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] },
+            Content = release,
+            IsExpanded = false,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(0, 8, 0, 0),
+        };
+        AutomationProperties.SetName(releaseBuilds, releaseTitle);
+        content.Children.Add(releaseBuilds);
+
+        var footer = new StackPanel { Spacing = 4, Margin = new Thickness(0, 4, 0, 0) };
+        footer.Children.Add(Paragraph(
+            "Pins your app checks in its own code, such as with OkHttp's CertificatePinner, still apply. Flutter's HTTP client uses neither Android's proxy setting nor these certificates.",
+            secondary: true));
+        const string more = "More on reqly.net";
+        words.Add(more);
+        footer.Children.Add(new HyperlinkButton { Content = more, NavigateUri = AndroidAppConfig.Help, Padding = new Thickness(0) });
+        content.Children.Add(footer);
+
+        dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
+            Title = "Your Android app",
+            // Its own scroller, as About's license has, so the dialog fits a short window.
+            Content = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+            CloseButtonText = "Close",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        // Wide enough for the configs' lines beside their Copy buttons. In a narrower window, the
+        // dialog is narrower, and the code scrolls sideways.
+        dialog.Resources["ContentDialogMaxWidth"] = 640.0;
+    }
+
+    /// <summary>Your Android app…, which opens the dialog over the window the button is in.</summary>
+    public static Button OpenButton(Action<string> copy)
+    {
+        var button = new Button { Content = "Your Android app…", HorizontalAlignment = HorizontalAlignment.Left };
+        button.Click += async (_, _) =>
+        {
+            if (button.XamlRoot is { } root)
+            {
+                await new AndroidAppDialog(root, copy).ShowAsync();
+            }
+        };
+        return button;
+    }
+
+    /// <summary>The dialog while it shows, for the self-check.</summary>
+    public static AndroidAppDialog? Showing { get; private set; }
+
+    /// <summary>The dialog itself, for the self-check's picture of it.</summary>
+    public UIElement View => dialog;
+
+    /// <summary>Shows the dialog, and returns once it closes. Only one dialog shows at a time.</summary>
+    public async Task ShowAsync()
+    {
+        try
+        {
+            var closed = dialog.ShowAsync().AsTask();
+            Showing = this;
+            await closed;
+        }
+        catch (Exception error)
+        {
+            // Another dialog shows there already.
+            AppLog.Write($"your Android app's dialog didn't show: {error.Message}");
+        }
+        finally
+        {
+            if (Showing == this)
+            {
+                Showing = null;
+            }
+        }
+    }
+
+    public void Hide() => dialog.Hide();
+
+    /// <summary>Opens Release builds too, for the self-check.</summary>
+    public void ShowReleaseBuilds() => releaseBuilds.IsExpanded = true;
+
+    /// <summary>
+    /// Presses the Copy button with this name for screen readers, as a click does, for the
+    /// self-check, and says what the button says then.
+    /// </summary>
+    public string Press(string name)
+    {
+        if (!copies.TryGetValue(name, out var found))
+        {
+            return "no such button";
+        }
+        _ = found.Press();
+        return found.Button.Content as string ?? "";
+    }
+
+    /// <summary>What the dialog says, and its code blocks, for the self-check.</summary>
+    public string Describe() =>
+        $"{dialog.Title} · {string.Join(" | ", words)} · code: " +
+        string.Join(", ", blocks.Select(block => $"{block.Name} ({(block.Text.Text == block.Snippet ? "shows the snippet" : "shows something else")})")) +
+        $" · {dialog.CloseButtonText}";
+
+    /// <summary>How wide the code blocks are, and whether each one scrolls sideways, for the self-check.</summary>
+    public string Sizes() =>
+        $"dialog {dialog.ActualWidth:0}×{dialog.ActualHeight:0} · " +
+        string.Join(", ", blocks.Select(block =>
+            $"{block.Name} {block.Scroller.ViewportWidth:0} wide, {(block.Scroller.ExtentWidth > block.Scroller.ViewportWidth + 0.5 ? $"scrolls sideways to {block.Scroller.ExtentWidth:0}" : "fits")}"));
+
+    private TextBlock Heading(string text)
+    {
+        words.Add(text);
+        return new TextBlock
+        {
+            Text = text,
+            Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"],
+            Margin = new Thickness(0, 8, 0, 0),
+        };
+    }
+
+    /// <summary>A paragraph that wraps, with the parts between backticks, such as a file's name, in monospace.</summary>
+    private TextBlock Paragraph(string text, bool secondary = false)
+    {
+        var paragraph = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        if (secondary)
+        {
+            paragraph.Foreground = Blocks.Resource("TextFillColorSecondaryBrush");
+        }
+        var parts = text.Split('`');
+        for (var index = 0; index < parts.Length; index++)
+        {
+            if (parts[index].Length == 0)
+            {
+                continue;
+            }
+            var run = new Run { Text = parts[index] };
+            if (index % 2 == 1)
+            {
+                run.FontFamily = Blocks.Mono;
+            }
+            paragraph.Inlines.Add(run);
+        }
+        words.Add(string.Concat(parts));
+        return paragraph;
+    }
+
+    /// <summary>
+    /// A snippet in monospace, which you can select, in a box that scrolls sideways rather than
+    /// wrap its lines, and its Copy button beside it.
+    /// </summary>
+    private Grid Code(string snippet, string name, string copyName)
+    {
+        var text = new TextBlock
+        {
+            Text = snippet,
+            FontFamily = Blocks.Mono,
+            FontSize = 12,
+            TextWrapping = TextWrapping.NoWrap,
+            IsTextSelectionEnabled = true,
+            Padding = new Thickness(12, 10, 12, 12),
+        };
+        var scroller = new ScrollViewer
+        {
+            Content = text,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollMode = ScrollMode.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollMode = ScrollMode.Disabled,
+        };
+        AutomationProperties.SetName(scroller, name);
+        blocks.Add((name, snippet, text, scroller));
+        var frame = new Border
+        {
+            Background = Blocks.Resource("ControlFillColorSecondaryBrush"),
+            CornerRadius = new CornerRadius(8),
+            Child = scroller,
+        };
+        var button = CopyButton(copyName, snippet);
+        var line = new Grid { ColumnSpacing = 8 };
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        line.Children.Add(frame);
+        Grid.SetColumn(button, 1);
+        line.Children.Add(button);
+        return line;
+    }
+
+    /// <summary>
+    /// Copy, named for what it copies: it puts the snippet on the clipboard as it is, then says
+    /// Copied for a moment, as the crash report's Copy does, and tells screen readers so.
+    /// </summary>
+    private Button CopyButton(string name, string snippet)
+    {
+        var button = new Button { Content = "Copy", VerticalAlignment = VerticalAlignment.Top };
+        AutomationProperties.SetName(button, name);
+        var presses = 0;
+        async Task PressAsync()
+        {
+            copy(snippet);
+            var press = ++presses;
+            button.Content = "Copied";
+            FrameworkElementAutomationPeer.FromElement(button)?.RaiseNotificationEvent(
+                AutomationNotificationKind.ActionCompleted, AutomationNotificationProcessing.ImportantMostRecent, "Copied", "copy");
+            await Task.Delay(TimeSpan.FromSeconds(2));
+            // Unless it was pressed again since.
+            if (press == presses)
+            {
+                button.Content = "Copy";
+            }
+        }
+        button.Click += async (_, _) => await PressAsync();
+        copies[name] = (button, PressAsync);
+        return button;
+    }
+}
