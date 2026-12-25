@@ -469,7 +469,7 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task CheckScrolledUpAsync(string path, HttpClient client, string url)
     {
-        if ((listScroller ??= FindScroller(List)) is not { } scroller || list is null)
+        if ((listScroller ??= FindChild<ScrollViewer>(List)) is not { } scroller || list is null)
         {
             Log("follow: scrolled up: not checked, since the list has no scroller");
             return;
@@ -521,7 +521,7 @@ public sealed partial class MainWindow
     /// <summary>Where a row is laid out, from the top of what the list shows, or nothing while it isn't laid out.</summary>
     private (double Top, double Bottom)? PlaceInList(Traffic.RequestRow row)
     {
-        listScroller ??= FindScroller(List);
+        listScroller ??= FindChild<ScrollViewer>(List);
         if (listScroller is null || List.ContainerFromItem(row) is not FrameworkElement item)
         {
             return null;
@@ -684,8 +684,8 @@ public sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Pictures the Devices window with devices left off, and a setup code for an address kept for
-    /// documentation. Nothing listens on the network, and adb never runs.
+    /// Pictures the Devices window with devices left off, Your Android app over it, and a setup code
+    /// for an address kept for documentation. Nothing listens on the network, and adb never runs.
     /// </summary>
     private async Task CheckDevicesAsync(string path)
     {
@@ -700,9 +700,10 @@ public sealed partial class MainWindow
         {
             Log($"devices: {(window.PageView as Devices.PhonesView)?.Describe()} · status “{StatusText.Text}”");
             await SaveScreenshotAsync(window.View, path + ".devices.png");
+            await CheckAndroidAppAsync(path, window);
             window.Close();
         }
-        // As wide as the Phones page's cards, over the window for a moment, since its cards show the code only while devices are allowed.
+        // As wide as the Phones page's cards, over the window for a moment, since its cards show the code and Your Android app… only while devices are allowed.
         var preview = new Border
         {
             Child = Devices.PhonesView.CodePreview(this, devices, "http://192.0.2.1:9191/"),
@@ -716,8 +717,80 @@ public sealed partial class MainWindow
         Root.Children.Add(preview);
         await Task.Delay(1000);
         await SaveScreenshotAsync(preview, path + ".setup-code.png");
+        // Your Android app…, pressed as a screen reader presses it, opens the dialog.
+        if (FindChild<Button>(preview, button => button.Content as string == "Your Android app…") is { } android)
+        {
+            new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(android).Invoke();
+            var opened = await WaitForAsync(() => Devices.AndroidAppDialog.Showing?.IsOpen == true, 5);
+            var shown = Devices.AndroidAppDialog.Showing;
+            shown?.Hide();
+            var closed = await WaitForAsync(() => shown?.IsOpen != true && Devices.AndroidAppDialog.Showing is null, 5);
+            Log($"your Android app from the phones page: {(opened ? "it opened" : "it didn't open")}, {(closed ? "and closed" : "and stayed open")}");
+        }
+        else
+        {
+            Log("your Android app from the phones page: no button");
+        }
         Root.Children.Remove(preview);
         await CheckSidebarWithDeviceAsync(path);
+    }
+
+    /// <summary>
+    /// Your Android app, over the Devices window: what it says, with Release builds too closed,
+    /// open, and in a narrower window, where its code scrolls sideways rather than being cut off;
+    /// and each Copy, which must copy the core's snippet exactly. Its button on the Android
+    /// emulators page isn't pressed, since that page runs adb.
+    /// </summary>
+    private async Task CheckAndroidAppAsync(string path, Devices.DevicesWindow window)
+    {
+        if (window.View.XamlRoot is not { } root)
+        {
+            Log("your Android app: not checked");
+            return;
+        }
+        // The window's size in DIPs, which are pixels only at 100% scaling.
+        string WindowSize() => $"{root.Size.Width:0}×{root.Size.Height:0} at {root.RasterizationScale:0.##}× scaling";
+        var dialog = new Devices.AndroidAppDialog(root, CopySnippet);
+        var showing = dialog.ShowAsync();
+        var opened = await WaitForAsync(() => dialog.IsOpen, 5);
+        await Task.Delay(1000);
+        Log($"your Android app: {(opened ? "open" : "not open")} · {dialog.Describe()}");
+        Log($"  at {WindowSize()}: {dialog.Sizes()}");
+        await SaveScreenshotAsync(dialog.View, path + ".android-app.png");
+        dialog.ShowReleaseBuilds();
+        await Task.Delay(1000);
+        Log($"  Release builds too, opened: {(dialog.ShowsReleaseBuilds() ? "its config is in view" : "its config is out of view")} · {dialog.Sizes()}");
+        await SaveScreenshotAsync(dialog.View, path + ".android-app-release.png");
+        (string Name, string Snippet)[] snippets =
+        [
+            ("Copy the config", Devices.AndroidAppConfig.DebugBuilds),
+            ("Copy the manifest attribute", Devices.AndroidAppConfig.ManifestAttribute),
+            ("Copy the release builds config", Devices.AndroidAppConfig.AllBuilds),
+        ];
+        foreach (var (name, snippet) in snippets)
+        {
+            lastCopied = null;
+            var says = dialog.Press(name);
+            var copied = lastCopied == snippet ? $"copied the snippet, {snippet.Length} characters"
+                : lastCopied is { } other ? $"copied something else: {other.ReplaceLineEndings("⏎")}"
+                : "copied nothing";
+            Log($"  {name}: {copied} · the button says {says}");
+        }
+        // A narrow window, 400×640 DIPs whatever the PC's scaling, as ResizeClient counts pixels.
+        // The Devices window has no smallest size, as none of Reqly's windows has. This leaves the
+        // dialog a little more than a ContentDialog's narrowest, 320 DIPs, below which every
+        // ContentDialog is cut off at its sides.
+        var size = window.AppWindow.Size;
+        var scale = root.RasterizationScale;
+        window.AppWindow.ResizeClient(new Windows.Graphics.SizeInt32((int)Math.Round(400 * scale), (int)Math.Round(640 * scale)));
+        await Task.Delay(1000);
+        Log($"  at {WindowSize()}: {dialog.Sizes()}");
+        await SaveScreenshotAsync(dialog.View, path + ".android-app-narrow.png");
+        dialog.Hide();
+        await showing;
+        var closed = await WaitForAsync(() => !dialog.IsOpen, 5);
+        Log($"  closing it: {(closed ? "closed" : "still open")}");
+        window.AppWindow.Resize(size);
     }
 
     /// <summary>

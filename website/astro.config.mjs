@@ -58,6 +58,7 @@ export default defineConfig({
 						'docs/requests',
 						'docs/phones',
 						'docs/simulators',
+						'docs/android-apps',
 						'docs/rules',
 						'docs/scripts',
 						'docs/sending',

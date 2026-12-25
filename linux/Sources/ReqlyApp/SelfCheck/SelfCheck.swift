@@ -35,12 +35,12 @@ final class SelfCheck {
     /// Every part, in the order they run. Step 5's parts each have a list of their own: files,
     /// open-files, composer and resend (opening, saving and sending); breakpoints, rules and
     /// slow-network; scripts; connections and protobuf; devices and emulators; messages, welcome
-    /// and frame.
+    /// and frame. Step 6's Your Android App…, android-app, follows the emulators'.
     static var parts: [Part] {
         windowParts + captureParts + httpsParts + findParts + toolParts + trafficParts + detailsParts + bodyParts
             + inspectParts + filesParts + composerParts + resendParts + breakpointsParts + rulesParts + scriptsParts
-            + slowNetworkParts + connectionsParts + protobufParts + devicesParts + emulatorsParts + messagesParts
-            + welcomeParts + frameParts + openFilesParts
+            + slowNetworkParts + connectionsParts + protobufParts + devicesParts + emulatorsParts + androidAppParts
+            + messagesParts + welcomeParts + frameParts + openFilesParts
     }
 
     /// Parts that run only when `--smoke-parts` names them, never in the whole self-check.
