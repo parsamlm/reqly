@@ -207,8 +207,10 @@ extension App {
     }
 
     /// Shows what needs you, in the live window, presented first: the request, or the question.
-    /// `fromDesktop` for the notification's action, which keeps the desktop's token: see
-    /// ``presentLive(fromDesktop:)``.
+    /// `fromDesktop` for the notification's action, as the display already keeps what the window
+    /// comes forward with: the token the desktop sent with the click, or for a notification Reqly
+    /// sent to the desktop's own server, on X11, when there's none X11 can take, X's time as the
+    /// click comes. See ``presentLive(fromDesktop:)``.
     func show(_ attention: Attention, fromDesktop: Bool = false) {
         guard let window = presentLive(fromDesktop: fromDesktop) else { return }
         switch attention.subject {
