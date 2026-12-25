@@ -318,6 +318,9 @@ final class DetailsPane {
         for tabs in [switcher, switcherBar] {
             focusTabOnClick(tabs)
         }
+        // The tabs move as the breakpoint's setters show and hide them.
+        connect(switcher, "notify::visible") { [weak self] in self?.tabsMoved() }
+        connect(switcherBar, "notify::reveal") { [weak self] in self?.tabsMoved() }
         listener = model.listen { [weak self] event in
             guard let self, let shown, case .rows(_, _, _, let steps) = event else { return }
             // A live request changes as it goes, and one a filter hides sends no change.
@@ -1079,6 +1082,20 @@ final class DetailsPane {
             }
         }
         return false
+    }
+
+    /// The tabs moved to the header bar or under the pages, as the pane widened or narrowed: the
+    /// focus on a tab that hid goes to the one that shows, as GTK would give it to the window's
+    /// first widget a frame later. A composer's response laid out wider over the request than it
+    /// was beside it moves them, just after its tab took the focus.
+    private func tabsMoved() {
+        guard let focus = gtk_widget_get_root(widget).flatMap({ gtk_root_get_focus($0) }) else { return }
+        let hid =
+            (Self.isInside(focus, switcher) && gtk_widget_get_visible(switcher) == 0)
+            || (Self.isInside(focus, switcherBar) && adw_view_switcher_bar_get_reveal(cast(switcherBar)) == 0)
+        if hid {
+            focusTab()
+        }
     }
 
     /// The tab that's on among `tabs`, the button that takes the focus and shows checked.

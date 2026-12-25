@@ -362,7 +362,8 @@ extension SelfCheck {
     }
 
     /// Narrow, the response's page comes over the request's as it's sent, and once you've gone back,
-    /// Show Response, which shows only then, brings it again, its page's tab focused; at 360
+    /// Show Response, which shows only then, brings it again, its page's tab focused, also the first
+    /// time since the composer narrowed from where the response's tabs were under its pages; at 360
     /// pixels, with the text at 1 and 1.25, everything fits, each header's value under its name.
     private func checkNarrowComposer(_ composer: ComposerWindow, to server: TestServer) async throws {
         defer {
@@ -372,8 +373,29 @@ extension SelfCheck {
         try require(
             gtk_widget_get_visible(composer.responseButton) == 0,
             "with the response beside the request, Show Response shows")
+        // At 1000 pixels the response is beside the request, its tabs under its pages; over the
+        // request, at 700, they're back in its header bar.
+        try await resizeWindow(composer.window, to: 1000)
+        try require(
+            adw_navigation_split_view_get_collapsed(composer.split) == 0
+                && adw_breakpoint_bin_get_current_breakpoint(cast(composer.details.widget)) == composer.details.narrow,
+            "at 1000 pixels, the response isn't beside the request with its tabs under its pages")
         try await resizeWindow(composer.window, to: 700)
         try require(adw_navigation_split_view_get_collapsed(composer.split) != 0, "at 700 pixels, the pages are beside")
+        adw_navigation_split_view_set_show_content(composer.split, 0)
+        await settle(composer.window)
+        // The first Show Response since gives the focus to the tab that shows there.
+        gtk_widget_grab_focus(composer.responseButton)
+        try FakeInput.press("space", in: composer.window)
+        try await until("Show Response to bring the response's page") {
+            adw_navigation_split_view_get_show_content(composer.split) != 0
+        }
+        await settle(composer.window)
+        let firstFocus = gtk_root_get_focus(cast(composer.window))
+        try require(
+            tabHasFocus(composer) && firstFocus.map { gtk_widget_get_mapped($0) != 0 } == true,
+            "the first Show Response since the composer narrowed gives the focus to "
+                + (firstFocus.map { typeName(raw($0)) } ?? "nothing") + ", not the page's tab")
         adw_navigation_split_view_set_show_content(composer.split, 0)
         await settle(composer.window)
         let before = composer.sent
@@ -408,7 +430,8 @@ extension SelfCheck {
             pictures.append(try await picturesInBothStyles(of: composer.window, settling: composer.window, name))
         }
         note(
-            "narrow: at 700 pixels, Send brings the response over the request, and Show Response brings it back; "
+            "narrow: from 1000 pixels to 700, the first Show Response gives the focus to the tab in the header bar; "
+                + "at 700, Send brings the response over the request, and Show Response brings it back; "
                 + "at 360 it fits; "
                 + pictures.joined(separator: ", "))
     }
