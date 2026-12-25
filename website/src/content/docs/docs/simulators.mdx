@@ -52,7 +52,7 @@ An emulator's requests are labeled with its name. While more than one emulator i
 
 Apps in an emulator reach your computer at `10.0.2.2`, as React Native's debug builds reach Metro. Those requests go through Reqly too, and show up in it as `10.0.2.2`.
 
-Reqly sends requests for `10.0.2.2` to your computer whenever they come to it from your computer, as an emulator's do. So while Reqly captures, an app on your computer whose requests go through Reqly reaches your computer for `10.0.2.2` too, even if your network has a server at that address. To reach that server, call it by its name, if it has one: Reqly does this only for the address `10.0.2.2`, not for names. Or, for an app that uses your computer's proxy settings, add the address to the hosts those settings bypass. Do it while Reqly isn't capturing: Reqly keeps those hosts while it captures, but when it stops, it puts back the settings it found.
+Reqly sends requests for `10.0.2.2` to your computer whenever they come to it from your computer, as an emulator's do. So while Reqly captures, an app on your computer whose requests go through Reqly reaches your computer for `10.0.2.2` too, even if your network has a server at that address. To reach that server, call it by its name, if it has one: Reqly does this only for the address `10.0.2.2`, not for names.
 
 Requests you send from Reqly always reach your computer for `10.0.2.2`, so resending an emulator's request sends it where it went. A reverse proxy whose server is at `10.0.2.2` always reaches your computer too.
 
