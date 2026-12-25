@@ -58,8 +58,10 @@ enum ActivationToken {
     /// activation token, and on X11 as its startup ID. GDK takes the time after "_TIME" in an X11
     /// startup ID as your last click's, and none in its place as no time at all, which X11's
     /// desktops would refuse a window's request for the focus with, so X11's is kept only with one.
-    static func keep(_ token: String) {
-        guard let display = gdk_display_get_default() else { return }
+    /// Gives whether it was kept.
+    @discardableResult
+    static func keep(_ token: String) -> Bool {
+        guard let display = gdk_display_get_default() else { return false }
         let backend = typeName(raw(display))
         let function: String
         if backend == "GdkWaylandDisplay" {
@@ -67,23 +69,24 @@ enum ActivationToken {
         } else if backend == "GdkX11Display", token.contains("_TIME") {
             function = "gdk_x11_display_set_startup_notification_id"
         } else {
-            return
+            return false
         }
         // Each backend's own, which isn't in the headers the app is built against.
         typealias Keep = @convention(c) (OpaquePointer?, UnsafePointer<CChar>?) -> Void
-        if let keep = Newer.lookup(function, as: Keep.self) {
-            keep(display, token)
-            kept = token
-        }
+        guard let keep = Newer.lookup(function, as: Keep.self) else { return false }
+        keep(display, token)
+        kept = token
+        return true
     }
 
     /// Keeps X's time now as your last click's, for the window presented next, on X11, when the
     /// desktop's server sent no token as you clicked one of Reqly's notifications, as Cinnamon's
-    /// doesn't. Cinnamon brings one of Reqly's windows forward for the click itself, its own pick,
-    /// and GTK would present the window with the time of your last click or key in Reqly, older
-    /// than the click, so the window manager would keep its pick in front and only mark the
-    /// window presented as wanting you. X's time now comes after the click. Nothing on Wayland,
-    /// where a window comes forward only with the desktop's token.
+    /// doesn't, or sent one with no time in it, which X11 can't take, as a Wayland desktop's
+    /// server would send Reqly running on XWayland. Cinnamon brings one of Reqly's windows forward
+    /// for the click itself, its own pick, and GTK would present the window with the time of your
+    /// last click or key in Reqly, older than the click, so the window manager would keep its pick
+    /// in front and only mark the window presented as wanting you. X's time now comes after the
+    /// click. Nothing on Wayland, where a window comes forward only with the desktop's token.
     static func keepTimeNow() {
         guard let display = gdk_display_get_default(), typeName(raw(display)) == "GdkX11Display" else { return }
         typealias Time = @convention(c) (OpaquePointer?) -> UInt32
