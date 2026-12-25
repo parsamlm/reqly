@@ -136,19 +136,20 @@ final class EngineContext: Sendable {
         let host: String
         let decrypted: Bool
         let network: NetworkProfile?
-        /// The upstream proxy a tunnel that isn't decrypted goes through, if any.
-        let proxy: UpstreamProxy?
+        /// The way a tunnel that isn't decrypted goes to its server: through the upstream proxy,
+        /// or not.
+        let path: ServerPath
     }
 
     /// Remembers an open tunnel until it closes, so a change to what's decrypted, to slow
     /// network, or to the upstream proxy can close it.
     func registerTunnel(
         _ channel: any Channel, host: String, decrypted: Bool, network: NetworkProfile? = nil,
-        proxy: UpstreamProxy? = nil
+        path: ServerPath = .direct
     ) {
         let key = ObjectIdentifier(channel)
         tunnels.withLock {
-            $0[key] = Tunnel(channel: channel, host: host, decrypted: decrypted, network: network, proxy: proxy)
+            $0[key] = Tunnel(channel: channel, host: host, decrypted: decrypted, network: network, path: path)
         }
         channel.closeFuture.whenComplete { [weak self] _ in
             self?.tunnels.withLock { _ = $0.removeValue(forKey: key) }
@@ -212,8 +213,11 @@ final class EngineContext: Sendable {
         upstream.withLock { $0 = proxy }
         startNewConnections()
         let open = tunnels.withLock { Array($0.values) }
-        for tunnel in open where !tunnel.decrypted && tunnel.proxy != upstreamProxy(for: tunnel.host) {
-            tunnel.channel.close(promise: nil)
+        // A tunnel to this computer never goes through the proxy, so it stays.
+        for tunnel in open where !tunnel.decrypted && tunnel.path != .thisComputer {
+            if tunnel.path.proxy != upstreamProxy(for: tunnel.host) {
+                tunnel.channel.close(promise: nil)
+            }
         }
     }
 

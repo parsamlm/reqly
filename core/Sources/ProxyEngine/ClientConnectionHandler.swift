@@ -187,6 +187,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     private var queued: [HTTPServerRequestPart] = []
     /// What to do once you decide at a breakpoint.
     private var onDecision: ((PausedDecision) -> Void)?
+    /// The app's connection came from this computer, as an Android emulator's do, not from a
+    /// device on the network.
+    private var isFromThisComputer = false
 
     private init(
         id: ConnectionID,
@@ -208,6 +211,15 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
 
     func handlerAdded(context: ChannelHandlerContext) {
         self.context = context
+        // An HTTP/2 stream has its connection's address.
+        let address = context.channel.remoteAddress
+        isFromThisComputer = !engine.isDevice(ClientAddress(ip: address?.ipAddress ?? "", port: 0))
+    }
+
+    /// Would connecting here reach Reqly itself? For an app on this computer, 10.0.2.2 is this
+    /// computer too.
+    private func isLoop(_ authority: Authority) -> Bool {
+        engine.isLoop(authority.reached(fromThisComputer: isFromThisComputer))
     }
 
     func handlerRemoved(context: ChannelHandlerContext) {
@@ -325,8 +337,11 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 serveSetupPage(head, path: head.uri, context: context)
                 return
             }
-            if engine.isLoop(proxyTarget.authority), head.method == .GET || head.method == .HEAD {
-                // The same page, for a device that uses Reqly as its proxy already.
+            if isLoop(proxyTarget.authority), proxyTarget.authority.port == engine.listenPort,
+                head.method == .GET || head.method == .HEAD
+            {
+                // The same page, for a device that uses Reqly as its proxy already. A reverse
+                // proxy's port isn't the page's, so a request for it is a loop, as any other is.
                 serveSetupPage(head, path: proxyTarget.originForm, context: context)
                 return
             }
@@ -361,7 +376,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         if case .reverse(let route) = mode {
             engine.emit(.reverseProxy(exchange, route.localAddress))
         }
-        if engine.isLoop(target.authority) {
+        if isLoop(target.authority) {
             reject(exchange, .loopDetected, status: .loopDetected, context: context)
             return
         }
@@ -401,7 +416,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             // A body that isn't compressed can be read and changed.
             serverHead.headers.replaceOrAdd(name: "Accept-Encoding", value: "identity")
         }
-        if engine.isLoop(destination.authority) {
+        if isLoop(destination.authority) {
             reject(exchange, .loopDetected, status: .loopDetected, context: context)
             return
         }
@@ -432,7 +447,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         // HTTP/2 can't switch protocols, as WebSocket asks, and plain HTTP is HTTP/1.1.
         let switchesProtocols = serverHead.headers.contains(name: "Upgrade")
         let path = ServerPath(
-            to: destination.authority, needsTunnel: destination.usesTLS || switchesProtocols, engine: engine)
+            to: destination.authority, needsTunnel: destination.usesTLS || switchesProtocols,
+            fromThisComputer: isFromThisComputer, engine: engine)
         var serverHead = serverHead
         if case .forwardingProxy(let proxy) = path {
             // A proxy takes plain HTTP requests with the full URL.
@@ -564,7 +580,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             return
         }
         let request = RequestHead(head, scheme: "https", authority: authority, target: head.uri)
-        if engine.isLoop(authority) {
+        if isLoop(authority) {
             let exchange = engine.makeExchangeID()
             engine.emit(.requestHead(exchange, id, request, at: Date()))
             reject(exchange, .loopDetected, status: .loopDetected, context: context)
@@ -1080,7 +1096,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             deliver(answer.head, body: answer.body, trailers: nil, context: context)
         case .send(let request):
             let (head, destination) = request.applied(to: head, destination: destination)
-            if engine.isLoop(destination.authority) {
+            if isLoop(destination.authority) {
                 reject(exchange, .loopDetected, status: .loopDetected, context: context)
                 return
             }
@@ -1337,7 +1353,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         let client = NIOLoopBound(self, eventLoop: context.eventLoop)
         let network = engine.rules.networkConditions(for: authority.host)
         // An encrypted tunnel goes through the upstream proxy's own tunnel, if there's one.
-        let path = ServerPath(to: authority, needsTunnel: true, engine: engine)
+        let path = ServerPath(to: authority, needsTunnel: true, fromThisComputer: isFromThisComputer, engine: engine)
         if let proxy = path.proxy {
             engine.emit(.upstreamProxy(exchange, proxy.address))
         }
@@ -1364,7 +1380,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 let address = channel.remoteAddress?.addressAndPort
                 self.engine.emit(.serverConnected(exchange, address: address, at: Date()))
                 self.engine.registerTunnel(
-                    context.channel, host: authority.host, decrypted: false, network: network, proxy: path.proxy)
+                    context.channel, host: authority.host, decrypted: false, network: network, path: path)
                 let reply = ByteBuffer(string: "HTTP/1.1 200 Connection Established\r\n\r\n")
                 if channel.isActive {
                     self.beginTunnel(exchange, server: channel, reply: reply, context: context)

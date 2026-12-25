@@ -264,8 +264,11 @@ final class SentExchange {
             // The exchange names the client certificate only once the server has asked for it.
             clientCertificate = chosen.certificateUse
         }
+        // Reqly is an app on this computer too, so 10.0.2.2 is this computer for its own requests,
+        // as it is for an emulator's: Resend sends an emulator's request where it went.
         let path = ServerPath(
-            to: authority, needsTunnel: destination.usesTLS || head.headers.contains(name: "Upgrade"), engine: engine)
+            to: authority, needsTunnel: destination.usesTLS || head.headers.contains(name: "Upgrade"),
+            fromThisComputer: true, engine: engine)
         if case .forwardingProxy(let proxy) = path {
             // A proxy takes plain HTTP requests with the full URL.
             head.uri = "http://\(destination.hostHeader)\(head.uri)"
