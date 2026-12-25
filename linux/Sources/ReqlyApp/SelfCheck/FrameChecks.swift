@@ -252,15 +252,27 @@ extension SelfCheck {
                 rows.contains { $0.description == "Ctrl+N" },
                 "screen readers hear New Request in Keyboard Shortcuts as \(rows.map(\.line)), not with Ctrl+N")
             // Only by those words: Orca 48 said the keys' caps in the row instead, "Ctrl" without
-            // the "?", and left the words out as too like them.
+            // the "?", and left the words out as too like them. And a mark by its name, which
+            // Orca otherwise leaves out at its usual punctuation level.
             let row = tree.subtree { $0.role == "list item" && $0.name == "Keyboard Shortcuts" }
             let caps = row.dropFirst().filter { !$0.name.isEmpty && $0.name != "Keyboard Shortcuts" }
             try require(
-                row.first?.description == "Ctrl+?" && caps.isEmpty,
+                row.first?.description == "Ctrl+Question Mark" && caps.isEmpty,
                 "screen readers hear Keyboard Shortcuts in Keyboard Shortcuts as \(row.map(\.line))")
+            let settings = tree.nodes.filter { $0.role == "list item" && $0.name == "Settings" }
+            try require(
+                settings.contains { $0.description == "Ctrl+Comma" },
+                "screen readers hear Settings in Keyboard Shortcuts as \(settings.map(\.line))")
+            let titles = Set(ShortcutList.sections.flatMap(\.items).map(\.title))
+            let marked = tree.nodes.filter {
+                $0.role == "list item" && titles.contains($0.name)
+                    && $0.description.contains { !($0.isLetter || $0.isNumber || " +".contains($0)) }
+            }
+            try require(
+                marked.isEmpty, "screen readers hear marks in Keyboard Shortcuts' rows: \(marked.map(\.line))")
             note(
-                "Keyboard Shortcuts' rows say their keys: New Request, Ctrl+N; Keyboard Shortcuts, Ctrl+?, with no "
-                    + "key caps")
+                "Keyboard Shortcuts' rows say their keys: New Request, Ctrl+N; Keyboard Shortcuts, Ctrl+Question "
+                    + "Mark, with no key caps; Settings, Ctrl+Comma")
         }
         if closingWithControlW {
             try FakeInput.press("Control_L", "w", in: window)

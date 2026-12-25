@@ -63,6 +63,14 @@ enum ShortcutList {
                 Item(title: "Find Previous in a Script", keys: "<Shift><Control>g"),
             ]),
     ]
+
+    /// The name of `keys`' key, such as "Question Mark" for `<Control>question`, when it's a
+    /// punctuation mark, which screen readers hear in place of the mark: at its usual punctuation
+    /// level, Orca leaves "?" and "," out.
+    static func markName(in keys: String) -> String? {
+        let key = keys.split(separator: ">").last.map(String.init) ?? keys
+        return ["question": "Question Mark", "comma": "Comma"][key]
+    }
 }
 
 /// Keyboard Shortcuts, Ctrl+?: a dialog over the Reqly window you're in, whichever it is: the live
@@ -160,8 +168,9 @@ enum ShortcutsDialog {
     /// Reqly's own, before libadwaita 1.8: a preferences dialog of one page, as wide as
     /// libadwaita's, with a group for each section and a row for each shortcut, its keys at the
     /// row's end, which screen readers hear after its name, as GTK writes them, such as
-    /// "Shift+Ctrl+E". Unlike libadwaita's, it has no search: a preferences dialog's results show
-    /// a row's name and group, but not its keys, which are what you'd look for.
+    /// "Shift+Ctrl+E", or a mark by its name. Unlike libadwaita's, it has no search: a preferences
+    /// dialog's results show a row's name and group, but not its keys, which are what you'd look
+    /// for.
     private static func ownDialog() -> Widget {
         let dialog: Widget = cast(adw_preferences_dialog_new())
         adw_dialog_set_title(cast(dialog), "Keyboard Shortcuts")
@@ -194,11 +203,18 @@ enum ShortcutsDialog {
         return dialog
     }
 
-    /// `keys`, such as `<Shift><Control>e`, as GTK writes them for people, "Shift+Ctrl+E".
+    /// `keys`, such as `<Shift><Control>e`, as GTK writes them for people, "Shift+Ctrl+E", but a
+    /// punctuation mark by its name, "Ctrl+Question Mark" for Ctrl+?, which Orca would say without
+    /// its key.
     private static func words(for keys: String) -> String {
         var key: guint = 0
         var modifiers = GdkModifierType(rawValue: 0)
         guard gtk_accelerator_parse(keys, &key, &modifiers) != 0 else { return keys }
+        if let mark = ShortcutList.markName(in: keys) {
+            // GTK's words for the keys held, "Ctrl", without a key.
+            let held = takeString(gtk_accelerator_get_label(0, modifiers)) ?? ""
+            return held.isEmpty ? mark : "\(held)+\(mark)"
+        }
         return takeString(gtk_accelerator_get_label(key, modifiers)) ?? keys
     }
 }
