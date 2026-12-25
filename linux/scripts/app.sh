@@ -27,8 +27,9 @@
 #   --pictures DIR      keep the self-check's pictures of the window in this folder, made if it's
 #                       missing, rather than in its scratch folder, which goes
 #   --poison-freed-memory
-#                       run the self-check with the memory Reqly frees filled and none kept aside,
-#                       so using memory after it's freed crashes Reqly (self-check.sh)
+#                       run the self-check with all the memory Reqly frees filled, glibc's
+#                       per-thread cache off, so using memory after it's freed crashes Reqly
+#                       (self-check.sh)
 #   --in-place          build in this checkout with this computer's Swift, even where Docker is
 # The build uses 6 jobs unless the swift options say otherwise. If this script is stopped, its
 # container stops too; if it's killed, `docker kill <volume>-run` stops the container, and

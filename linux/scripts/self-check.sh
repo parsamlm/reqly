@@ -12,9 +12,9 @@
 # names a folder, and otherwise in the scratch folder, which goes. While some of the parts'
 # steps run, what Reqly writes to its standard error goes to a file in the scratch folder,
 # printed as the step ends; if Reqly crashes meanwhile, this prints the file, with Swift's report
-# of the crash. With REQLY_POISON_FREED_MEMORY=1 (app.sh's --poison-freed-memory), glibc fills the
-# memory Reqly frees and keeps none aside to hand out again, so using memory after it's freed
-# crashes Reqly nearly every time, rather than now and then.
+# of the crash. With REQLY_POISON_FREED_MEMORY=1 (app.sh's --poison-freed-memory), glibc fills all
+# the memory Reqly frees, including what its per-thread cache would have kept as it was, so using
+# memory after it's freed crashes Reqly nearly every time, rather than now and then.
 set -euo pipefail
 
 if [[ $# -lt 1 || $1 == -h || $1 == --help ]]; then

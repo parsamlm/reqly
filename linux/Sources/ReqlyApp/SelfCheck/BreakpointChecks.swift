@@ -1224,9 +1224,10 @@ extension SelfCheck {
     }
 
     /// The toasts the held-behind step starts with, Undo dismissed at once and Copied over it, in
-    /// a copy of Reqly in which glibc fills the memory Reqly frees and keeps none aside to hand out
-    /// again, as app.sh's --poison-freed-memory does, so a toast dismissed while libadwaita can
-    /// still write to it crashes the copy nearly every time, rather than this run now and then.
+    /// a copy of Reqly in which glibc fills all the memory Reqly frees, including what its
+    /// per-thread cache would have kept as it was, as app.sh's --poison-freed-memory does, so a
+    /// toast dismissed while libadwaita can still write to it crashes the copy nearly every time,
+    /// rather than this run now and then.
     private func checkToastSlidesInACopy() async throws {
         let lines = try await runInCopy(
             ["toast-slides"], options: [], seconds: 45,
