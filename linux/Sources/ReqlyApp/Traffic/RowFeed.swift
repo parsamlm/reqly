@@ -148,10 +148,12 @@ struct Following {
 /// first at its end, so it gives up after a time rather than a number of frames: a time from the
 /// first frame after the list asked, as GTK goes to the row only in that frame's layout, which
 /// may come long after the ask, as a desktop may draw no frames for a window that's covered
-/// whole, such as the live window under others as a request pauses there. Rows that come
-/// after the list asked wait for their own turn to show, as the list shows its newest row at most
-/// every 100 ms. It stops as you scroll up from where it left the list, as a touchscreen does: the
-/// list stops it itself for the keys, the wheel and the scrollbar.
+/// whole, such as the live window under others as a request pauses there. For the same reason, a
+/// frame that comes long after the one before counts only ``stallLimit`` of the wait: GTK wasn't
+/// laying the rows out meanwhile, as the desktop drew nothing. Rows that come after the list
+/// asked wait for their own turn to show, as the list shows its newest row at most every 100 ms.
+/// It stops as you scroll up from where it left the list, as a touchscreen does: the list stops
+/// it itself for the keys, the wheel and the scrollbar.
 ///
 /// GTK works out where the row goes from the list's height, so a list it hasn't laid out yet, as
 /// a file's is while its window says the file is opening, waits to ask GTK for the row until a
@@ -173,6 +175,11 @@ struct GoingToTheEnd {
     /// The longest it goes on after the first frame since the list last asked for its newest row,
     /// in microseconds.
     static let timeLimit = 2_000_000
+
+    /// The most of the time between two frames that counts towards ``timeLimit`` once the list
+    /// has asked GTK for its newest row, in microseconds: any more, and the desktop drew no frames
+    /// for the window meanwhile.
+    static let stallLimit = 500_000
 
     /// Whether it goes on, frame after frame.
     private(set) var isGoing = false
@@ -196,6 +203,8 @@ struct GoingToTheEnd {
     /// as long as it goes on after an ask: GTK runs the list's frame callback only once the list
     /// is about to show, which may be a while after it asked.
     private var waitingSince: Int?
+    /// When the last frame came, in monotonic microseconds, while it goes on.
+    private var lastFrameAt: Int?
 
     /// The list wants its newest row, at `now`, and asked GTK to scroll to it when it `hasSize`,
     /// that is, when GTK has laid it out; otherwise it asks in the first frame that finds it laid
@@ -212,6 +221,7 @@ struct GoingToTheEnd {
         guard !isGoing else { return false }
         isGoing = true
         round += 1
+        lastFrameAt = nil
         return true
     }
 
@@ -230,6 +240,11 @@ struct GoingToTheEnd {
         now: Int
     ) -> Step {
         guard isGoing else { return .stop }
+        if let lastFrameAt, now - lastFrameAt > Self.stallLimit {
+            // The time the desktop drew nothing doesn't count.
+            askedAt += now - lastFrameAt - Self.stallLimit
+        }
+        lastFrameAt = now
         if waitsForSize {
             let since = waitingSince ?? now
             waitingSince = since
