@@ -34,12 +34,12 @@ extension SelfCheck {
     /// editor with a toast's Show; Cancel Request; two held, each shown in turn, the banner saying
     /// two are held; one hidden by the search, shown at once; Continue All, with Ctrl+Alt+Return
     /// from the composer's window; Clear while held, the editor gone within 8 s, as Windows checks;
-    /// a narrow window's banner and Show; a pause said once in the live window; a toast in Rules,
-    /// Devices, a composer and the script editor, kept up while a screen reader runs, and gone as
-    /// its request goes on; and capturing stopped with a request held, as the live window hides.
-    /// GTK warns of nothing meanwhile. First, toasts that slide past one another, in a copy of
-    /// Reqly whose freed memory is poisoned, which says why it crashed, if it does, where the same
-    /// toasts later in this run would end it.
+    /// a narrow window's banner and Show; a pause said once in the live window, under About too; a
+    /// toast in Rules, Devices, a composer and the script editor, kept up while a screen reader
+    /// runs, and gone as its request goes on; and capturing stopped with a request held, as the
+    /// live window hides. GTK warns of nothing meanwhile. First, toasts that slide past one
+    /// another, in a copy of Reqly whose freed memory is poisoned, which says why it crashed, if it
+    /// does, where the same toasts later in this run would end it.
     func checkBreakpoints() async throws {
         // Wide enough for the details beside the list, where the paused editor shows by itself.
         var width: Int32 = 0
@@ -721,23 +721,27 @@ extension SelfCheck {
     /// A request that pauses while the live window is the one you're in is said once by Reqly,
     /// by its paused editor as its row is selected: not by the list's banner a moment before; nor,
     /// in a window whose details show another request over the list, by a toast there too, as the
-    /// paused editor takes that request's place. While the details over the list show another
-    /// held request's editor, a toast says it, with Show, and the list's banner, out of view, says
-    /// nothing. Two that pause together over the list are each said once: the second by its
-    /// editor, as its row takes the first's place, and the first by a toast; or, when the first's
-    /// row showed before the second paused, the first by its editor and the second by a toast,
-    /// which the note says. What's counted is what Reqly says: a screen reader may also read the
-    /// held row as it's selected, as Orca 48 and 50 do, which says where it is in the list.
+    /// paused editor takes that request's place. Under a dialog, such as About, it's said once by
+    /// its editor, which shows behind it, as the Mac's window shows it under a sheet, with no toast
+    /// and no notification. While the details over the list show another held request's editor, a
+    /// toast says it, with Show, and the list's banner, out of view, says nothing. Two that pause
+    /// together over the list are each said once: the second by its editor, as its row takes the
+    /// first's place, and the first by a toast; or, when the first's row showed before the second
+    /// paused, the first by its editor and the second by a toast, which the note says. What's
+    /// counted is what Reqly says: a screen reader may also read the held row as it's selected, as
+    /// Orca 48 and 50 do, which says where it is in the list.
     private func checkSaidOnce(_ traffic: Traffic) async throws {
         let session = try await session()
         let port = traffic.server.port
         let title = "Request paused by breakpoint “Held”"
         var toasted = false
+        var notified = false
         // Whether the editor showed the latest to pause, as they paused together.
         var editorShowsTheLatest = false
         // What screen readers hear as each of `paths` pauses in turn, each shown by its editor or
-        // said by a toast, and whether a toast showed in the live window; or, `together`, as they're
-        // sent at once, one shown by its editor, and the others said by a toast.
+        // said by a toast, and whether a toast showed in the live window, or a notification went;
+        // or, `together`, as they're sent at once, one shown by its editor, and the others said by
+        // a toast.
         func heardAsTheyPause(_ paths: [String], together: Bool = false) async throws -> [String] {
             var failure: (any Error)?
             let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 5) {
@@ -768,6 +772,7 @@ extension SelfCheck {
                     // What it says as it shows comes a moment after.
                     try? await Task.sleep(for: .milliseconds(600))
                     toasted = self.toastWords(in: self.window.window).contains(title)
+                    notified = self.app.notified.contains { $0.title == title }
                     await session.continueAllPaused()
                     for request in pending {
                         _ = try await request.value
@@ -788,6 +793,20 @@ extension SelfCheck {
         let beside = try await heardAsTheyPause(["/held/said"])
         try require(
             beside == [title] && !toasted, "as a request paused, the live window said \(beside), toasted: \(toasted)")
+        window.showAbout()
+        try await until("About to open over the live window") {
+            self.window.about.map { visibleDialog(over: self.window.window) == $0 && gtk_widget_get_mapped($0) != 0 }
+                ?? false
+        }
+        await settle()
+        let underAbout = try await heardAsTheyPause(["/held/said-under-about"])
+        adw_dialog_close(cast(window.about))
+        try await until("About to close") { self.window.about == nil }
+        await settle()
+        try require(
+            underAbout == [title] && !toasted && !notified,
+            "as a request paused under About, the live window said \(underAbout), toasted: \(toasted), notified: "
+                + "\(notified)")
 
         // The details over the list, showing a request that isn't held.
         var width: Int32 = 0
@@ -834,8 +853,9 @@ extension SelfCheck {
             "as two requests paused together with another's details over the list, the live window said \(together), "
                 + "toasted: \(toasted)")
         note(
-            "a pause in the live window, beside the list and over it: said once by Reqly, “\(title)”, by its "
-                + "editor; over another's editor, by a toast: “\(overHeld[1])”; two together over the list, one by "
+            "a pause in the live window, beside the list, under About too, and over it: said once by Reqly, "
+                + "“\(title)”, by its editor, with no toast or notification under About; over another's editor, by a "
+                + "toast: “\(overHeld[1])”; two together over the list, one by "
                 + "its editor, one by a toast: "
                 + (editorShowsTheLatest
                     ? "the second by its editor, as it took the first's place as the row to select"
