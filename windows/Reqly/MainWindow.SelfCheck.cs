@@ -469,7 +469,7 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task CheckScrolledUpAsync(string path, HttpClient client, string url)
     {
-        if ((listScroller ??= FindScroller(List)) is not { } scroller || list is null)
+        if ((listScroller ??= FindChild<ScrollViewer>(List)) is not { } scroller || list is null)
         {
             Log("follow: scrolled up: not checked, since the list has no scroller");
             return;
@@ -521,7 +521,7 @@ public sealed partial class MainWindow
     /// <summary>Where a row is laid out, from the top of what the list shows, or nothing while it isn't laid out.</summary>
     private (double Top, double Bottom)? PlaceInList(Traffic.RequestRow row)
     {
-        listScroller ??= FindScroller(List);
+        listScroller ??= FindChild<ScrollViewer>(List);
         if (listScroller is null || List.ContainerFromItem(row) is not FrameworkElement item)
         {
             return null;
@@ -718,7 +718,7 @@ public sealed partial class MainWindow
         await Task.Delay(1000);
         await SaveScreenshotAsync(preview, path + ".setup-code.png");
         // Your Android app…, pressed as a screen reader presses it, opens the dialog.
-        if (FindButton(preview, "Your Android app…") is { } android)
+        if (FindChild<Button>(preview, button => button.Content as string == "Your Android app…") is { } android)
         {
             new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(android).Invoke();
             var opened = await WaitForAsync(() => Devices.AndroidAppDialog.Showing?.IsOpen == true, 5);
@@ -791,24 +791,6 @@ public sealed partial class MainWindow
         var closed = await WaitForAsync(() => !dialog.IsOpen, 5);
         Log($"  closing it: {(closed ? "closed" : "still open")}");
         window.AppWindow.Resize(size);
-    }
-
-    /// <summary>The first button in an element whose title is this, as it's laid out.</summary>
-    private static Button? FindButton(DependencyObject element, string title)
-    {
-        for (var index = 0; index < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(element); index++)
-        {
-            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(element, index);
-            if (child is Button button && button.Content as string == title)
-            {
-                return button;
-            }
-            if (FindButton(child, title) is { } found)
-            {
-                return found;
-            }
-        }
-        return null;
     }
 
     /// <summary>

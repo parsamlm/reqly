@@ -808,22 +808,26 @@ public sealed partial class MainWindow : Window
     /// <summary>Whether the list shows its last row, so new rows should scroll into view.</summary>
     private bool IsAtEnd()
     {
-        listScroller ??= FindScroller(List);
+        listScroller ??= FindChild<ScrollViewer>(List);
         return listScroller is null || listScroller.VerticalOffset >= listScroller.ScrollableHeight - 30;
     }
 
-    private static ScrollViewer? FindScroller(DependencyObject element)
+    /// <summary>
+    /// The first element of this type in an element, as it's laid out, depth first, or the first
+    /// that <paramref name="matches"/>, such as the list's scroller, or a button with a title.
+    /// </summary>
+    private static T? FindChild<T>(DependencyObject element, Func<T, bool>? matches = null) where T : DependencyObject
     {
         for (var index = 0; index < VisualTreeHelper.GetChildrenCount(element); index++)
         {
             var child = VisualTreeHelper.GetChild(element, index);
-            if (child is ScrollViewer scroller)
-            {
-                return scroller;
-            }
-            if (FindScroller(child) is { } found)
+            if (child is T found && (matches is null || matches(found)))
             {
                 return found;
+            }
+            if (FindChild(child, matches) is { } inside)
+            {
+                return inside;
             }
         }
         return null;
