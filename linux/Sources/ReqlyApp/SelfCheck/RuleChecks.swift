@@ -228,7 +228,8 @@ extension SelfCheck {
 
     /// The rows of `titles`, which choose one of them, as screen readers have them once `chosen`
     /// is chosen: radio buttons called by their titles, in order, the chosen one checked, with no
-    /// check box, and their `checks` no Tab stops of their own. Gives them in a line, for a note.
+    /// check box, described by nothing, which GTK 4.14 said as their name again, and their
+    /// `checks` no Tab stops of their own. Gives them in a line, for a note.
     func requireChoiceRows(_ titles: [String], chosen: String, checks: [Widget]) async throws -> String {
         try require(
             checks.count == titles.count && checks.allSatisfy { gtk_widget_get_can_focus($0) == 0 },
@@ -241,7 +242,207 @@ extension SelfCheck {
         let said = rows.map { "\($0.role) “\($0.name)”" + ($0.has("checked") ? ", checked" : "") }
         let expected = titles.map { "radio button “\($0)”" + ($0 == chosen ? ", checked" : "") }
         try require(said == expected, "screen readers have the choices as \(said)")
+        let described = rows.filter { !$0.description.isEmpty || $0.relations["described-by"] != nil }
+        try require(
+            described.isEmpty,
+            "screen readers have the choices described: "
+                + described.map { "“\($0.name)” by “\($0.description)”, \($0.relations["described-by"] ?? [])" }
+                .joined(separator: "; "))
         return said.joined(separator: "; ")
+    }
+
+    /// Tab and the arrows in `rows`, which choose one of them with their `checks`, in `window`, as
+    /// in GTK's own radio buttons: one Tab stop, the chosen row, whichever it is, which Tab comes
+    /// to from `before` and leaves for what follows the group with that row chosen, `after`, and
+    /// Shift+Tab back; Down and Up choose the row after or before, with the focus, and stay at the
+    /// ends rather than leave the group, Home and End choose the first and the last, and the
+    /// list's other keys, such as Page Down, leave the focus on the chosen row; in `after`, when
+    /// it's a row of the same list, such as Block's Status, the list's Down keys leave the focus
+    /// there, and its Up keys put it on the chosen row, through no other; a click on a row or its
+    /// check chooses the row, with the focus. Ends with the first row chosen and the focus back
+    /// where it was, and gives what it did, for a note.
+    func requireChoiceKeys(
+        _ rows: [Widget], checks: [Widget], before: Widget, after: (Int) -> Widget, in window: Widget
+    ) async throws -> String {
+        let focus = { gtk_root_get_focus(cast(window)).map { cast($0) as Widget } }
+        let start = focus()
+        let isIn = { (focus: Widget, widget: Widget) in focus == widget || gtk_widget_is_ancestor(focus, widget) != 0 }
+        let has = { (widget: Widget) in focus().map { isIn($0, widget) } ?? false }
+        let chosen = { checks.firstIndex { gtk_check_button_get_active(cast($0)) != 0 } }
+        let title = { (index: Int) in string(adw_preferences_row_get_title(cast(rows[index]))) ?? "" }
+        // Where the focus is, and what's chosen, for a failure.
+        func place() -> String {
+            let row = focus().flatMap { focus in rows.firstIndex { isIn(focus, $0) } }
+            return row.map { "“\(title($0))”" } ?? focus().map { typeName(raw($0)) } ?? "nothing"
+        }
+        func state() -> String {
+            "\(place()), with “\(chosen().map(title) ?? "none")” chosen"
+        }
+        func expect(_ what: String, _ condition: () -> Bool) async throws {
+            do {
+                try await until(what, seconds: 3, condition)
+            } catch {
+                throw Failure("\(what), but the focus went to \(state())")
+            }
+        }
+        for index in [rows.count - 1, 0] {
+            let name = title(index)
+            gtk_check_button_set_active(cast(checks[index]), 1)
+            gtk_widget_grab_focus(before)
+            try await expect("the focus to go before the choices") { has(before) }
+            await settle(window)
+            try FakeInput.press("Tab", in: window)
+            try await expect("Tab to come to “\(name)”, chosen") { focus() == rows[index] }
+            try FakeInput.press("Tab", in: window)
+            try await expect("Tab to leave the choices from “\(name)”") { has(after(index)) }
+            try FakeInput.press("Shift_L", "Tab", in: window)
+            try await expect("Shift+Tab to come back to “\(name)”, chosen") { focus() == rows[index] }
+            try FakeInput.press("Shift_L", "Tab", in: window)
+            try await expect("Shift+Tab to leave the choices from “\(name)”") { has(before) }
+        }
+        gtk_widget_grab_focus(rows[0])
+        try await expect("the focus to go to “\(title(0))”") { focus() == rows[0] }
+        for index in rows.indices.dropFirst() {
+            try FakeInput.press("Down", in: window)
+            try await expect("Down to choose “\(title(index))”") { focus() == rows[index] && chosen() == index }
+        }
+        let last = rows.count - 1
+        try FakeInput.press("Down", in: window)
+        await settle(window)
+        try require(focus() == rows[last] && chosen() == last, "Down on the last choice went to \(state())")
+        for index in rows.indices.dropLast().reversed() {
+            try FakeInput.press("Up", in: window)
+            try await expect("Up to choose “\(title(index))”") { focus() == rows[index] && chosen() == index }
+        }
+        try FakeInput.press("Up", in: window)
+        await settle(window)
+        try require(focus() == rows[0] && chosen() == 0, "Up on the first choice went to \(state())")
+        // Home and End choose the first and the last, and Ctrl+Down and Ctrl+Up as Down and Up do.
+        try FakeInput.press("End", in: window)
+        try await expect("End to choose “\(title(last))”") { focus() == rows[last] && chosen() == last }
+        try FakeInput.press("Home", in: window)
+        try await expect("Home to choose “\(title(0))”") { focus() == rows[0] && chosen() == 0 }
+        try FakeInput.press("Control_L", "Down", in: window)
+        try await expect("Ctrl+Down to choose “\(title(1))”") { focus() == rows[1] && chosen() == 1 }
+        try FakeInput.press("Control_L", "Up", in: window)
+        try await expect("Ctrl+Up to choose “\(title(0))”") { focus() == rows[0] && chosen() == 0 }
+        // The list's other keys that move the focus leave it on the chosen row, which would
+        // otherwise be a second Tab stop in the group, and so do Left and Right.
+        let stays: [(String, () throws -> Void)] = [
+            ("Page Down", { try FakeInput.press("Next", in: window) }),
+            ("Page Up", { try FakeInput.press("Prior", in: window) }),
+            ("Shift+Down", { try FakeInput.press("Shift_L", "Down", in: window) }),
+            ("Shift+End", { try FakeInput.press("Shift_L", "End", in: window) }),
+            ("Ctrl+Shift+Down", { try FakeInput.press("Control_L", "Shift_L", "Down", in: window) }),
+            ("Right", { try FakeInput.press("Right", in: window) }),
+            ("Left", { try FakeInput.press("Left", in: window) }),
+        ]
+        for (keys, press) in stays {
+            try press()
+            await settle(window)
+            try require(
+                focus() == rows[0] && chosen() == 0, "\(keys) on “\(title(0))”, chosen, went to \(state())")
+        }
+        // From a row past the group in the same list, such as Block's Status, the list's keys that
+        // the row doesn't take would go from the chosen row, where the list's cursor stays as Tab
+        // leaves the group: the Down ones do nothing there, rather than take the focus up through
+        // the row after the chosen one, and the Up ones go up to the chosen row, through no other.
+        var pastNote = ""
+        let past = after(0)
+        if let list = gtk_widget_get_parent(rows[0]), gtk_widget_get_parent(past) == list {
+            let isRow = g_type_check_instance_is_a(cast(past), adw_preferences_row_get_type()) != 0
+            let name = (isRow ? string(adw_preferences_row_get_title(cast(past))) : nil) ?? typeName(raw(past))
+            let unchosen = rows.indices.dropFirst().map { "“\(title($0))”" }
+            let fromPast: [(keys: String, isDown: Bool, press: () throws -> Void)] = [
+                ("Ctrl+Down", true, { try FakeInput.press("Control_L", "Down", in: window) }),
+                ("Shift+Down", true, { try FakeInput.press("Shift_L", "Down", in: window) }),
+                ("Ctrl+Shift+Down", true, { try FakeInput.press("Control_L", "Shift_L", "Down", in: window) }),
+                ("Ctrl+Down on the keypad", true, { try FakeInput.press("Control_L", "KP_Down", in: window) }),
+                ("Shift+Page Down", true, { try FakeInput.press("Shift_L", "Next", in: window) }),
+                ("Ctrl+Shift+Page Down", true, { try FakeInput.press("Control_L", "Shift_L", "Next", in: window) }),
+                ("Shift+Page Down on the keypad", true, { try FakeInput.press("Shift_L", "KP_Next", in: window) }),
+                ("Ctrl+Up", false, { try FakeInput.press("Control_L", "Up", in: window) }),
+            ]
+            for (keys, isDown, press) in fromPast {
+                gtk_widget_grab_focus(rows[0])
+                try await expect("the focus to go to “\(title(0))”") { focus() == rows[0] }
+                try FakeInput.press("Tab", in: window)
+                try await expect("Tab to go on to \(name) from “\(title(0))”") { has(past) }
+                var went: [String] = []
+                let watch = connect(window, "notify::focus-widget") { went.append(place()) }
+                try press()
+                await settle(window)
+                g_signal_handler_disconnect(raw(window), watch)
+                let isUp = (has(past) || focus() == rows[0]) && !went.contains(where: unchosen.contains)
+                let isRight = isDown ? has(past) && went.isEmpty : isUp
+                try require(
+                    isRight && chosen() == 0,
+                    "\(keys) in \(name), with “\(title(0))” chosen, moved the focus to "
+                        + (went.isEmpty ? "nothing" : went.joined(separator: ", then ")) + ", ending on \(state())")
+            }
+            pastNote = ", nor do the list's keys in \(name), where the Down ones do nothing"
+        }
+        // A click on a row's check chooses the row, and the focus goes with it, as it would to one
+        // of GTK's own radio buttons, and so does a click on the row.
+        gtk_widget_grab_focus(rows[0])
+        try await expect("the focus to go to “\(title(0))”") { focus() == rows[0] }
+        try FakeInput.click(checks[1])
+        try await expect("a click on the check of “\(title(1))” to choose it") { chosen() == 1 }
+        await settle(window)
+        try require(focus() == rows[1], "a click on the check of “\(title(1))” chose it, with the focus on \(state())")
+        try FakeInput.click(rows[0])
+        try await expect("a click on “\(title(0))” to choose it") { chosen() == 0 }
+        await settle(window)
+        try require(focus() == rows[0], "a click on “\(title(0))” chose it, with the focus on \(state())")
+        if let start {
+            gtk_widget_grab_focus(start)
+        }
+        return "one Tab stop, the chosen row, either way; Down and Up choose, staying at the ends, and Home and End; "
+            + "no key leaves the focus on a row that isn't chosen\(pastNote); a click on a row or its check chooses "
+            + "it, with the focus"
+    }
+
+    /// Escape in a new Block editor with animations off, as GNOME's Reduce Animation has it, right
+    /// as the focus comes to the way that isn't chosen, which has ChoiceRows give the focus to the
+    /// chosen one once GTK is idle: libadwaita takes the editor away at once, and its rows go with
+    /// it before then. Nothing reads them once they've gone, which GTK would complain of, as their
+    /// checks are no longer check buttons to it.
+    private func checkChoiceRowsGoing() async throws {
+        let settings = gtk_settings_get_default()
+        set(raw(settings), "gtk-enable-animations", .bool(false))
+        defer { gtk_settings_reset_property(settings, "gtk-enable-animations") }
+        let chosenCheck = UnsafeMutablePointer<GWeakRef>.allocate(capacity: 1)
+        chosenCheck.initialize(to: GWeakRef())
+        defer {
+            g_weak_ref_clear(chosenCheck)
+            chosenCheck.deallocate()
+        }
+        let step = "Escape in the Block editor, with animations off, as the focus came to a way that isn't chosen"
+        try await withoutGTKWarnings(step) {
+            let rules = try await openRules(on: .block)
+            do {
+                let (_, editor) = try await newRuleEditor(.block)
+                let withStatus = try present(editor.kindRows["with-status"], "Block has no “\(RuleWords.withAStatus)”")
+                let closing = try present(editor.kindRows["closing-row"], "Block has no “\(RuleWords.byClosing)”")
+                gtk_check_button_set_active(cast(withStatus), 1)
+                gtk_widget_grab_focus(editor.methodRow)
+                await settle(rules.window)
+                g_weak_ref_init(chosenCheck, raw(withStatus))
+                // Before GTK is idle, as Escape handled before it would.
+                gtk_widget_grab_focus(closing)
+                adw_dialog_close(cast(editor.dialog))
+            }
+            // The self-check's own hold on the editor went at the end of the scope above.
+            if let check = g_weak_ref_get(chosenCheck) {
+                g_object_unref(check)
+                throw Failure("the Block editor's rows stayed once it closed with animations off")
+            }
+            try require(rules.editor == nil, "the Block editor stayed once it closed")
+            await settle(rules.window)
+        }
+        note(
+            "Block, with animations off: Escape as the focus came to “\(RuleWords.byClosing)”, not chosen, took the "
+                + "editor away at once, its rows gone before GTK was idle, and GTK said nothing")
     }
 
     /// Map Local from a file, Block with a status and by closing, Map Remote and Rewrite, each made
@@ -308,9 +509,16 @@ extension SelfCheck {
         let status = try present(editor.kindRows["block-status"], "Block has no Status")
         gtk_check_button_set_active(cast(editor.kindRows["closing"]), 1)
         try await until("the status to turn off") { gtk_widget_get_sensitive(status) == 0 }
+        let checks = [editor.kindRows["with-status"], editor.kindRows["closing"]].compactMap { $0 }
         let ways = try await requireChoiceRows(
-            [RuleWords.withAStatus, RuleWords.byClosing], chosen: RuleWords.byClosing,
-            checks: [editor.kindRows["with-status"], editor.kindRows["closing"]].compactMap { $0 })
+            [RuleWords.withAStatus, RuleWords.byClosing], chosen: RuleWords.byClosing, checks: checks)
+        // One Tab stop, which goes on to Status with a status, and the arrows choose.
+        let cancel = editor.cancelButton
+        let keys = try await requireChoiceKeys(
+            [editor.kindRows["with-status-row"], editor.kindRows["closing-row"]].compactMap { $0 }, checks: checks,
+            before: editor.methodRow, after: { $0 == 0 ? status : cancel }, in: rules.window)
+        gtk_check_button_set_active(cast(checks[1]), 1)
+        try await until("the status to turn off again") { gtk_widget_get_sensitive(status) == 0 }
         try await picturesInBothStyles("rule-editor-block", of: rules.window, settling: rules.window)
         _ = try await save(editor, in: rules, kind: .block)
         do {
@@ -319,7 +527,8 @@ extension SelfCheck {
         } catch is Loopback.Failed {}
         note(
             "Block: “\(blocked.name)”, 451 typed, then Ctrl+Return, answered 451, and the closing one closed the "
-                + "connection; its ways, as screen readers have them: \(ways)")
+                + "connection; its ways, as screen readers have them: \(ways); by keys: \(keys)")
+        try await checkChoiceRowsGoing()
 
         // Map Remote, to another of the server's paths, the query kept.
         (rules, editor) = try await newRuleEditor(.mapRemote)

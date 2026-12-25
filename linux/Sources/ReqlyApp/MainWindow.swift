@@ -823,11 +823,6 @@ final class MainWindow {
         }
     }
 
-    /// Whether the Rules menu shows, from either of its buttons.
-    var showsRulesMenu: Bool {
-        [rulesButton, narrowRulesButton].contains { gtk_menu_button_get_active(cast($0)) != 0 }
-    }
-
     /// Add or Edit Comment…, from a row's menu: its request, selected, on the details' Overview,
     /// over the list when the details don't fit beside it, with the comment's field showing and
     /// the keyboard's focus in it.

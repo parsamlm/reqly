@@ -92,13 +92,20 @@ extension SelfCheck {
                 "screen readers have Slow Network's number fields as \(fields.map(\.name))")
         }
         note("number fields, as screen readers have them: " + fields.map { "“\($0.name)”" }.joined(separator: ", "))
-        // And the profile chosen, which GTK 4.14's Orca says only as the row's description.
-        if gtk_get_minor_version() < 16 {
-            let profile = tree.nodes.first { $0.role == "combo box" && $0.name == "Profile" }
-            let line = profile?.line.trimmingCharacters(in: .whitespaces) ?? "nothing"
+        // And the profile chosen, which Orca says only as the row's description where GTK gives
+        // it no value, as before GTK 4.20.2, and otherwise as its value.
+        let profile = tree.nodes.first { $0.role == "combo box" && $0.name == "Profile" }
+        let line = profile?.line.trimmingCharacters(in: .whitespaces) ?? "nothing"
+        if !choiceIsValue(isRow: true) {
             try require(
                 profile?.description == SlowNetworkWords.custom, "screen readers have the Profile row as \(line)")
-            note("the Profile row, as GTK 4.14's screen readers have it: \(line)")
+            note("the Profile row, as screen readers have it without a value: \(line)")
+        } else {
+            let value = profile?.attributes["valuetext"]
+            try require(
+                value == SlowNetworkWords.custom,
+                "screen readers have the Profile row as \(line), its value “\(value ?? "none")”")
+            note("the Profile row, as screen readers have it: \(line), its value “\(value ?? "")”")
         }
 
         // Hosts, with Add, off while there's no host, and with Enter.

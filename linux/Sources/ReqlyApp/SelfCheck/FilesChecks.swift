@@ -408,16 +408,40 @@ extension SelfCheck {
         try require(focus == "Export…", "Export as HAR… opened with the focus on “\(focus)”")
         let title = string(adw_dialog_get_title(cast(dialog.dialog))) ?? ""
         let labels = shownLabels(under: dialog.dialog)
-        let rows = allWidgets(under: dialog.dialog).filter { typeName(raw($0)) == "AdwActionRow" }
+        let isA = { (widget: Widget, type: GType) in g_type_check_instance_is_a(cast(widget), type) != 0 }
+        let rows = allWidgets(under: dialog.dialog)
+            .filter { isA($0, adw_action_row_get_type()) && !isA($0, adw_switch_row_get_type()) }
             .compactMap { string(adw_preferences_row_get_title(cast($0))) }
         try require(title == SessionWords.exportTitle, "the dialog is titled \(title)")
         try require(labels.contains(SessionWords.exportIntro), "the dialog doesn't say what HAR files are: \(labels)")
+        // On libadwaita 1.5, screen readers hear what it's for as it opens, as they hear an
+        // alert's body: a dialog named by its title and described by it, which says its title
+        // only so, as Orca says a dialog's labels in place of its description.
+        if !LibraryVersion.adwaita(atLeast: 6) {
+            // GTK tells screen readers of an element only once they've read it, as Orca has.
+            _ = try await AccessibilityTree.read(depth: 60, children: 60)
+            let tree = try await AccessibilityTree.read(depth: 60, children: 60)
+            let dialogs = tree.nodes.filter { $0.role == "dialog" }
+            let titles = tree.nodes.filter { $0.role == "label" && $0.name == SessionWords.exportTitle }
+            try require(
+                dialogs.contains { $0.name == SessionWords.exportTitle && $0.description == SessionWords.exportIntro }
+                    && titles.isEmpty,
+                "screen readers have the dialogs as \(dialogs.map { $0.line.trimmingCharacters(in: .whitespaces) }), "
+                    + "with \(titles.count) labels “\(SessionWords.exportTitle)”")
+        }
         try require(
             rows.prefix(2) == [SessionWords.selectedRequest, SessionWords.allRequests(62)], "the dialog offers \(rows)")
         try require(dialog.choice == .selected, "the selected request isn't chosen")
+        let checks = [dialog.selectedCheck, dialog.listCheck]
         let choices = try await requireChoiceRows(
             [SessionWords.selectedRequest, SessionWords.allRequests(62)], chosen: SessionWords.selectedRequest,
-            checks: [dialog.selectedCheck, dialog.listCheck])
+            checks: checks)
+        // One Tab stop, from Export… to Include Response Bodies, and the arrows choose.
+        let bodies = dialog.bodiesRow
+        let keys = try await requireChoiceKeys(
+            checks.compactMap { gtk_widget_get_ancestor($0, gtk_list_box_row_get_type()) }, checks: checks,
+            before: dialog.exportButton, after: { _ in bodies }, in: window.window)
+        try require(dialog.choice == .selected, "the selected request isn't chosen after the keys")
         try require(!labels.contains(SessionWords.encryptedNote), "the dialog notes encrypted connections there aren't")
         let switches = [dialog.bodiesRow, dialog.hidesRow].map { adw_switch_row_get_active(cast($0)) != 0 }
         try require(switches == [true, true], "the switches are \(switches)")
@@ -448,7 +472,7 @@ extension SelfCheck {
         note(
             "Export as HAR… of a request: “\(rows.joined(separator: "”, “"))”, the selected one chosen, Export… heard "
                 + "with the focus; \(pictures)")
-        note("    as screen readers have them: \(choices)")
+        note("    as screen readers have them: \(choices); by keys: \(keys)")
         note("    then GTK's “\(chooserTitle)” from “\(name)”: one request, “\(SessionWords.exported)”")
     }
 

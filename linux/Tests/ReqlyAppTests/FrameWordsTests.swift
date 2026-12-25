@@ -60,4 +60,20 @@ import Testing
                 "General", "Sessions", "Traffic", "Requests", "Rules and Devices", "Editors",
             ])
     }
+
+    /// Keyboard Shortcuts names each key that's a punctuation mark, such as Ctrl+?'s, for screen
+    /// readers, which leave the mark out. GDK's names for marks are words in lowercase, such as
+    /// `question`, unlike a letter's, `n`, or a named key's, `Return`.
+    @Test func namesEachMarkInShortcuts() {
+        #expect(ShortcutList.markName(in: "<Control>question") == "Question Mark")
+        #expect(ShortcutList.markName(in: "<Control>comma") == "Comma")
+        #expect(ShortcutList.markName(in: "<Control>n") == nil)
+        #expect(ShortcutList.markName(in: "Escape") == nil)
+        for item in ShortcutList.sections.flatMap(\.items) {
+            let key = item.keys.split(separator: ">").last.map(String.init) ?? item.keys
+            if key.count > 1, key.first?.isLowercase == true {
+                #expect(ShortcutList.markName(in: item.keys) != nil, "\(item.title)'s key, \(key), has no name")
+            }
+        }
+    }
 }
