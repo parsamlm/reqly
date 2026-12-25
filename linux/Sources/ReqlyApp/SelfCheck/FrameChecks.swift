@@ -806,7 +806,8 @@ extension SelfCheck {
     /// there, with Show; and with a window active that has no toast overlay, a notification, rather
     /// than nothing. With a dialog over the live window's details over its list, or over a file's
     /// window, as About and Keyboard Shortcuts, the toast is in the dialog, and in the window once
-    /// it closes, or a notification says it where the dialog has no toasts: never a toast under it.
+    /// it closes, or a notification says it where the dialog has no toasts, as Export as HAR… has
+    /// none: never a toast under it.
     private func checkAttention(_ window: MainWindow) async throws {
         let probe = try await runInCopy(["notification-probe"], options: [], seconds: 45)
         for line in probe where !line.hasSuffix("parts passed") {
@@ -885,6 +886,11 @@ extension SelfCheck {
                 file.showAbout()
                 return file.about
             })
+        // One with no toasts with every libadwaita, where a notification says it.
+        underDialogs.append(
+            try await checkAttention(attention, in: file, "a file's window", under: "Export as HAR…") {
+                try await self.openExportDialog(file).dialog
+            })
         let bare = gtk_window_new()!
         let (elsewhere, elsewhereLines) = try await standardError { app.getAttention(attention, activeWindow: bare) }
         gtk_window_destroy(cast(bare))
@@ -910,7 +916,7 @@ extension SelfCheck {
     /// with no toast under it either. Says which.
     private func checkAttention(
         _ attention: Attention, in window: MainWindow, _ name: String, under dialogName: String,
-        open: () -> Widget?
+        open: () async throws -> Widget?
     ) async throws -> String {
         let title = attention.title
         gtk_window_present(cast(window.window))
@@ -924,7 +930,7 @@ extension SelfCheck {
             !self.toastWords(in: window.window).contains(title)
         }
         app.notified.removeAll { $0 == attention }
-        let dialog = try present(open(), "\(dialogName) didn't open over \(name)")
+        let dialog = try present(try await open(), "\(dialogName) didn't open over \(name)")
         try await until("\(dialogName) to show over \(name)", seconds: 5) {
             visibleDialog(over: window.window) == dialog && gtk_widget_get_mapped(dialog) != 0
         }
