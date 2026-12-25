@@ -1,3 +1,4 @@
+import CGio
 import CGtk
 import CoreInterface
 import Foundation
@@ -10,6 +11,12 @@ extension SelfCheck {
     /// Request and Continue All.
     static let breakpointsParts: [Part] = [
         Part(name: "breakpoints", seconds: 300) { try await $0.checkBreakpoints() }
+    ]
+
+    /// Toasts that slide past one another, in a copy of Reqly that the breakpoints part starts
+    /// with the memory it frees poisoned: see ``checkToastSlides()``.
+    static let toastSlidesParts: [Part] = [
+        Part(name: "toast-slides", seconds: 30) { try await $0.checkToastSlides() }
     ]
 
     /// Breakpoints made in their editor hold requests and responses through Reqly. A request sent
@@ -27,8 +34,12 @@ extension SelfCheck {
     /// editor with a toast's Show; Cancel Request; two held, each shown in turn, the banner saying
     /// two are held; one hidden by the search, shown at once; Continue All, with Ctrl+Alt+Return
     /// from the composer's window; Clear while held, the editor gone within 8 s, as Windows checks;
-    /// a narrow window's banner and Show; and capturing stopped with a request held, as the live
-    /// window hides. GTK warns of nothing meanwhile.
+    /// a narrow window's banner and Show; a pause said once in the live window; a toast in Rules,
+    /// Devices, a composer and the script editor, kept up while a screen reader runs, and gone as
+    /// its request goes on; and capturing stopped with a request held, as the live window hides.
+    /// GTK warns of nothing meanwhile. First, toasts that slide past one another, in a copy of
+    /// Reqly whose freed memory is poisoned, which says why it crashed, if it does, where the same
+    /// toasts later in this run would end it.
     func checkBreakpoints() async throws {
         // Wide enough for the details beside the list, where the paused editor shows by itself.
         var width: Int32 = 0
@@ -47,6 +58,7 @@ extension SelfCheck {
         defer { traffic.server.stop() }
         do {
             let steps: [(String, () async throws -> Void)] = [
+                ("toasts that slide, in a copy", { try await self.checkToastSlidesInACopy() }),
                 ("breakpoints from their editor", { try await self.makeBreakpoints(traffic) }),
                 ("a held request in both editors", { try await self.checkHeldRequest(traffic) }),
                 ("a held response", { try await self.checkHeldResponse(traffic) }),
@@ -57,6 +69,8 @@ extension SelfCheck {
                 ("Continue All", { try await self.checkContinueAll(traffic) }),
                 ("Clear while held", { try await self.checkClearWhileHeld(traffic) }),
                 ("a narrow window", { try await self.checkNarrowWhileHeld(traffic) }),
+                ("said once in the live window", { try await self.checkSaidOnce(traffic) }),
+                ("held while another window is in front", { try await self.checkHeldBehind(traffic) }),
                 ("capturing stopped while held", { try await self.checkStopWhileHeld(traffic) }),
             ]
             for (name, step) in steps {
@@ -88,12 +102,20 @@ extension SelfCheck {
 
     // MARK: - Helpers
 
-    /// The live window's paused editor, once its details show `id` held.
+    /// The live window's paused editor, once its details show `id` held. Fails at once once `id`
+    /// is held no more, as when its app gave up waiting for an answer, rather than wait out the
+    /// part for an editor that won't show.
     private func liveEditor(of id: ExchangeID) async throws -> PausedEditor {
         let details = window.details
+        var isHeld = true
         try await until("the live window's details to show the paused editor of #\(id.rawValue)") {
-            details.shown == id && (details.pausedEditor as? PausedEditor)?.id == id
+            isHeld = self.model.paused.contains { $0.id == id }
+            return !isHeld || details.shown == id && (details.pausedEditor as? PausedEditor)?.id == id
         }
+        try require(
+            isHeld,
+            "#\(id.rawValue) went on before the live window's details showed its paused editor: its app may have "
+                + "given up waiting for it")
         return try present(details.pausedEditor as? PausedEditor, "the paused editor isn't one")
     }
 
@@ -694,6 +716,478 @@ extension SelfCheck {
         )
     }
 
+    // MARK: - Said once
+
+    /// A request that pauses while the live window is the one you're in is said once by Reqly,
+    /// by its paused editor as its row is selected: not by the list's banner a moment before; nor,
+    /// in a window whose details show another request over the list, by a toast there too, as the
+    /// paused editor takes that request's place. While the details over the list show another
+    /// held request's editor, a toast says it, with Show, and the list's banner, out of view, says
+    /// nothing. Two that pause together over the list are each said once: the second by its
+    /// editor, as its row takes the first's place, and the first by a toast; or, when the first's
+    /// row showed before the second paused, the first by its editor and the second by a toast,
+    /// which the note says. What's counted is what Reqly says: a screen reader may also read the
+    /// held row as it's selected, as Orca 48 and 50 do, which says where it is in the list.
+    private func checkSaidOnce(_ traffic: Traffic) async throws {
+        let session = try await session()
+        let port = traffic.server.port
+        let title = "Request paused by breakpoint “Held”"
+        var toasted = false
+        // Whether the editor showed the latest to pause, as they paused together.
+        var editorShowsTheLatest = false
+        // What screen readers hear as each of `paths` pauses in turn, each shown by its editor or
+        // said by a toast, and whether a toast showed in the live window; or, `together`, as they're
+        // sent at once, one shown by its editor, and the others said by a toast.
+        func heardAsTheyPause(_ paths: [String], together: Bool = false) async throws -> [String] {
+            var failure: (any Error)?
+            let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 5) {
+                do {
+                    var pending: [Task<ProxyClient.Response, any Error>] = []
+                    for path in paths {
+                        pending.append(self.sending(traffic.client, "http://127.0.0.1:\(port)\(path)"))
+                        guard !together else { continue }
+                        let paused = try await self.held(path) { $0.edit.url.hasSuffix(path) }
+                        try await self.until("\(path)'s editor to show, or a toast") {
+                            let shown = (self.window.details.pausedEditor as? PausedEditor).map {
+                                $0.id == paused.id && gtk_widget_get_mapped($0.widget) != 0
+                            }
+                            return shown == true || self.toastWords(in: self.window.window).contains(title)
+                        }
+                    }
+                    if together {
+                        try await self.until("\(paths.joined(separator: " and ")) to pause, one in its editor") {
+                            let held = Set(self.model.paused.map(\.id))
+                            let shown = (self.window.details.pausedEditor as? PausedEditor).map {
+                                held.contains($0.id) && gtk_widget_get_mapped($0.widget) != 0
+                            }
+                            return self.model.paused.count == paths.count && shown == true
+                        }
+                        editorShowsTheLatest =
+                            (self.window.details.pausedEditor as? PausedEditor)?.id == self.model.paused.last?.id
+                    }
+                    // What it says as it shows comes a moment after.
+                    try? await Task.sleep(for: .milliseconds(600))
+                    toasted = self.toastWords(in: self.window.window).contains(title)
+                    await session.continueAllPaused()
+                    for request in pending {
+                        _ = try await request.value
+                    }
+                } catch {
+                    failure = error
+                }
+            }
+            if let failure {
+                throw failure
+            }
+            return heard.compactMap(\.detail).filter { $0.localizedCaseInsensitiveContains("paused") }
+        }
+        gtk_window_present(cast(window.window))
+        try FakeInput.focus(window.window)
+        try await until("the live window in front") { gtk_window_is_active(cast(self.window.window)) != 0 }
+        await settle()
+        let beside = try await heardAsTheyPause(["/held/said"])
+        try require(
+            beside == [title] && !toasted, "as a request paused, the live window said \(beside), toasted: \(toasted)")
+
+        // The details over the list, showing a request that isn't held.
+        var width: Int32 = 0
+        var height: Int32 = 0
+        gtk_window_get_default_size(cast(window.window), &width, &height)
+        defer { gtk_window_set_default_size(cast(window.window), width, height) }
+        gtk_window_set_default_size(cast(window.window), 900, height)
+        try await until("the details to fold under the list") {
+            adw_navigation_split_view_get_collapsed(self.window.inner) != 0
+        }
+        func showOverTheList() async throws {
+            let other = try await newestRequest(session) { $0.state.isFinished }
+            window.list.select(id: other.id)
+            adw_navigation_split_view_set_show_content(window.inner, 1)
+            try await until("the details to show another request over the list") {
+                self.window.details.shown == other.id && gtk_widget_get_mapped(self.window.listPane) == 0
+            }
+            await settle()
+        }
+        try await showOverTheList()
+        let over = try await heardAsTheyPause(["/held/said-over"])
+        try require(
+            over == [title] && !toasted,
+            "as a request paused with another's details over the list, the live window said \(over), toasted: "
+                + "\(toasted)")
+        // And over another held request's editor.
+        try await showOverTheList()
+        let overHeld = try await heardAsTheyPause(["/held/said-first", "/held/said-second"])
+        adw_navigation_split_view_set_show_content(window.inner, 0)
+        await settle()
+        try require(
+            overHeld.count == 2 && overHeld[0] == title && overHeld[1] != title && overHeld[1].contains(title)
+                && toasted,
+            "as a request paused over another held request's editor, the live window said \(overHeld), toasted: "
+                + "\(toasted)")
+        // Two together over the list, the second taking the first's place as the row to select.
+        try await showOverTheList()
+        let together = try await heardAsTheyPause(["/held/said-burst-a", "/held/said-burst-b"], together: true)
+        adw_navigation_split_view_set_show_content(window.inner, 0)
+        await settle()
+        let byToast = together.filter { $0 != title && $0.contains(title) }
+        try require(
+            together.count == 2 && together.filter { $0 == title }.count == 1 && byToast.count == 1 && toasted,
+            "as two requests paused together with another's details over the list, the live window said \(together), "
+                + "toasted: \(toasted)")
+        note(
+            "a pause in the live window, beside the list and over it: said once by Reqly, “\(title)”, by its "
+                + "editor; over another's editor, by a toast: “\(overHeld[1])”; two together over the list, one by "
+                + "its editor, one by a toast: "
+                + (editorShowsTheLatest
+                    ? "the second by its editor, as it took the first's place as the row to select"
+                    : "the first by its editor, as its row showed before the second paused"))
+    }
+
+    // MARK: - Behind another window
+
+    /// A request that pauses while another of Reqly's windows is the one you're in says so in a
+    /// toast there, with Show: in Rules, Devices, a composer and the script editor. The toast goes
+    /// as its request goes on, rather than after libadwaita's 5 s. While a screen reader runs, as
+    /// the accessibility bus says, or as Orca run by a command does, a toast with a button stays
+    /// until it's used or closed, or its request goes on, and one without, such as "Copied", still
+    /// goes after 5 s; and a toast that comes meanwhile shows and is heard at once, over the one
+    /// that stays, which shows again after it, while one without a button doesn't. While a dialog
+    /// shows over the window, the toast is in the dialog, which has the keyboard, as Your Android
+    /// App… over Devices, a rule's editor over Rules and Keyboard Shortcuts over the script editor
+    /// before libadwaita 1.8 have toasts of their own, and once the dialog closes while the
+    /// request is held, in the window, with none left in the dialog; and a notification says it
+    /// over one that has none, as a body shown whole over a composer, with no toast under it.
+    private func checkHeldBehind(_ traffic: Traffic) async throws {
+        let port = traffic.server.port
+        let rules = try await openRules(on: .script)
+        let devices = try await openDevicesWindow()
+        let composer = try await openComposer(RequestDraft(url: "https://"))
+        defer { destroy(composer) }
+        let before = Set(app.scriptEditors.map { ObjectIdentifier($0) })
+        emit(raw(rules.addButton), "clicked")
+        var found: ScriptEditor?
+        try await until("the script editor to open") {
+            found = self.app.scriptEditors.first { !before.contains(ObjectIdentifier($0)) }
+            return found.map { gtk_widget_get_mapped($0.window) != 0 } ?? false
+        }
+        let editor = try present(found, "no script editor")
+        await settle(editor.window)
+        // Over each window you're in, the dialog that shows as its request pauses, if any, with
+        // whether it has toasts of its own, how it closes, and the dialog once it has, if it's
+        // kept.
+        typealias Over = (
+            open: () async throws -> (Widget, hasToasts: Bool), close: () async throws -> Void, kept: () -> Widget?
+        )
+        var whole: WholeBody?
+        let overWindow: [String: Over] = [
+            "Devices under Your Android App…": (
+                open: {
+                    devices.showAndroidApp()
+                    try await self.until("Your Android App to open", seconds: 5) {
+                        devices.androidApp?.isShowing == true
+                    }
+                    return (try self.present(devices.androidApp, "no Your Android App").dialog, true)
+                },
+                close: {
+                    if let dialog = devices.androidApp?.dialog {
+                        adw_dialog_close(cast(dialog))
+                    }
+                    try await self.until("Your Android App to close") { !showsDialog(devices.window) }
+                },
+                kept: { devices.androidApp?.dialog }
+            ),
+            "Rules under a rule's editor": (
+                open: {
+                    rules.choose(.breakpoint, showingPage: true)
+                    rules.addRule()
+                    try await self.until("a rule's editor to open", seconds: 5) {
+                        rules.editor.map { visibleDialog(over: rules.window) == $0.dialog } ?? false
+                    }
+                    return (try self.present(rules.editor, "no rule's editor").dialog, true)
+                },
+                close: {
+                    if let dialog = rules.editor?.dialog {
+                        adw_dialog_close(cast(dialog))
+                    }
+                    try await self.until("the rule's editor to close") { rules.editor == nil }
+                },
+                kept: { nil }
+            ),
+            "a composer under a body shown whole": (
+                open: {
+                    // As Show Whole Body opens it.
+                    let text = CodeText(text: "{\"held\": true}", tokens: [], isCode: true)
+                    let shown = WholeBody(text, title: "Response Body", summary: "JSON") {}
+                    whole = shown
+                    shown.present(over: composer.window)
+                    try await self.until("the body shown whole to open", seconds: 5) {
+                        visibleDialog(over: composer.window) == shown.dialog
+                    }
+                    return (shown.dialog, false)
+                },
+                close: {
+                    whole?.close()
+                    try await self.until("the body shown whole to close") { !showsDialog(composer.window) }
+                    whole = nil
+                },
+                kept: { nil }
+            ),
+            "the script editor under Keyboard Shortcuts": (
+                open: {
+                    ShortcutsDialog.present(over: editor.window)
+                    try await self.until("Keyboard Shortcuts to open", seconds: 5) {
+                        ShortcutsDialog.showing.map { visibleDialog(over: editor.window) == $0 } ?? false
+                    }
+                    let dialog = try self.present(ShortcutsDialog.showing, "no Keyboard Shortcuts")
+                    // Reqly's own before libadwaita 1.8, and libadwaita's from then, which has none.
+                    return (dialog, g_type_check_instance_is_a(cast(dialog), adw_preferences_dialog_get_type()) != 0)
+                },
+                close: {
+                    if let dialog = ShortcutsDialog.showing {
+                        adw_dialog_close(cast(dialog))
+                    }
+                    try await self.until("Keyboard Shortcuts to close") { !ShortcutsDialog.isShowing }
+                },
+                kept: { nil }
+            ),
+        ]
+        let windows: [(String, Widget)] = [
+            ("Rules", rules.window), ("Devices", devices.window), ("a composer", composer.window),
+            ("the script editor", editor.window), ("Devices under Your Android App…", devices.window),
+            ("Rules under a rule's editor", rules.window), ("a composer under a body shown whole", composer.window),
+            ("the script editor under Keyboard Shortcuts", editor.window),
+        ]
+        var seen: [String] = []
+        var byCommand = ""
+        do {
+            for (index, (name, shown)) in windows.enumerated() {
+                if index == 1 {
+                    byCommand = try await checkOrcaByCommand(rules)
+                    try await setScreenReader(true)
+                    let undo = try present(
+                        DetailsBlocks.toast(RuleWords.deleted, from: rules.toasts, button: "Undo"), "no Undo toast")
+                    let undoTimeout = DetailsBlocks.lastToastTimeout
+                    DetailsBlocks.dismiss(undo)
+                    DetailsBlocks.toast("Copied", from: rules.toasts)
+                    let copiedTimeout = DetailsBlocks.lastToastTimeout
+                    try require(
+                        undoTimeout == 0 && copiedTimeout == 5,
+                        "with a screen reader, Undo's toast shows for \(undoTimeout ?? 1), and Copied's for "
+                            + "\(copiedTimeout ?? 0) s")
+                }
+                gtk_window_present(cast(shown))
+                try FakeInput.focus(shown)
+                try await until("\(name) in front") { gtk_window_is_active(cast(shown)) != 0 }
+                await settle(shown)
+                let over = try await overWindow[name]?.open()
+                if over != nil {
+                    await settle(shown)
+                }
+                // Where its toast shows: in the dialog over the window, which has the keyboard.
+                let place = over?.0 ?? shown
+                let path = "/held/behind-\(index)"
+                let pending = sending(traffic.client, "http://127.0.0.1:\(port)\(path)")
+                let paused = try await held(path) { $0.edit.url.hasSuffix(path) }
+                let attention = Attention(paused: paused.id, paused.edit)
+                let title = attention.title
+                if over?.hasToasts ?? true {
+                    try await until("the toast in \(name)", seconds: 2) { self.toastWords(in: place).contains(title) }
+                    let timeout = DetailsBlocks.lastToastTimeout
+                    let expected: UInt32 = ScreenReader.isRunning ? 0 : 5
+                    try require(
+                        DetailsBlocks.lastToastWords == title && timeout == expected,
+                        "\(name)'s toast says \(DetailsBlocks.lastToastWords ?? "nothing"), for \(timeout ?? 1) s, "
+                            + "not \(expected)")
+                    try require(RulesCheckKit.toastButton("Show", in: place) != nil, "\(name)'s toast has no Show")
+                    seen.append("\(name) \(timeout ?? 1) s")
+                } else {
+                    try await until("a notification, as \(name) has no toasts", seconds: 2) {
+                        self.app.notified.contains { $0.id == attention.id }
+                    }
+                    try require(!toastWords(in: shown).contains(title), "\(name) has a toast under its dialog")
+                    seen.append("\(name): a notification")
+                }
+                // Its toast goes with the dialog, and the window says it again, while it's held.
+                if let over, over.hasToasts {
+                    let toasts = try present(
+                        app.secondaries.first { $0.window == shown }?.toasts, "\(name) has no toast overlay")
+                    try await overWindow[name]?.close()
+                    try await until("the toast in \(name)'s window once its dialog closed", seconds: 2) {
+                        self.toastWords(in: toasts).contains(title)
+                            && RulesCheckKit.toastButton("Show", in: toasts) != nil
+                            && self.toastWords(in: shown).filter { $0 == title }.count == 1
+                            && !(overWindow[name]?.kept().map { self.toastWords(in: $0).contains(title) } ?? false)
+                    }
+                    seen[seen.count - 1] += ", then in the window"
+                }
+                let live = try await liveEditor(of: paused.id)
+                emit(raw(live.continueButton), "clicked")
+                _ = try await pending.value
+                try await until("\(name)'s toast or notification to go as its request went on", seconds: 2) {
+                    !self.toastWords(in: shown).contains(title) && !self.app.notified.contains { $0.id == attention.id }
+                }
+                if !(over?.hasToasts ?? true) {
+                    try await overWindow[name]?.close()
+                }
+                // Once its request has gone on, as its app waits only so long for an answer.
+                if index == 1 {
+                    try await checkToastOverAKeptOne(in: devices, beside: rules)
+                }
+            }
+        } catch {
+            try? await setScreenReader(false)
+            throw error
+        }
+        try await setScreenReader(false)
+        gtk_window_close(cast(rules.window))
+        try await until("the Rules window to close, and the script editor with it") {
+            self.app.rulesWindow == nil && self.app.scriptEditors.isEmpty
+        }
+        try await closeDevicesWindow()
+        try await close(composer)
+        gtk_window_present(cast(window.window))
+        try FakeInput.focus(window.window)
+        await settle()
+        note(
+            "held behind another window: a toast with Show, or a notification, gone as its request went on, in "
+                + "\(seen.joined(separator: ", "))"
+                + " (0 s: until it's used or closed, with a screen reader); Undo's 0 s and Copied's 5 s with one; "
+                + "Copied shown and heard at once over Undo's kept toast in Devices, which came back after it, and "
+                + "Copied not, once a device's toast over it was closed, with a toast in Rules between; \(byCommand)")
+    }
+
+    /// Orca run by a command, as `orca --replace`, leaves the accessibility bus's word as it was,
+    /// yet counts as a screen reader, as its process shows: a toast with a button stays while it
+    /// runs, and goes after 5 s again once it has ended. A stand-in named orca takes its place,
+    /// unless a screen reader runs already.
+    private func checkOrcaByCommand(_ rules: RulesWindow) async throws -> String {
+        guard !ScreenReader.isRunning else { return "Orca by a command not checked, as a screen reader runs" }
+        let folder = try scratchFolder("orca")
+        let orca = folder.appending(path: "orca")
+        let running = folder.appending(path: "running")
+        try Data("#!/bin/sh\nwhile [ -e \"$1\" ]; do sleep 0.1; done\n".utf8).write(to: orca)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: orca.path)
+        try Data().write(to: running)
+        let ending = Task { try await Program.run([orca.path, running.path], seconds: 60) }
+        var undoTimeouts: [UInt32?] = []
+        do {
+            try await until("Reqly to find the stand-in Orca", seconds: 5) { ScreenReader.isRunning }
+            for isRunning in [true, false] {
+                if !isRunning {
+                    try FileManager.default.removeItem(at: running)
+                    let ended = try await ending.value
+                    try require(ended.problem == nil, "the stand-in Orca didn't end well: \(ended.problem ?? "")")
+                }
+                let undo = try present(
+                    DetailsBlocks.toast(RuleWords.deleted, from: rules.toasts, button: "Undo"), "no Undo toast")
+                undoTimeouts.append(DetailsBlocks.lastToastTimeout)
+                DetailsBlocks.dismiss(undo)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: running)
+            throw error
+        }
+        try require(
+            !ScreenReader.isTurnedOn && undoTimeouts == [0, 5],
+            "with Orca run by a command, and once it ended, Undo's toast showed for \(undoTimeouts) s, the bus saying "
+                + "\(ScreenReader.isTurnedOn ? "one runs" : "none does")")
+        return "with Orca run by a command, Undo's toast 0 s, and 5 s once it ended"
+    }
+
+    /// With a screen reader, a toast that comes while one that stays shows in Devices, Undo's,
+    /// shows and is heard at once, rather than wait behind it unseen, and Undo's shows again after
+    /// it. A toast without a button that one takes the place of doesn't come back: Copied over
+    /// another Copied takes its place with Undo's not showing between them, and once a toast that
+    /// stays, a device's with Review…, comes over Copied and is closed, Undo's shows again, not
+    /// Copied, though a toast showed in `rules` between Copied and the device's.
+    private func checkToastOverAKeptOne(in devices: DevicesWindow, beside rules: RulesWindow) async throws {
+        let kept = RuleWords.deleted
+        let undo = try present(DetailsBlocks.toast(kept, from: devices.toasts, button: "Undo"), "no Undo toast")
+        g_object_ref(raw(undo))
+        defer {
+            DetailsBlocks.dismiss(undo)
+            g_object_unref(raw(undo))
+        }
+        try await until("Undo's toast to show in Devices", seconds: 2) {
+            self.toastWords(in: devices.window).contains(kept)
+        }
+        var shownOver = false
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 2) {
+            guard let copied = DetailsBlocks.toast("Copied", from: devices.toasts) else { return }
+            do {
+                try await self.until("Copied to show over Undo's toast", seconds: 2) {
+                    self.toastWords(in: devices.window).contains("Copied")
+                }
+                shownOver = true
+            } catch {}
+            DetailsBlocks.dismiss(copied)
+        }
+        let said = heard.contains { $0.saysToast("Copied") }
+        try require(shownOver && said, "over Devices' kept toast, Copied showed: \(shownOver), heard: \(said)")
+        try await until("Undo's toast to show again in Devices", seconds: 2) {
+            let words = self.toastWords(in: devices.window)
+            return words.contains(kept) && !words.contains("Copied")
+        }
+
+        // Copied, and again once the one that showed at once is past libadwaita's slide.
+        DetailsBlocks.toast("Copied", from: devices.toasts)
+        try await until("Undo's toast to slide away under Copied", seconds: 2) {
+            !self.toastWords(in: devices.window).contains(kept)
+        }
+        try? await Task.sleep(for: .milliseconds(600))
+        DetailsBlocks.toast("Copied", from: devices.toasts)
+        let showedBetween = toastWords(in: devices.window).contains(kept)
+        // A toast in another window meanwhile, which changes nothing of the toasts in Devices.
+        let elsewhere = try present(
+            DetailsBlocks.toast(kept, from: rules.toasts, button: "Undo"), "no Undo toast in Rules")
+        g_object_ref(raw(elsewhere))
+        defer {
+            DetailsBlocks.dismiss(elsewhere)
+            g_object_unref(raw(elsewhere))
+        }
+        // A device's toast over Copied, closed once Copied has slid away under it.
+        let device = Attention(deviceWaiting: "self-check", address: "192.0.2.1")
+        let review = try present(
+            DetailsBlocks.toast(device.title, from: devices.toasts, button: device.button), "no device's toast")
+        try await until("Copied to slide away under the device's toast", seconds: 2) {
+            !self.toastWords(in: devices.window).contains("Copied")
+        }
+        DetailsBlocks.dismiss(review)
+        var cameBack: [String] = []
+        try await until("a toast to show again as the device's went", seconds: 2) {
+            let words = self.toastWords(in: devices.window)
+            cameBack = words.filter { $0 == kept || $0 == "Copied" }
+            return !words.contains(device.title) && !cameBack.isEmpty
+        }
+        try require(
+            !showedBetween && cameBack == [kept],
+            "in Devices, Undo's toast showed between two Copied: \(showedBetween); as the device's toast went, "
+                + "\(cameBack) showed again")
+        DetailsBlocks.dismiss(undo)
+        try await until("Undo's toast to go", seconds: 2) { !self.toastWords(in: devices.window).contains(kept) }
+    }
+
+    /// Says on the accessibility bus whether a screen reader runs, as the desktop does as you turn
+    /// one on or off, and waits for Reqly to hear it.
+    private func setScreenReader(_ isRunning: Bool) async throws {
+        let bus = try present(app.sessionBus, "Reqly has no session bus")
+        let children: [OpaquePointer?] = [
+            g_variant_new_string(ScreenReader.interface), g_variant_new_string(ScreenReader.property),
+            g_variant_new_variant(g_variant_new_boolean(isRunning ? 1 : 0)),
+        ]
+        let parameters = children.withUnsafeBufferPointer { g_variant_new_tuple($0.baseAddress, gsize($0.count)) }
+        var error: UnsafeMutablePointer<GError>?
+        let reply = g_dbus_connection_call_sync(
+            bus, ScreenReader.bus, ScreenReader.path, "org.freedesktop.DBus.Properties", "Set", parameters, nil,
+            G_DBUS_CALL_FLAGS_NONE, 5000, nil, &error)
+        guard let reply else {
+            throw Failure("the accessibility bus didn't take \(ScreenReader.property): \(message(error))")
+        }
+        g_variant_unref(reply)
+        try await until("Reqly to hear that a screen reader \(isRunning ? "runs" : "doesn't")", seconds: 5) {
+            ScreenReader.isTurnedOn == isRunning
+        }
+    }
+
     // MARK: - Capturing stops
 
     /// Closing the live window stops capturing: a request held then goes, and its editor with it.
@@ -727,5 +1221,49 @@ extension SelfCheck {
         await settle()
         note(
             String(format: "capturing stopped with a request held: it went in %.2f s, and its app \(outcome)", seconds))
+    }
+
+    /// The toasts the held-behind step starts with, Undo dismissed at once and Copied over it, in
+    /// a copy of Reqly in which glibc fills the memory Reqly frees and keeps none aside to hand out
+    /// again, as app.sh's --poison-freed-memory does, so a toast dismissed while libadwaita can
+    /// still write to it crashes the copy nearly every time, rather than this run now and then.
+    private func checkToastSlidesInACopy() async throws {
+        let lines = try await runInCopy(
+            ["toast-slides"], options: [], seconds: 45,
+            environment: ["MALLOC_PERTURB_": "165", "GLIBC_TUNABLES": "glibc.malloc.tcache_count=0"])
+        for line in lines where !line.hasSuffix("parts passed") {
+            note("in a copy with freed memory poisoned: \(line.trimmingCharacters(in: .whitespaces))")
+        }
+    }
+
+    /// libadwaita 1.5 to 1.9 lose track of a toast's slide in when a toast that shows at once moves
+    /// it aside: a toast that shows as another slides away slides in for 500 ms, and slides away
+    /// in 300, so moved aside within 200 ms, it's out of view before its slide in ends. Dismissed
+    /// then, it goes, and as the slide in ends, libadwaita writes to what it freed. Four times in
+    /// the live window: Undo, shown at once over Copied, dismissed at once, then Copied, shown at
+    /// once over it, as the held-behind step does in Rules. Undo slides away each time; once the
+    /// last Copied is closed, it doesn't show again, as it has gone.
+    func checkToastSlides() async throws {
+        let window = window
+        let ours = [RuleWords.deleted, "Copied"]
+        func shown() -> [String] { toastWords(in: window.window).filter { ours.contains($0) } }
+        try await until("the live window to show") { gtk_widget_get_mapped(window.window) != 0 }
+        await settle()
+        var copied = try present(window.toast("Copied", isUrgent: true), "no Copied toast")
+        try await until("Copied to show", seconds: 2) { shown() == ["Copied"] }
+        try? await Task.sleep(for: .milliseconds(400))
+        for round in 1...4 {
+            let undo = try present(window.toast(RuleWords.deleted, button: "Undo", isUrgent: true), "no Undo toast")
+            DetailsBlocks.dismiss(undo)
+            copied = try present(window.toast("Copied", isUrgent: true), "no Copied toast")
+            try require(shown().contains(RuleWords.deleted), "round \(round): Undo's toast didn't show")
+            try? await Task.sleep(for: .milliseconds(1200))
+            try require(shown() == ["Copied"], "round \(round): 1.2 s on, the toasts were \(shown())")
+        }
+        DetailsBlocks.dismiss(copied)
+        try await until("Copied to go", seconds: 2) { shown().isEmpty }
+        try? await Task.sleep(for: .milliseconds(600))
+        try require(shown().isEmpty, "once Copied went, \(shown()) showed")
+        note("four times, Undo shown at once, dismissed, and moved aside by Copied, which went, with Undo gone")
     }
 }

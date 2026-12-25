@@ -74,8 +74,8 @@ final class MainWindow {
     let menu: OpaquePointer
     /// Under the list's header bar, in the live window: a request a breakpoint holds, while the
     /// details don't show it, and a device that waits to be let in.
-    let pausedBanner = Banner()
-    let deviceBanner = Banner()
+    let pausedBanner = Banner(quietOutOfView: true)
+    let deviceBanner = Banner(quietOutOfView: true)
     let sidebar: Sidebar
     let search: SearchBar
     let filters: FilterBar
@@ -548,12 +548,13 @@ final class MainWindow {
     }
 
     /// Shows a short message at the bottom of the window, which goes by itself, and screen readers
-    /// hear it: see ``DetailsBlocks/toast(_:from:button:isUrgent:onButton:)``.
+    /// hear it: see ``DetailsBlocks/toast(_:from:button:isUrgent:onButton:)``, which gives the toast.
+    @discardableResult
     func toast(
         _ text: String, button: String? = nil, isUrgent: Bool = false, onButton: (@MainActor () -> Void)? = nil
-    ) {
-        guard !isClosed else { return }
-        DetailsBlocks.toast(text, from: toasts, button: button, isUrgent: isUrgent, onButton: onButton)
+    ) -> OpaquePointer? {
+        guard !isClosed else { return nil }
+        return DetailsBlocks.toast(text, from: toasts, button: button, isUrgent: isUrgent, onButton: onButton)
     }
 
     /// AdwWindowTitle keeps room for 5 characters of its title and subtitle at the least, which a

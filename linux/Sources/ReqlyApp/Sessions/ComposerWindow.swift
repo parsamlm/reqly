@@ -72,7 +72,7 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
     /// widen, which takes it away for a frame.
     private let requestFocus: BreakpointFocus
     private var listener: Int?
-    private let toasts: Widget
+    let toasts: Widget
     /// Whether the window has gone: its tasks that finish later do nothing.
     private(set) var isGone = false
 

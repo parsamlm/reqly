@@ -82,10 +82,9 @@ final class AppModel {
         didSet { changed() }
     }
     /// The requests and responses breakpoints hold, in the order they paused, from the live
-    /// session's events, so a window made later still shows them.
-    private(set) var paused: [Paused] = [] {
-        didSet { changed() }
-    }
+    /// session's events, so a window made later still shows them. Each change tells the
+    /// observers: see ``handle(_:)``.
+    private(set) var paused: [Paused] = []
     /// The edits of what breakpoints hold, one for each, which every paused editor of it shares.
     let pausedEdits = PausedEdits()
     /// The latest device that asked to use Reqly. There's no event once it's answered: whoever
@@ -155,7 +154,10 @@ final class AppModel {
     }
 
     /// One of the live session's events: the app keeps what breakpoints hold and who waits, at
-    /// once, and the live window hears each event once it listens. The self-check hands it
+    /// once, and the live window hears each event once it listens. What pauses, the live window
+    /// hears before the observers do: it's selecting the row that shows it, or waiting for the
+    /// row, as they hear, so the list's banner doesn't say it a moment before the paused editor
+    /// says it again, nor does a toast in the live window say it too. The self-check hands it
     /// made-up events too, such as a device that waits.
     func handle(_ event: Event) {
         switch event {
@@ -165,8 +167,12 @@ final class AppModel {
             } else {
                 paused.append(Paused(id: id, edit: edit))
             }
+            live.receive(event)
+            changed()
+            return
         case .resumed(let id):
             paused.removeAll { $0.id == id }
+            changed()
         case .deviceWaiting(let id, let address, let waiting):
             waitingDevice = WaitingDevice(id: id, address: address, waiting: waiting)
         default:

@@ -75,14 +75,28 @@ extension MainWindow {
     }
 
     /// A request or a response paused: its row is selected, unless the details show another held
-    /// one.
+    /// one. While its row is about to be selected, the window counts it as shown, so nothing else
+    /// says it: if it isn't selected after all, as another that paused since takes its place, or
+    /// you choose another, Reqly gets your attention for it then, as it would have as it paused.
     private func paused(_ id: ExchangeID) {
         let held = appModel.paused
         if let shown = details.shown, shown != id, held.contains(where: { $0.id == shown }) {
             showPausedBanner()
             return
         }
-        selectHeld(id) { [weak self] _ in self?.showPausedBanner() }
+        selectHeld(id) { [weak self] selected in
+            guard let self else { return }
+            showPausedBanner()
+            guard !selected else { return }
+            // Once what took its place waits for its own row, or shows: the same request again,
+            // as when its row is hidden, is still about to be selected.
+            idle { [weak self] in
+                if let self, !isClosed {
+                    app.getAttentionIfUnsaid(id)
+                }
+                return false
+            }
+        }
     }
 
     /// The banner, while something's held that the details' paused editor doesn't show: the one

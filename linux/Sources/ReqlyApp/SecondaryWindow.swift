@@ -15,6 +15,41 @@ import GtkBinding
 protocol SecondaryWindow: AnyObject {
     /// Its GtkWindow, an AdwApplicationWindow or an AdwWindow.
     var window: Widget { get }
+    /// Its AdwToastOverlay, around its content or its pages, where what needs you shows as a toast
+    /// while it's the window you're in: see ``App/getAttention(_:activeWindow:)``.
+    var toasts: Widget { get }
+}
+
+extension SecondaryWindow {
+    /// Where what needs you shows as a toast while it's the window you're in: in its toast overlay,
+    /// or, while a dialog shows over it, in the dialog's own toasts, as a toast under the dialog is
+    /// out of reach of the keyboard and of screen readers until the dialog closes. Those of a
+    /// preferences dialog, as Keyboard Shortcuts is before libadwaita 1.8, and the toast overlay in
+    /// any other, as a rule's editor and Your Android App… have. None in a dialog without one, such
+    /// as libadwaita's own Keyboard Shortcuts or a body shown whole: a notification says it then.
+    var toastPlace: Widget? {
+        guard let dialog = visibleDialog(over: window) else { return toasts }
+        if g_type_check_instance_is_a(cast(dialog), adw_preferences_dialog_get_type()) != 0 {
+            return dialog
+        }
+        return firstWidget(under: dialog, of: adw_toast_overlay_get_type())
+    }
+}
+
+/// The first widget of `type` under `widget`, depth first.
+@MainActor
+private func firstWidget(under widget: Widget, of type: GType) -> Widget? {
+    var child = gtk_widget_get_first_child(widget)
+    while let current = child {
+        if g_type_check_instance_is_a(cast(current), type) != 0 {
+            return current
+        }
+        if let found = firstWidget(under: current, of: type) {
+            return found
+        }
+        child = gtk_widget_get_next_sibling(current)
+    }
+    return nil
 }
 
 extension App {

@@ -800,7 +800,8 @@ extension SelfCheck {
     /// Getting your attention, as a breakpoint holds a request: with no Reqly window active, a
     /// notification, which a test run writes to its log, as GLib warns of a real one with no
     /// notification server, as a copy of Reqly finds; with the live window active, nothing more, as
-    /// it shows the request itself; with a file's window active, a toast there, with Show.
+    /// it shows the request itself; with a file's window active, a toast there, with Show; and with
+    /// a window active that has no toast overlay, a notification, rather than nothing.
     private func checkAttention(_ window: MainWindow) async throws {
         let probe = try await runInCopy(["notification-probe"], options: [], seconds: 45)
         for line in probe where !line.hasSuffix("parts passed") {
@@ -851,9 +852,16 @@ extension SelfCheck {
         try require(
             DetailsBlocks.lastToastWords == attention.title,
             "the toast says \(DetailsBlocks.lastToastWords ?? "nothing"), not \(attention.title)")
+        let bare = gtk_window_new()!
+        let (elsewhere, elsewhereLines) = try await standardError { app.getAttention(attention, activeWindow: bare) }
+        gtk_window_destroy(cast(bare))
+        try require(
+            elsewhere == .notification && elsewhereLines.contains(logged),
+            "with a window active that has no toast overlay, the way was \(elsewhere), and Reqly wrote "
+                + "\(elsewhereLines)")
         note(
             "attention: no window active, the log's “\(logged)”; the live window, nothing, or a toast with its "
-                + "details over its list; a file's, a toast")
+                + "details over its list; a file's, a toast; one with no toast overlay, a notification")
         await settle()
         app.closeWindow(file)
         try await until("the file's window to close") { app.fileWindows.isEmpty }
@@ -1164,13 +1172,14 @@ private final class DestroyCount {
 @MainActor
 private final class FrameTestWindow: SecondaryWindow {
     let window: Widget
+    let toasts: Widget
 
     init(app: App, width: Int32 = 480, height: Int32 = 320) {
         window = adw_application_window_new(cast(app.application))
         gtk_window_set_title(cast(window), "A Window of the Live Window's")
         gtk_window_set_default_size(cast(window), width, height)
-        let overlay = adw_toast_overlay_new()!
-        adw_toast_overlay_set_child(cast(overlay), adw_status_page_new())
-        adw_application_window_set_content(cast(window), overlay)
+        toasts = adw_toast_overlay_new()
+        adw_toast_overlay_set_child(cast(toasts), adw_status_page_new())
+        adw_application_window_set_content(cast(window), toasts)
     }
 }

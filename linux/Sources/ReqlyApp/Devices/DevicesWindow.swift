@@ -47,7 +47,7 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
     let emulators: EmulatorsPage
     /// Your Android App…, once it has opened.
     private(set) var androidApp: AndroidAppDialog?
-    private let toasts: Widget
+    let toasts: Widget
     private var observer: Int?
     private var httpsObserver: Int?
     /// Reading the devices or adb again, while a page shows.
