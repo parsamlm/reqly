@@ -227,7 +227,7 @@ enum RuleActions {
         case (.request(let before, let beforeBody), .request(let after, let afterBody)):
             if after.method != before.method { changed.append("the method") }
             if after.url != before.url { changed.append("the URL") }
-            if unframed(after.headers) != unframed(before.headers) { changed.append("the headers") }
+            if unframed(after.headers) != unframed(hostFollowing(before, to: after)) { changed.append("the headers") }
             if afterBody != beforeBody { changed.append("the body") }
         case (.response(let before, let beforeBody), .response(let after, let afterBody)):
             if after.status != before.status || after.reason != before.reason { changed.append("the status") }
@@ -249,6 +249,18 @@ enum RuleActions {
     /// The headers without Content-Length and Transfer-Encoding.
     private static func unframed(_ headers: Headers) -> [HeaderField] {
         headers.filter { !framingHeaders.contains($0.name.lowercased()) }
+    }
+
+    /// The request's headers, with its Host moved to `edited`'s server as the paused editors
+    /// move it when you send the request to another server and leave Host as it was.
+    private static func hostFollowing(_ request: RequestHead, to edited: RequestHead) -> Headers {
+        guard edited.authority != request.authority, request.headers["Host"] == request.authority else {
+            return request.headers
+        }
+        return Headers(
+            request.headers.map {
+                $0.name.lowercased() == "host" ? HeaderField(name: $0.name, value: edited.authority) : $0
+            })
     }
 
     /// The headers a paused response goes on with. The editors leave out Content-Length and

@@ -1,9 +1,10 @@
 import Foundation
 import NIOHTTP1
 import Presentation
-import ProxyEngine
 import ReqlyModel
 import Testing
+
+@testable import ProxyEngine
 
 /// Rules acting on traffic as it passes through the proxy.
 @Suite(.timeLimit(.minutes(1))) struct RuleEngineTests {
@@ -242,6 +243,27 @@ import Testing
         let body = try await notes(.POST, "/echo", body: "ping") { $0.body += "!" }
         #expect(
             body == ["Paused the request.", "You changed the body.", "Paused the response.", "You changed the body."])
+    }
+
+    @Test func saysOnlyTheURLWhenHostFollowsIt() throws {
+        let request = RequestHead(
+            method: "GET", scheme: "http", host: "example.com", port: 80, target: "/hello",
+            headers: ["Host": "example.com", "Accept": "*/*"])
+        let message = PausedMessage.request(request, body: Data())
+        var edit = PausedEdit(message, breakpoint: "Hold")
+        edit.url = "http://example.org:8080/hello"
+        let moved = try edit.edited()
+        // The editors move Host to the other server, as you left it as it was.
+        guard case .request(let sent, _) = moved else {
+            Issue.record("Expected a request")
+            return
+        }
+        #expect(sent.headers["Host"] == "example.org:8080")
+        #expect(RuleActions.edits(from: message, to: moved) == "You changed the URL.")
+        // A Host you set yourself is a change to the headers.
+        let host = try #require(edit.headers.firstIndex { $0.name == "Host" })
+        edit.headers[host].value = "elsewhere.example"
+        #expect(RuleActions.edits(from: message, to: try edit.edited()) == "You changed the URL and the headers.")
     }
 
     @Test func keepsTheLengthOfAResponseToHeadAtABreakpoint() async throws {
