@@ -76,6 +76,7 @@ private struct NetworkDevicesPane: View {
     @Environment(HTTPSModel.self) private var https
     @Environment(\.openWindow) private var openWindow
     @State private var addresses: [NetworkAddress] = []
+    @State private var isShowingAndroidApp = false
 
     var body: some View {
         Form {
@@ -139,6 +140,9 @@ private struct NetworkDevicesPane: View {
             }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $isShowingAndroidApp) {
+            AndroidAppSheet()
+        }
         .task {
             // The Mac can join another network while the window is open.
             while !Task.isCancelled {
@@ -174,6 +178,15 @@ private struct NetworkDevicesPane: View {
                     }
                 } else if let certificate = https.certificateDetails {
                     CurrentCertificate(name: certificate.name)
+                }
+                HStack {
+                    Label(
+                        "Your own Android app's debug builds can trust Reqly's certificate too.",
+                        systemImage: "smartphone"
+                    )
+                    .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Your Android App…") { isShowingAndroidApp = true }
                 }
             } header: {
                 Text("Set Up a Device")
@@ -383,6 +396,7 @@ private struct EmulatorsPane: View {
     @Environment(EmulatorsModel.self) private var emulators
     @Environment(HTTPSModel.self) private var https
     @Environment(CaptureModel.self) private var capture
+    @State private var isShowingAndroidApp = false
 
     var body: some View {
         Form {
@@ -420,11 +434,20 @@ private struct EmulatorsPane: View {
                 Text(
                     "Copy Certificate puts Reqly's certificate in the emulator's Downloads and opens its security settings. There, choose Encryption & credentials › Install a certificate › CA certificate, then pick Reqly CA. On recent versions of Android, Encryption & credentials is under More security & privacy."
                 )
-                Text("On Android 7 and later, apps trust it only if they opt in. Debug builds of your own apps can.")
+                HStack {
+                    Text(
+                        "On Android 7 and later, apps trust it only if they opt in. Debug builds of your own apps can."
+                    )
                     .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Your Android App…") { isShowingAndroidApp = true }
+                }
             }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $isShowingAndroidApp) {
+            AndroidAppSheet()
+        }
         .task {
             // An emulator that's still starting up is ready a little later.
             while !Task.isCancelled {
