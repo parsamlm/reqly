@@ -167,6 +167,9 @@ final class DetailsPane {
     /// The page a live request changed on while the keyboard's focus was in it, which is built
     /// again once the focus leaves it.
     private var waiting: Page?
+    /// How many times the tabs moved between the header bar and the bottom of the pages, so a wait
+    /// for them to show ends once they move again.
+    private var tabMoves = 0
     /// What the pane hears from its session and HTTPS, until it goes, as a composer's does before
     /// the live session.
     private var listener: Int?
@@ -1085,16 +1088,26 @@ final class DetailsPane {
     }
 
     /// The tabs moved to the header bar or under the pages, as the pane widened or narrowed: the
-    /// focus on a tab that hid goes to the one that shows, as GTK would give it to the window's
-    /// first widget a frame later. A composer's response laid out wider over the request than it
-    /// was beside it moves them, just after its tab took the focus.
+    /// focus on a tab that hid goes to the one that shows, rather than to the window's first
+    /// widget, where GTK would give it a frame later. The tab in the header bar shows at once; the
+    /// one under the pages shows a frame later, as their bar slides in, and takes the focus then,
+    /// if it shows within half a second and the tabs haven't moved again. A composer's response
+    /// laid out wider over the request than it was beside it moves them, just after its tab took
+    /// the focus, and so does a composer narrowed until its response's tabs go under its pages.
     private func tabsMoved() {
+        tabMoves += 1
         guard let focus = gtk_widget_get_root(widget).flatMap({ gtk_root_get_focus($0) }) else { return }
         let hid =
             (Self.isInside(focus, switcher) && gtk_widget_get_visible(switcher) == 0)
             || (Self.isInside(focus, switcherBar) && adw_view_switcher_bar_get_reveal(cast(switcherBar)) == 0)
-        if hid {
-            focusTab()
+        guard hid, !focusTab(), gtk_widget_get_mapped(widget) != 0,
+            adw_view_switcher_bar_get_reveal(cast(switcherBar)) != 0
+        else { return }
+        let move = tabMoves
+        let until = monotonicMicroseconds() + 500_000
+        tick(widget) { [weak self] in
+            guard let self, tabMoves == move, monotonicMicroseconds() < until else { return false }
+            return !focusTab()
         }
     }
 
