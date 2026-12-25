@@ -24,11 +24,26 @@ public sealed partial class EmulatorsView : UserControl
     private DispatcherQueueTimer? refresher;
     /// <summary>What the page showed last, so it's laid out again only when that changes.</summary>
     private string? shownState;
+    /// <summary>
+    /// The HTTPS card, made once and put back each time the page is laid out, as the page is laid
+    /// out again on each refresh, so its Your Android app… keeps its focus, and gets it back when
+    /// the dialog closes.
+    /// </summary>
+    private readonly Border httpsCard;
 
     public EmulatorsView(MainWindow main)
     {
         this.main = main;
         Content = content;
+        var https = new StackPanel { Spacing = 8 };
+        https.Children.Add(new TextBlock
+        {
+            Text = "Copy certificate puts Reqly's certificate in the emulator's Downloads and opens its security settings. There, choose Encryption & credentials › Install a certificate › CA certificate, then pick Reqly CA. On recent versions of Android, Encryption & credentials is under More security & privacy.",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        https.Children.Add(Blocks.Note("On Android 7 and later, apps trust it only if they opt in. Debug builds of your own apps can."));
+        https.Children.Add(AndroidAppDialog.OpenButton(main.CopySnippet));
+        httpsCard = Card(https);
         Loaded += (_, _) =>
         {
             main.CaptureChanged += Show;
@@ -112,14 +127,7 @@ public sealed partial class EmulatorsView : UserControl
         content.Children.Add(Card(rows));
 
         content.Children.Add(Header("HTTPS"));
-        var https = new StackPanel { Spacing = 8 };
-        https.Children.Add(new TextBlock
-        {
-            Text = "Copy certificate puts Reqly's certificate in the emulator's Downloads and opens its security settings. There, choose Encryption & credentials › Install a certificate › CA certificate, then pick Reqly CA. On recent versions of Android, Encryption & credentials is under More security & privacy.",
-            TextWrapping = TextWrapping.Wrap,
-        });
-        https.Children.Add(Blocks.Note("On Android 7 and later, apps trust it only if they opt in. Debug builds of your own apps can."));
-        content.Children.Add(Card(https));
+        content.Children.Add(httpsCard);
     }
 
     /// <summary>An emulator: its name, whether it uses Reqly, and the buttons that change that and copy the certificate.</summary>

@@ -21,6 +21,12 @@ public sealed partial class PhonesView : UserControl
     private readonly ToggleSwitch allows = new() { MinWidth = 0, VerticalAlignment = VerticalAlignment.Center };
     /// <summary>The switch's card, made once and put back each time the page is laid out, so the switch keeps its focus.</summary>
     private readonly Border allowsCard;
+    /// <summary>
+    /// Your Android app…'s card, last under Set up a device, as on the Mac and Linux, made once
+    /// and put back each time the page is laid out, so its button keeps its focus, and gets it
+    /// back when the dialog closes.
+    /// </summary>
+    private readonly Border androidAppCard;
     private DispatcherQueueTimer? refresher;
     /// <summary>The address the QR code shows, and its card, made again only when the address changes.</summary>
     private string? shownAddress;
@@ -41,6 +47,13 @@ public sealed partial class PhonesView : UserControl
             "Allow devices on this network",
             "Phones and tablets on the same Wi-Fi as this PC can send their traffic through Reqly. Reqly asks before it lets a new device in.",
             allows));
+        // If devices are turned off while the dialog shows, which takes the card away, the focus
+        // goes back to the switch.
+        androidAppCard = Card(Line(
+            "Your own Android app's debug builds can trust Reqly's certificate too.",
+            null,
+            AndroidAppDialog.OpenButton(main.CopySnippet, () => allows),
+            ""));
         allows.Toggled += async (_, _) =>
         {
             if (!isShowing && allows.IsOn != devices.Devices.AllowsNetworkDevices)
@@ -166,6 +179,7 @@ public sealed partial class PhonesView : UserControl
                 content.Children.Add(codeCard);
                 content.Children.Add(Card(CaptureLine()));
                 content.Children.Add(Card(CertificateLine()));
+                content.Children.Add(androidAppCard);
                 content.Children.Add(Header("Proxy settings"));
                 var settings = new StackPanel();
                 settings.Children.Add(Blocks.Row("Server", shown.Addresses[0].Address, monospaced: true));
@@ -249,11 +263,17 @@ public sealed partial class PhonesView : UserControl
         return grid;
     }
 
-    /// <summary>The setup code alone, for the self-check's picture of it, without letting devices connect.</summary>
+    /// <summary>
+    /// The setup code, and Your Android app…'s card, for the self-check's picture of them, without
+    /// letting devices connect.
+    /// </summary>
     public static UIElement CodePreview(MainWindow main, DevicesModel devices, string url)
     {
         var view = new PhonesView(main, devices, () => IntPtr.Zero);
-        return Card(view.SetupCode(url));
+        var preview = new StackPanel();
+        preview.Children.Add(Card(view.SetupCode(url)));
+        preview.Children.Add(view.androidAppCard);
+        return preview;
     }
 
     /// <summary>Draws the code at 4 pixels a module, with the quiet zone scanners need around it.</summary>
