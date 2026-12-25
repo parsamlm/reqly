@@ -48,7 +48,10 @@ linux/scripts/app.sh self-check                         # every part
 linux/scripts/app.sh self-check --smoke-parts window    # one part
 linux/scripts/app.sh self-check --smoke-parts speed     # the speed part, which runs only by name
 linux/scripts/app.sh --pictures pictures self-check     # keeping its pictures in ./pictures
+linux/scripts/app.sh --poison-freed-memory self-check --smoke-parts breakpoints
 ```
+
+With `--poison-freed-memory`, glibc fills the memory Reqly frees and keeps none aside to hand out again, so using memory after it's freed, as libadwaita's toasts can, crashes Reqly nearly every time rather than now and then. If Reqly crashes, `self-check.sh` prints what Reqly wrote to its standard error during the step that was running, with Swift's report of the crash.
 
 Where Docker is, it runs in a container of its own, as an ordinary account, with no network but its own 127.0.0.1. CI runs it after the tests, as the image's ordinary account too, since one part takes a folder's write permission away, which root ignores. It also builds the release program, as below, and runs its whole self-check on Debian 13 and Ubuntu 26.04, with GTK 4.18 and libadwaita 1.7, and GTK 4.22 and libadwaita 1.9.
 
