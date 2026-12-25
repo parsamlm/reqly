@@ -408,9 +408,11 @@ extension SelfCheck {
     /// each from Reqly, by its name and desktop entry, with its default action, of normal
     /// urgency, a paused request's until it's answered and a device's as long as the desktop's
     /// others. Clicked, with Plasma's token first, the live window comes to the front from behind
-    /// the file's, the token kept on the display and none asked for. Each is closed as it's
-    /// withdrawn, even once it has expired, but not once you've dismissed it. Once the server
-    /// starts again, its IDs mean nothing: a notification sent again takes the place of none.
+    /// the file's, the token kept on the display and none asked for, and clicked with none, as on
+    /// Cinnamon, it comes forward with X's time, though the file's window has had X's focus since
+    /// the last input Reqly saw. Each is closed as it's withdrawn, even once it has expired, but
+    /// not once you've dismissed it. Once the server starts again, its IDs mean nothing: a
+    /// notification sent again takes the place of none.
     private func checkDesktopNotifications(_ window: MainWindow, from file: MainWindow) async throws {
         let bus = try await ChildServer.bus(in: try scratchFolder("notifications"), activatable: [])
         defer { bus.kill() }
@@ -476,6 +478,34 @@ extension SelfCheck {
         notifications.withdraw(paused.id)
         try await until("the paused request's notification to close", seconds: 5) {
             server.closed.contains(pausedSent.id)
+        }
+        gtk_window_present(cast(file.window))
+        try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
+        await settle()
+
+        // Cinnamon's click, with no token, once the file's window has had X's focus since your
+        // last key or click in Reqly, as the window Cinnamon picks for the click has: X, as
+        // Muffin, ignores a request for the focus with a time before that.
+        let tokenless = Attention(.paused(ExchangeID(rawValue: UInt64.max - 5), breakpoint: "API", message: ""))
+        let tokenlessSent = try await sent(tokenless)
+        try? await Task.sleep(for: .milliseconds(20))
+        try FakeInput.focus(file.window)
+        await settle()
+        try require(gtk_window_is_active(cast(file.window)) != 0, "the file's window lost the focus X gave it")
+        let askedBefore = ActivationToken.asked
+        server.click(tokenlessSent.id, token: nil)
+        try await until("the notification's click with no token to bring the live window to the front", seconds: 5) {
+            gtk_window_is_active(cast(window.window)) != 0
+        }
+        let tokenlessAsks = ActivationToken.asked - askedBefore
+        try require(tokenlessAsks == 0, "the notification's click with no token asked for \(tokenlessAsks) tokens")
+        if typeName(raw(display)) == "GdkX11Display" {
+            let kept = ActivationToken.kept ?? "no token"
+            try require(kept.hasPrefix("reqly-notification_TIME"), "the display was given \(kept), not X's time")
+        }
+        notifications.withdraw(tokenless.id)
+        try await until("the notification clicked with no token to close", seconds: 5) {
+            server.closed.contains(tokenlessSent.id)
         }
         gtk_window_present(cast(file.window))
         try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
@@ -552,7 +582,8 @@ extension SelfCheck {
         try require(taker.closed.isEmpty, "the server that took the name was asked to close \(taker.closed)")
         note(
             "the desktop's notification server: from Reqly with its desktop entry, a paused request's until it's "
-                + "answered; clicked with a token, the live window came forward with it, none asked; each closed as "
+                + "answered; clicked with a token, the live window came forward with it, none asked, and with none, "
+                + "with X's time; each closed as "
                 + "withdrawn, an expired one too, a dismissed one not again; once the server started again, sent "
                 + "again in place of none; answered late by a server that gave up the name, closed there")
     }

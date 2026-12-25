@@ -336,9 +336,12 @@ final class DesktopNotifications {
         case .invoked(let serverID, let action):
             guard action == "default", let click = sent.clicked(serverID) else { return }
             // Plasma's, from your click, which the window presented next takes. Cinnamon sends
-            // none, and brings the window forward for its click on X11 itself.
+            // none, and brings forward a Reqly window of its own choosing, so on X11 the window
+            // presented next takes X's time now in its place.
             if let token = click.token {
                 ActivationToken.keep(token)
+            } else {
+                ActivationToken.keepTimeNow()
             }
             activate(click.attention)
         }
