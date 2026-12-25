@@ -1,0 +1,119 @@
+---
+title: Your Android app
+description: Let your own Android app's debug builds trust Reqly's certificate, so Reqly can show their HTTPS.
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Since Android 7, apps trust only the system's certificates. Your app's debug builds can trust Reqly's too, with a network security config. Release builds stay as they are.
+
+Reqly's Devices window shows the same steps, with buttons that copy each part:
+
+<Tabs syncKey="os">
+<TabItem label="Mac">
+
+Choose **Capture › Devices…** (⇧⌘D), select **Android Emulators** or **Phones and Tablets**, and click **Your Android App…**.
+
+</TabItem>
+<TabItem label="Windows">
+
+Choose **Capture › Devices…** (Ctrl+Shift+D), select **Android emulators** or **Phones and tablets**, and click **Your Android app…**.
+
+</TabItem>
+</Tabs>
+
+## Add the config
+
+Save this in your app's resources as `res/xml/network_security_config.xml`, such as in `app/src/main/res/xml`:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <debug-overrides>
+        <trust-anchors>
+            <certificates src="user" />
+        </trust-anchors>
+    </debug-overrides>
+</network-security-config>
+```
+
+Android reads `<debug-overrides>` only in a debuggable build, such as the debug builds Android Studio makes, so your release builds go on trusting only the system's certificates.
+
+:::note
+If your app has a network security config already, add `<certificates src="user" />` to the trust anchors of its `<debug-overrides>`. If it has no `<debug-overrides>`, add the one above.
+:::
+
+## Name it in the manifest
+
+In `AndroidManifest.xml`, add this to the `<application>` element:
+
+```xml
+android:networkSecurityConfig="@xml/network_security_config"
+```
+
+Once your app has a network security config, Android ignores the manifest's `android:usesCleartextTraffic`. If your app sends plain HTTP, allow it in the config instead, with `cleartextTrafficPermitted`: see [Android's docs](https://developer.android.com/privacy-and-security/security-config#CleartextTrafficOptIn).
+
+## Run a debug build
+
+Install Reqly's certificate on the device or emulator and point it at Reqly, then run your app's debug build. Its HTTPS requests to the hosts you [decrypt](/docs/https/#choose-the-hosts-to-decrypt) then show up in Reqly, decrypted.
+
+## Release builds too
+
+To trust Reqly's certificate in release builds as well, use this config instead:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
+```
+
+:::caution
+Anyone who installs a certificate could then read your app's HTTPS, so keep it out of the builds you publish.
+:::
+
+## React Native
+
+On Android, React Native's networking, `fetch` included, is OkHttp, which follows the network security config. So the steps above apply. The config goes in `android/app/src/main/res/xml`, and the manifest is `android/app/src/main/AndroidManifest.xml`.
+
+Debug builds load their JavaScript from Metro over plain HTTP, which the manifest's `android:usesCleartextTraffic` allows. With a network security config, Android ignores that attribute, so allow plain HTTP to Metro in the config: see [Android's docs](https://developer.android.com/privacy-and-security/security-config#CleartextTrafficOptIn).
+
+## Flutter
+
+Flutter's HTTP client, Dart's `HttpClient`, uses neither Android's proxy setting nor its certificates, so the config doesn't change it. In a debug build, point the client at Reqly with `findProxy`, and trust Reqly's certificate in a `SecurityContext`:
+
+```dart
+import 'dart:io';
+
+// For debug builds only. reqlyCertificate is Reqly's certificate, in PEM.
+HttpClient clientForReqly(List<int> reqlyCertificate) {
+  final context = SecurityContext(withTrustedRoots: true)
+    ..setTrustedCertificatesBytes(reqlyCertificate);
+  return HttpClient(context: context)
+    ..findProxy = (url) => 'PROXY 192.168.1.125:9090';
+}
+```
+
+- Use the server and port the Devices window shows. In an emulator, Reqly's address is `10.0.2.2`.
+- `setTrustedCertificatesBytes` takes PEM. The setup page's **Reqly CA.crt** is DER: convert it with `openssl x509 -inform der -in "Reqly CA.crt" -out "Reqly CA.pem"`.
+- Don't make `badCertificateCallback` return `true` instead: the client would then accept any certificate, from anyone.
+
+Or see Dart's [`HttpClient` docs](https://api.dart.dev/stable/dart-io/HttpClient-class.html).
+
+## Pins in your code
+
+The config doesn't change the pins your app checks in its own code, such as with OkHttp's `CertificatePinner`. They still apply, so the requests they check fail while Reqly decrypts their hosts. Leave those pins out of your debug builds, or [stop decrypting](/docs/https/#apps-that-accept-only-their-own-certificate) the hosts.
+
+Pins in the config's own `<pin-set>` don't get in the way of debug builds: Android doesn't check them for the certificates `<debug-overrides>` trusts.
+
+## Where Reqly's certificate comes from
+
+- **A phone or tablet** downloads it from Reqly's setup page: see [Phones and tablets](/docs/phones/#set-up-the-device).
+- **An emulator** gets it from the Devices window's **Copy Certificate** on the Mac, or **Copy certificate** on Windows: see [Simulators and emulators](/docs/simulators/#android-emulators).
+
+Either way, [set up HTTPS](/docs/https/) on your computer first. After you make a new certificate, install it on the device again.
