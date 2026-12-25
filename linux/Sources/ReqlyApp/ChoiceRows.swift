@@ -128,14 +128,14 @@ enum ChoiceRows {
 }
 
 /// Has screen readers say the choice `widget` shows, an AdwComboRow or a GtkDropDown of strings,
-/// with its name, before GTK 4.22, which gives them a combo box's value itself, as 4.14 and 4.18
-/// don't: Orca 46 says only the name on GTK 4.14, as "Method combo box", and Orca 48 the row's
-/// title in the value's place on 4.18, as "Method combo box Method", so it's its description, as
-/// "Any", which follows the choice and the choices. On 4.22 Orca says "Method combo box Any".
+/// with its name, where they don't have it as its value (see ``choiceIsValue(isRow:)``): Orca 46
+/// says only the name on GTK 4.14, as "Method combo box", and Orca 48 the row's title in the
+/// value's place on 4.18, as "Method combo box Method", so it's its description, as "Any", which
+/// follows the choice and the choices. On 4.22 Orca says "Method combo box Any".
 @MainActor
 func sayChoice(of widget: Widget) {
-    guard gtk_get_minor_version() < 22 else { return }
     let isRow = g_type_check_instance_is_a(cast(widget), adw_combo_row_get_type()) != 0
+    guard !choiceIsValue(isRow: isRow) else { return }
     func show() {
         let item: UnsafeMutableRawPointer? =
             isRow ? adw_combo_row_get_selected_item(cast(widget)) : gtk_drop_down_get_selected_item(cast(widget))
@@ -153,4 +153,12 @@ func sayChoice(of widget: Widget) {
     }
     connect(widget, "notify::selected-item") { show() }
     show()
+}
+
+/// Whether screen readers have the choice of a combo row, `isRow`, or else of a drop-down, as its
+/// value, which GTK gives them from 4.20.2, and which a drop-down sets from then, and libadwaita's
+/// combo row from 1.8.1. GTK 4.14 and 4.18 give no value, even one that's set.
+func choiceIsValue(isRow: Bool) -> Bool {
+    LibraryVersion.gtk >= LibraryVersion(major: 4, minor: 20, micro: 2)
+        && (!isRow || LibraryVersion.adwaita >= LibraryVersion(major: 1, minor: 8, micro: 1))
 }
