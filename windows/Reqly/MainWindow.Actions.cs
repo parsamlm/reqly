@@ -212,11 +212,14 @@ public sealed partial class MainWindow
         }
     }
 
+    /// <summary>Puts text on the clipboard, for the menus, the inspector and the composer, which say nothing when Windows refuses.</summary>
+    private void CopyText(string text) => TryCopyText(text);
+
     /// <summary>
     /// Puts text on the clipboard, and says whether it could. Windows refuses while another app
     /// holds the clipboard, as clipboard managers and remote desktops do for a moment.
     /// </summary>
-    private bool CopyText(string text)
+    private bool TryCopyText(string text)
     {
         lastCopied = text;
         // The self-check runs on your desktop, and leaves your clipboard alone.
