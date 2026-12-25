@@ -15,6 +15,9 @@ import GtkBinding
 protocol SecondaryWindow: AnyObject {
     /// Its GtkWindow, an AdwApplicationWindow or an AdwWindow.
     var window: Widget { get }
+    /// Its AdwToastOverlay, around its content or its pages, where what needs you shows as a toast
+    /// while it's the window you're in: see ``App/getAttention(_:activeWindow:)``.
+    var toasts: Widget { get }
 }
 
 extension App {

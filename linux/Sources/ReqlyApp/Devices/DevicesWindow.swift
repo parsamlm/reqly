@@ -44,7 +44,7 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
     let narrow: OpaquePointer
     let phones: PhonesPage
     let emulators: EmulatorsPage
-    private let toasts: Widget
+    let toasts: Widget
     private var observer: Int?
     private var httpsObserver: Int?
     /// Reading the devices or adb again, while a page shows.

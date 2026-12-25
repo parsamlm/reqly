@@ -1,3 +1,4 @@
+import CGio
 import CGtk
 import CoreInterface
 import Foundation
@@ -24,8 +25,10 @@ extension SelfCheck {
     /// Request; two held, each shown in turn, the banner saying two are held; one hidden by the
     /// search, shown at once; Continue All, with Ctrl+Alt+Return from the composer's window; Clear
     /// while held, the editor gone within 8 s, as Windows checks; a narrow window's banner and
-    /// Show; a pause said once in the live window; and capturing stopped with a request held, as
-    /// the live window hides. GTK warns of nothing meanwhile.
+    /// Show; a pause said once in the live window; a toast in Rules, Devices, a composer and the
+    /// script editor, kept up while a screen reader runs, and gone as its request goes on; and
+    /// capturing stopped with a request held, as the live window hides. GTK warns of nothing
+    /// meanwhile.
     func checkBreakpoints() async throws {
         // Wide enough for the details beside the list, where the paused editor shows by itself.
         var width: Int32 = 0
@@ -55,6 +58,7 @@ extension SelfCheck {
                 ("Clear while held", { try await self.checkClearWhileHeld(traffic) }),
                 ("a narrow window", { try await self.checkNarrowWhileHeld(traffic) }),
                 ("said once in the live window", { try await self.checkSaidOnce(traffic) }),
+                ("held while another window is in front", { try await self.checkHeldBehind(traffic) }),
                 ("capturing stopped while held", { try await self.checkStopWhileHeld(traffic) }),
             ]
             for (name, step) in steps {
@@ -702,6 +706,113 @@ extension SelfCheck {
         note(
             "a pause in the live window, beside the list and over it: said once, “\(title)”, by its editor; over "
                 + "another's editor, by a toast: “\(overHeld[1])”")
+    }
+
+    // MARK: - Behind another window
+
+    /// A request that pauses while another of Reqly's windows is the one you're in says so in a
+    /// toast there, with Show: in Rules, Devices, a composer and the script editor. The toast goes
+    /// as its request goes on, rather than after libadwaita's 5 s. While a screen reader runs, as
+    /// the accessibility bus says, a toast with a button stays until it's used or closed, or its
+    /// request goes on, and one without, such as "Copied", still goes after 5 s.
+    private func checkHeldBehind(_ traffic: Traffic) async throws {
+        let port = traffic.server.port
+        let rules = try await openRules(on: .script)
+        let devices = try await openDevicesWindow()
+        let composer = try await openComposer(RequestDraft(url: "https://"))
+        defer { destroy(composer) }
+        let before = Set(app.scriptEditors.map { ObjectIdentifier($0) })
+        emit(raw(rules.addButton), "clicked")
+        var found: ScriptEditor?
+        try await until("the script editor to open") {
+            found = self.app.scriptEditors.first { !before.contains(ObjectIdentifier($0)) }
+            return found.map { gtk_widget_get_mapped($0.window) != 0 } ?? false
+        }
+        let editor = try present(found, "no script editor")
+        await settle(editor.window)
+        let windows: [(String, Widget)] = [
+            ("Rules", rules.window), ("Devices", devices.window), ("a composer", composer.window),
+            ("the script editor", editor.window),
+        ]
+        var seen: [String] = []
+        do {
+            for (index, (name, shown)) in windows.enumerated() {
+                if index == 1 {
+                    try await setScreenReader(true)
+                    let undo = try present(
+                        DetailsBlocks.toast(RuleWords.deleted, from: rules.toasts, button: "Undo"), "no Undo toast")
+                    let undoTimeout = DetailsBlocks.lastToastTimeout
+                    adw_toast_dismiss(undo)
+                    DetailsBlocks.toast("Copied", from: rules.toasts)
+                    let copiedTimeout = DetailsBlocks.lastToastTimeout
+                    try require(
+                        undoTimeout == 0 && copiedTimeout == 5,
+                        "with a screen reader, Undo's toast shows for \(undoTimeout ?? 1), and Copied's for "
+                            + "\(copiedTimeout ?? 0) s")
+                }
+                gtk_window_present(cast(shown))
+                try FakeInput.focus(shown)
+                try await until("\(name) in front") { gtk_window_is_active(cast(shown)) != 0 }
+                await settle(shown)
+                let path = "/held/behind-\(index)"
+                let pending = sending(traffic.client, "http://127.0.0.1:\(port)\(path)")
+                let paused = try await held(path) { $0.edit.url.hasSuffix(path) }
+                let title = Attention(paused: paused.id, paused.edit).title
+                try await until("the toast in \(name)", seconds: 2) { self.toastWords(in: shown).contains(title) }
+                let timeout = DetailsBlocks.lastToastTimeout
+                let expected: UInt32 = ScreenReader.isRunning ? 0 : 5
+                try require(
+                    DetailsBlocks.lastToastWords == title && timeout == expected,
+                    "\(name)'s toast says \(DetailsBlocks.lastToastWords ?? "nothing"), for \(timeout ?? 1) s, not "
+                        + "\(expected)")
+                try require(RulesCheckKit.toastButton("Show", in: shown) != nil, "\(name)'s toast has no Show")
+                let live = try await liveEditor(of: paused.id)
+                emit(raw(live.continueButton), "clicked")
+                _ = try await pending.value
+                try await until("\(name)'s toast to go as its request went on", seconds: 2) {
+                    !self.toastWords(in: shown).contains(title)
+                }
+                seen.append("\(name) \(timeout ?? 1) s")
+            }
+        } catch {
+            try? await setScreenReader(false)
+            throw error
+        }
+        try await setScreenReader(false)
+        gtk_window_close(cast(rules.window))
+        try await until("the Rules window to close, and the script editor with it") {
+            self.app.rulesWindow == nil && self.app.scriptEditors.isEmpty
+        }
+        try await closeDevicesWindow()
+        try await close(composer)
+        gtk_window_present(cast(window.window))
+        try FakeInput.focus(window.window)
+        await settle()
+        note(
+            "held behind another window: a toast with Show, gone as its request went on, in \(seen.joined(separator: ", "))"
+                + " (0 s: until it's used or closed, with a screen reader); Undo's 0 s and Copied's 5 s with one")
+    }
+
+    /// Says on the accessibility bus whether a screen reader runs, as the desktop does as you turn
+    /// one on or off, and waits for Reqly to hear it.
+    private func setScreenReader(_ isRunning: Bool) async throws {
+        let bus = try present(app.sessionBus, "Reqly has no session bus")
+        let children: [OpaquePointer?] = [
+            g_variant_new_string(ScreenReader.interface), g_variant_new_string(ScreenReader.property),
+            g_variant_new_variant(g_variant_new_boolean(isRunning ? 1 : 0)),
+        ]
+        let parameters = children.withUnsafeBufferPointer { g_variant_new_tuple($0.baseAddress, gsize($0.count)) }
+        var error: UnsafeMutablePointer<GError>?
+        let reply = g_dbus_connection_call_sync(
+            bus, ScreenReader.bus, ScreenReader.path, "org.freedesktop.DBus.Properties", "Set", parameters, nil,
+            G_DBUS_CALL_FLAGS_NONE, 5000, nil, &error)
+        guard let reply else {
+            throw Failure("the accessibility bus didn't take \(ScreenReader.property): \(message(error))")
+        }
+        g_variant_unref(reply)
+        try await until("Reqly to hear that a screen reader \(isRunning ? "runs" : "doesn't")", seconds: 5) {
+            ScreenReader.isRunning == isRunning
+        }
     }
 
     // MARK: - Capturing stops

@@ -30,6 +30,7 @@ import ReqlyModel
 final class ScriptEditor: SecondaryWindow {
     unowned let app: App
     let window: Widget
+    let toasts: Widget
     private(set) var draft: RuleDraft
     let cancelButton: Widget
     let saveButton: Widget
@@ -299,7 +300,11 @@ final class ScriptEditor: SecondaryWindow {
         adw_toolbar_view_add_top_bar(cast(toolbar), header)
         adw_toolbar_view_add_top_bar(cast(toolbar), searchBar)
         adw_toolbar_view_set_content(cast(toolbar), page)
-        adw_window_set_content(cast(window), toolbar)
+        // Toasts over it all, as in Reqly's other windows: a request that pauses while you're here
+        // says so in one.
+        toasts = adw_toast_overlay_new()
+        adw_toast_overlay_set_child(cast(toasts), toolbar)
+        adw_window_set_content(cast(window), toasts)
         gtk_window_set_default_widget(cast(window), saveButton)
 
         // Up to 600 sp, the match's fields one over the other, and Try It's request over its words.

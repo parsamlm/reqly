@@ -64,6 +64,8 @@ final class App {
     /// notifications sent for it, or a test run's log lines in their place: see ``Attention``.
     var attended: Set<String> = []
     var notified: [Attention] = []
+    /// The toast that said each of them, held, by the same ID, to dismiss once it's answered.
+    var attentionToasts: [String: OpaquePointer] = [:]
     /// Who sends the notifications, chosen as the first is sent, and the desktop's server, where
     /// Reqly sends to it itself: see ``NotificationServer``.
     var notificationServer: NotificationServer?
@@ -114,6 +116,7 @@ final class App {
         // Before GTK's startup, so the filter is there before GTK asks the portal anything.
         guard let bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nil, nil) else { return }
         sessionBus = bus
+        ScreenReader.follow(on: bus)
         // The portal's word that the session ends never reaches GTK: GTK 4.18 hands GApplication
         // the wrong object then and logs a critical, 4.22 quits with the display about to go, and
         // a portal left from an earlier session, as Cinnamon's can be, says so to each app as it

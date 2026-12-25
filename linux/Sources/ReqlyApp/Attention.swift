@@ -146,6 +146,7 @@ extension App {
         let ids = Set(now.map(\.id))
         for gone in attended.subtracting(ids) {
             withdrawNotification(gone)
+            dismissToast(gone)
         }
         for attention in now where !attended.contains(attention.id) {
             getAttention(attention, activeWindow: activeReqlyWindow)
@@ -161,7 +162,9 @@ extension App {
     }
 
     /// Gets your attention for `attention`, as ``AttentionWay`` says for `activeWindow`, the Reqly
-    /// window that's active, or none. Says which way it took, for the self-check.
+    /// window that's active, or none: a toast in the live window or a file's, or in one of the
+    /// windows that belong to the live window, each of which has a toast overlay. Where no toast
+    /// could show, a notification, so it's never lost. Says which way it took, for the self-check.
     @discardableResult
     func getAttention(_ attention: Attention, activeWindow: Widget?) -> AttentionWay {
         let showsIt = activeWindow.map { active -> Bool in
@@ -171,40 +174,49 @@ extension App {
             let secondary = secondaries.first { $0.window == active }
             return (secondary as? ShowsAttention)?.shows(attention) ?? false
         }
-        let way = AttentionWay.choose(activeWindowShowsIt: showsIt)
+        var way = AttentionWay.choose(activeWindowShowsIt: showsIt)
         switch way {
         case .notification:
             sendNotification(attention)
         case .toast:
             guard let active = activeWindow else { break }
             let show: @MainActor () -> Void = { [weak self] in self?.show(attention) }
-            if let window = ([liveWindow].compactMap { $0 } + fileWindows).first(where: { $0.window == active }) {
-                window.toast(attention.title, button: attention.button, isUrgent: true, onButton: show)
-            } else if let devices = devicesWindow, devices.window == active {
-                // Its toasts are over its pages, inside its content.
-                devices.toast(attention.title, button: attention.button, isUrgent: true, onButton: show)
-            } else {
-                DetailsBlocks.toast(
-                    attention.title, from: windowContent(active), button: attention.button, isUrgent: true,
-                    onButton: show)
+            let toast: OpaquePointer? =
+                if let window = ([liveWindow].compactMap { $0 } + fileWindows).first(where: { $0.window == active }) {
+                    window.toast(attention.title, button: attention.button, isUrgent: true, onButton: show)
+                } else if let secondary = secondaries.first(where: { $0.window == active }) {
+                    DetailsBlocks.toast(
+                        attention.title, from: secondary.toasts, button: attention.button, isUrgent: true,
+                        onButton: show)
+                } else {
+                    nil
+                }
+            guard let toast else {
+                way = .notification
+                sendNotification(attention)
+                break
             }
+            keepToast(toast, for: attention.id)
         case .nothing:
             break
         }
         return way
     }
 
-    /// A window's content, which is in its toast overlay, or is it.
-    private func windowContent(_ window: Widget) -> Widget {
-        let content: Widget? =
-            if g_type_check_instance_is_a(cast(window), adw_application_window_get_type()) != 0 {
-                adw_application_window_get_content(cast(window))
-            } else if g_type_check_instance_is_a(cast(window), adw_window_get_type()) != 0 {
-                adw_window_get_content(cast(window))
-            } else {
-                nil
-            }
-        return content ?? window
+    /// Keeps `toast`, which says what `id` is about, until that's answered, when it goes, in place
+    /// of one that said it before, which goes now.
+    private func keepToast(_ toast: OpaquePointer, for id: String) {
+        dismissToast(id)
+        g_object_ref(raw(toast))
+        attentionToasts[id] = toast
+    }
+
+    /// Dismisses the toast that says what `id` is about, as it's answered: a toast that's kept up
+    /// while a screen reader runs would otherwise stay after it. Gone already, it changes nothing.
+    private func dismissToast(_ id: String) {
+        guard let toast = attentionToasts.removeValue(forKey: id) else { return }
+        adw_toast_dismiss(toast)
+        g_object_unref(raw(toast))
     }
 
     /// Shows what needs you, in the live window, presented first: the request, or the question.

@@ -69,7 +69,7 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
     /// Whether the header rows are one over the other, as the request's page is narrow.
     private var rowsAreNarrow = false
     private var listener: Int?
-    private let toasts: Widget
+    let toasts: Widget
     /// Whether the window has gone: its tasks that finish later do nothing.
     private(set) var isGone = false
 

@@ -15,6 +15,10 @@ enum DetailsBlocks {
     /// The words of the toast added last, for the self-check.
     static var lastToastWords: String? { lastToast?.words }
 
+    /// How long the toast added last shows, in seconds, or 0 for until it's used or closed, for
+    /// the self-check.
+    static var lastToastTimeout: UInt32? { lastToast.map { adw_toast_get_timeout($0.toast) } }
+
     /// A section: its title, how many it holds, and `end`, such as Copy Headers, beside them, over
     /// `content`, each piece under the one before.
     static func section(_ title: String, count: Int? = nil, end: [Widget] = [], content: [Widget]) -> Widget {
@@ -181,19 +185,26 @@ enum DetailsBlocks {
     /// here, with the button too, as they do when no toast can show. A toast with the same words
     /// as the one before takes its place, so quick copies show one "Copied", said once, rather
     /// than one after another. With `button`, such as Undo or Show, the toast has a button that
-    /// runs `onButton`; an urgent one shows at once, before toasts that wait.
+    /// runs `onButton`, and stays while a screen reader runs until it's used or closed, as Tab may
+    /// take longer to reach it than libadwaita's 5 s; an urgent one shows at once, before toasts
+    /// that wait. Gives the toast, which its overlay holds, or nil when none could show.
+    @discardableResult
     static func toast(
         _ words: String, from widget: Widget, button: String? = nil, isUrgent: Bool = false,
         onButton: (@MainActor () -> Void)? = nil
-    ) {
+    ) -> OpaquePointer? {
         let isSettings = g_type_check_instance_is_a(cast(widget), adw_preferences_dialog_get_type()) != 0
         let overlay = isSettings ? nil : gtk_widget_get_ancestor(widget, adw_toast_overlay_get_type())
+        var shown: OpaquePointer?
         if isSettings || overlay != nil, let toast = adw_toast_new(words) {
             adw_toast_set_use_markup(toast, 0)
             if let button {
                 adw_toast_set_button_label(toast, button)
                 if let onButton {
                     connect(raw(toast), "button-clicked") { onButton() }
+                }
+                if ScreenReader.isRunning {
+                    adw_toast_set_timeout(toast, 0)
                 }
             }
             if isUrgent {
@@ -213,12 +224,14 @@ enum DetailsBlocks {
             } else {
                 adw_toast_overlay_add_toast(cast(overlay), toast)
             }
+            shown = toast
         }
         if !(isSettings || overlay != nil) {
             announce(widget, words)
         } else if !LibraryVersion.adwaita(atLeast: 7) {
             announce(widget, spokenToast(words, button: button))
         }
+        return shown
     }
 
     /// What screen readers hear of a toast before libadwaita 1.7, which says nothing of it: its

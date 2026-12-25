@@ -548,12 +548,13 @@ final class MainWindow {
     }
 
     /// Shows a short message at the bottom of the window, which goes by itself, and screen readers
-    /// hear it: see ``DetailsBlocks/toast(_:from:button:isUrgent:onButton:)``.
+    /// hear it: see ``DetailsBlocks/toast(_:from:button:isUrgent:onButton:)``, which gives the toast.
+    @discardableResult
     func toast(
         _ text: String, button: String? = nil, isUrgent: Bool = false, onButton: (@MainActor () -> Void)? = nil
-    ) {
-        guard !isClosed else { return }
-        DetailsBlocks.toast(text, from: toasts, button: button, isUrgent: isUrgent, onButton: onButton)
+    ) -> OpaquePointer? {
+        guard !isClosed else { return nil }
+        return DetailsBlocks.toast(text, from: toasts, button: button, isUrgent: isUrgent, onButton: onButton)
     }
 
     /// AdwWindowTitle keeps room for 5 characters of its title and subtitle at the least, which a
