@@ -34,10 +34,11 @@ extension SelfCheck {
     /// editor with a toast's Show; Cancel Request; two held, each shown in turn, the banner saying
     /// two are held; one hidden by the search, shown at once; Continue All, with Ctrl+Alt+Return
     /// from the composer's window; Clear while held, the editor gone within 8 s, as Windows checks;
-    /// a narrow window's banner and Show; a pause said once in the live window, under About too; a
-    /// toast in Rules, Devices, a composer and the script editor, kept up while a screen reader
-    /// runs, and gone as its request goes on; and capturing stopped with a request held, as the
-    /// live window hides. GTK warns of nothing meanwhile. First, toasts that slide past one
+    /// a narrow window's banner and Show; a pause said once in the live window, under About too;
+    /// Show in a toast in About over the live window, which closes About and gives the editor the
+    /// focus; a toast in Rules, Devices, a composer and the script editor, kept up while a screen
+    /// reader runs, and gone as its request goes on; and capturing stopped with a request held, as
+    /// the live window hides. GTK warns of nothing meanwhile. First, toasts that slide past one
     /// another, in a copy of Reqly whose freed memory is poisoned, which says why it crashed, if it
     /// does, where the same toasts later in this run would end it.
     func checkBreakpoints() async throws {
@@ -70,6 +71,7 @@ extension SelfCheck {
                 ("Clear while held", { try await self.checkClearWhileHeld(traffic) }),
                 ("a narrow window", { try await self.checkNarrowWhileHeld(traffic) }),
                 ("said once in the live window", { try await self.checkSaidOnce(traffic) }),
+                ("Show in a toast in About", { try await self.checkShowInADialog(traffic) }),
                 ("held while another window is in front", { try await self.checkHeldBehind(traffic) }),
                 ("capturing stopped while held", { try await self.checkStopWhileHeld(traffic) }),
             ]
@@ -860,6 +862,84 @@ extension SelfCheck {
                 + (editorShowsTheLatest
                     ? "the second by its editor, as it took the first's place as the row to select"
                     : "the first by its editor, as its row showed before the second paused"))
+    }
+
+    // MARK: - Show in a dialog
+
+    /// Show, in a toast in About over the live window, as a request pauses while the details over
+    /// the list show another held request's editor: About closes, and the details show the paused
+    /// editor, with the keyboard's focus, rather than select the request behind About, out of the
+    /// keyboard's reach; and nothing says it again as About closes.
+    private func checkShowInADialog(_ traffic: Traffic) async throws {
+        let session = try await session()
+        let port = traffic.server.port
+        let details = window.details
+        func liveFocusIsIn(_ widget: Widget) -> Bool {
+            gtk_root_get_focus(cast(window.window)).map { window.isInside($0, widget) } ?? false
+        }
+        var width: Int32 = 0
+        var height: Int32 = 0
+        gtk_window_get_default_size(cast(window.window), &width, &height)
+        defer { gtk_window_set_default_size(cast(window.window), width, height) }
+        gtk_window_set_default_size(cast(window.window), 900, height)
+        try await until("the details to fold under the list") {
+            adw_navigation_split_view_get_collapsed(self.window.inner) != 0
+        }
+        gtk_window_present(cast(window.window))
+        try FakeInput.focus(window.window)
+        try await until("the live window in front") { gtk_window_is_active(cast(self.window.window)) != 0 }
+        // Another request's details over the list, and About over them, before anything pauses, as
+        // the apps wait 5 s at most for their answers.
+        let other = try await newestRequest(session) { $0.state.isFinished }
+        window.list.select(id: other.id)
+        adw_navigation_split_view_set_show_content(window.inner, 1)
+        try await until("the details to show another request over the list") {
+            details.shown == other.id && gtk_widget_get_mapped(self.window.listPane) == 0
+        }
+        await settle()
+        window.showAbout()
+        try await until("About to open over the live window") {
+            self.window.about.map { visibleDialog(over: self.window.window) == $0 && gtk_widget_get_mapped($0) != 0 }
+                ?? false
+        }
+        await settle()
+        let about = try present(window.about, "About didn't open")
+        // The first shows in its editor, behind About, and the second, which pauses over it, in a
+        // toast in About.
+        let first = sending(traffic.client, "http://127.0.0.1:\(port)/held/show-first")
+        let held1 = try await held("the first request") { $0.edit.url.hasSuffix("/held/show-first") }
+        _ = try await liveEditor(of: held1.id)
+        let second = sending(traffic.client, "http://127.0.0.1:\(port)/held/show-second")
+        let held2 = try await held("the second request") { $0.edit.url.hasSuffix("/held/show-second") }
+        let attention = Attention(paused: held2.id, held2.edit)
+        try await until("the toast in About, with Show", seconds: 2) {
+            self.toastWords(in: about).contains(attention.title)
+                && RulesCheckKit.toastButton("Show", in: about) != nil
+        }
+        let show = try present(RulesCheckKit.toastButton("Show", in: about), "About's toast has no Show")
+        emit(raw(show), "clicked")
+        try await until("Show to close About, and give the second's editor the keyboard's focus", seconds: 3) {
+            self.window.about == nil
+                && (details.pausedEditor as? PausedEditor).map { $0.id == held2.id && liveFocusIsIn($0.widget) }
+                    ?? false
+        }
+        // Where it stays, once the window is done with About's close.
+        try? await Task.sleep(for: .milliseconds(400))
+        let editor = try await liveEditor(of: held2.id)
+        let focus = gtk_root_get_focus(cast(window.window)).map { typeName(raw($0)) } ?? "nothing"
+        let staysInEditor = liveFocusIsIn(editor.widget)
+        let saidAgain =
+            toastWords(in: window.toasts).contains(attention.title) || app.notified.contains { $0.id == attention.id }
+        await session.continueAllPaused()
+        _ = try await first.value
+        _ = try await second.value
+        adw_navigation_split_view_set_show_content(window.inner, 0)
+        await settle()
+        try require(staysInEditor, "once Show closed About, the focus went on to \(focus), out of the editor")
+        try require(!saidAgain, "as Show closed About, a toast or a notification said the request again")
+        note(
+            "Show in a toast in About, as a request paused over another's editor over the list: About closed, and "
+                + "the request's editor had the focus, with nothing said again")
     }
 
     // MARK: - Behind another window

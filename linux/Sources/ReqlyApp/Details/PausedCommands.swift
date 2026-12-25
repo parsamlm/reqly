@@ -10,12 +10,20 @@ extension MainWindow {
     /// editor, over the list when they don't fit beside it. You asked to see it, so the editor has
     /// the keyboard's focus, beside the list too, rather than whatever had it as the window came
     /// forward or the banner went, often the sidebar's Main Menu; unless you press a key or click
-    /// in the window first.
-    func showPaused(_ id: ExchangeID) {
+    /// in the window first. `dialog`, over the window, whose toast's Show this is, closes as the
+    /// row is selected, while it's still the one that shows, as it would hide the request and keep
+    /// the keyboard from its editor: selected first, the window shows the request as the dialog
+    /// closes, so nothing says it again then. A dialog Show wasn't in stays.
+    func showPaused(_ id: ExchangeID, closing dialog: WeakWidget? = nil) {
         let before = inputs
         selectHeld(id) { [weak self] selected in
             guard let self, selected else { return }
             openDetails()
+            dialog?.with { dialog in
+                if inputs == before, visibleDialog(over: window) == dialog {
+                    adw_dialog_close(cast(dialog))
+                }
+            }
             focusPausedEditor(id, tries: 25, since: before)
         }
     }

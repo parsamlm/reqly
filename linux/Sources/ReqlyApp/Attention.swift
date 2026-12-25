@@ -188,7 +188,9 @@ extension App {
             sendNotification(attention)
         case .toast:
             guard let active = activeWindow else { break }
-            let show: @MainActor () -> Void = { [weak self] in self?.show(attention) }
+            // In a dialog over the live window, Show closes the dialog, which hides the request.
+            let over = active == liveWindow?.window ? visibleDialog(over: active).map(WeakWidget.init) : nil
+            let show: @MainActor () -> Void = { [weak self] in self?.show(attention, closing: over) }
             // Its toast overlay: the live window's or a file's, while it's open, or that of one of
             // the live window's own windows.
             let toasts: Widget? =
@@ -267,11 +269,13 @@ extension App {
     /// `fromDesktop` for the notification's action, as the display keeps what the desktop gave for
     /// it, if anything: the token the desktop sent with the click, or for a notification Reqly sent
     /// to the desktop's own server, on X11, when there's none X11 can take, X's time as the click
-    /// comes. See ``presentLive(fromDesktop:)``.
-    func show(_ attention: Attention, fromDesktop: Bool = false) {
+    /// comes. See ``presentLive(fromDesktop:)``. `dialog`, for Show in a toast in a dialog over the
+    /// live window, closes as the request shows: see ``MainWindow/showPaused(_:closing:)``.
+    /// Review… asks its question over the dialog, where it has the keyboard.
+    func show(_ attention: Attention, fromDesktop: Bool = false, closing dialog: WeakWidget? = nil) {
         guard let window = presentLive(fromDesktop: fromDesktop) else { return }
         switch attention.subject {
-        case .paused(let id, _, _): window.showPaused(id)
+        case .paused(let id, _, _): window.showPaused(id, closing: dialog)
         case .deviceWaiting: window.reviewWaitingDevice(fromDesktop: fromDesktop)
         }
     }
