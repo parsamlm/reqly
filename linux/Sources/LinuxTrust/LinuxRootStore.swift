@@ -47,7 +47,8 @@ public struct LinuxRootStore: RootStore {
     /// The computer's list with the certificate added, for tools in the terminal that take one
     /// list in place of the computer's.
     public var bundleFile: URL { file.deletingLastPathComponent().appending(path: "ca-certificates.crt") }
-    var recordFile: URL { file.deletingLastPathComponent().appending(path: "CertificateRecord.json") }
+    /// The record of where the certificate was added, and where its key is.
+    public var recordFile: URL { file.deletingLastPathComponent().appending(path: "CertificateRecord.json") }
 
     // MARK: RootStore
 

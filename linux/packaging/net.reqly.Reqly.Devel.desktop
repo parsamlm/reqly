@@ -1,0 +1,17 @@
+# The desktop file of a development build of Reqly, any build but the package's, named after its
+# app ID, net.reqly.Reqly.Devel, so a copy built by hand never takes the place of an installed
+# Reqly's in a menu or a dock. It's net.reqly.Reqly.desktop but for its name, its striped icon and
+# its window's class, which a test checks. The package doesn't install it: linux/README.md
+# installs it by hand, with the program's full path in Exec, since a desktop's PATH may not have
+# ~/.local/bin.
+[Desktop Entry]
+Type=Application
+Name=Reqly (Development)
+Comment=See what your apps send and receive
+Exec=reqly %F
+Icon=net.reqly.Reqly.Devel
+Categories=Development;WebDevelopment;Debugger;
+Keywords=proxy;http;https;traffic;har;debug;
+MimeType=application/x-reqly-session;application/har+json;
+StartupNotify=true
+StartupWMClass=net.reqly.Reqly.Devel

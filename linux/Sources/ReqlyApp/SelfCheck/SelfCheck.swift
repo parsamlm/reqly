@@ -35,12 +35,13 @@ final class SelfCheck {
     /// Every part, in the order they run. Step 5's parts each have a list of their own: files,
     /// open-files, composer and resend (opening, saving and sending); breakpoints, rules and
     /// slow-network; scripts; connections and protobuf; devices and emulators; messages, welcome
-    /// and frame. Step 6's Your Android App…, android-app, follows the emulators'.
+    /// and frame. Step 6's Your Android App…, android-app, follows the emulators', and build, the
+    /// names and folders of the build this is, the window's.
     static var parts: [Part] {
-        windowParts + captureParts + httpsParts + findParts + toolParts + trafficParts + detailsParts + bodyParts
-            + inspectParts + filesParts + composerParts + resendParts + breakpointsParts + rulesParts + scriptsParts
-            + slowNetworkParts + connectionsParts + protobufParts + devicesParts + emulatorsParts + androidAppParts
-            + messagesParts + welcomeParts + frameParts + openFilesParts
+        windowParts + buildParts + captureParts + httpsParts + findParts + toolParts + trafficParts + detailsParts
+            + bodyParts + inspectParts + filesParts + composerParts + resendParts + breakpointsParts + rulesParts
+            + scriptsParts + slowNetworkParts + connectionsParts + protobufParts + devicesParts + emulatorsParts
+            + androidAppParts + messagesParts + welcomeParts + frameParts + openFilesParts
     }
 
     /// Parts that run only when `--smoke-parts` names them, never in the whole self-check.
@@ -143,7 +144,8 @@ final class SelfCheck {
             }
         }
         let display = gdk_display_get_default().map { typeName(raw($0)) } ?? "no display"
-        say("Reqly \(App.version), GTK \(LibraryVersion.gtk), libadwaita \(LibraryVersion.adwaita), \(display)")
+        let libraries = "GTK \(LibraryVersion.gtk), libadwaita \(LibraryVersion.adwaita)"
+        say("Reqly \(App.version), \(App.id), \(libraries), \(display)")
         let named = Self.parts + Self.partsByName
         let chosen: [(name: String, part: Part?)] =
             names.map { names in names.map { name in (name, named.first { $0.name == name }) } }

@@ -1,5 +1,6 @@
 import AppSetup
 import Foundation
+import ReqlyBuild
 import Testing
 
 @Suite struct AppFoldersTests {
@@ -7,8 +8,10 @@ import Testing
         "HOME": "/home/ana", "XDG_CONFIG_HOME": "/c", "XDG_STATE_HOME": "/s", "XDG_DATA_HOME": "/d",
     ]
 
+    /// The package's build keeps each file where Reqly always has, so it finds what an earlier one
+    /// kept. A development build keeps all but the certificate in folders of its own.
     @Test func keepsEachFileWhereThePlanSays() throws {
-        let folders = AppFolders(options: try Options([]), environment: environment)
+        let folders = AppFolders(options: try Options([]), environment: environment, build: .package)
         #expect(folders.settingsFile.path == "/c/reqly/Settings.json")
         #expect(folders.rulesFile.path == "/c/reqly/Rules.json")
         #expect(folders.connectionsFile.path == "/c/reqly/Connections.json")
@@ -19,6 +22,23 @@ import Testing
         #expect(folders.proxyRestoreFile.path == "/s/reqly/ProxyRestore.json")
         #expect(folders.rootFile.path == "/d/reqly/Certificate.dat")
         #expect(folders.secretsFile.path == "/d/reqly/Secrets.json")
+
+        let development = AppFolders(options: try Options([]), environment: environment, build: .development)
+        #expect(development.settingsFile.path == "/c/reqly-devel/Settings.json")
+        #expect(development.rulesFile.path == "/c/reqly-devel/Rules.json")
+        #expect(development.connectionsFile.path == "/c/reqly-devel/Connections.json")
+        #expect(development.protobufFile.path == "/c/reqly-devel/Protobuf.json")
+        #expect(development.devicesFile.path == "/c/reqly-devel/Devices.json")
+        #expect(development.sessionsFolder.path == "/s/reqly-devel/Sessions")
+        #expect(development.crashReportsFolder.path == "/s/reqly-devel/Crashes")
+        #expect(development.proxyRestoreFile.path == "/s/reqly-devel/ProxyRestore.json")
+        #expect(development.rootFile.path == "/d/reqly/Certificate.dat")
+        #expect(development.secretsFile.path == "/d/reqly-devel/Secrets.json")
+        #expect(development.protectsSecrets)
+
+        // This program's build, as it was built.
+        let current = AppFolders(options: try Options([]), environment: environment)
+        #expect(current.settingsFile == (Build.current.isPackage ? folders : development).settingsFile)
     }
 
     @Test func takesTheCommandLinesFiles() throws {
@@ -50,7 +70,8 @@ import Testing
             options: try Options(["--connections-file", "/t/Connections.json"]), environment: environment)
         #expect(own.secretsFile.path == "/t/Connections-Secrets.json")
         #expect(!own.protectsSecrets)
-        let yours = AppFolders(options: try Options(["--settings-file", "/t/Settings.json"]), environment: environment)
+        let yours = AppFolders(
+            options: try Options(["--settings-file", "/t/Settings.json"]), environment: environment, build: .package)
         #expect(yours.connectionsFile.path == "/c/reqly/Connections.json")
         #expect(yours.secretsFile.path == "/d/reqly/Secrets.json")
         #expect(yours.protectsSecrets)
@@ -96,7 +117,7 @@ import Testing
     /// the live session's parts, even in a run that has them.
     @Test func opensAFileWithNothingOfTheLiveSessions() throws {
         let options = try Options(["--root-stand-in", "/t/Root.dat", "--proxy-settings-stand-in", "/t/Proxy.json"])
-        let open = AppFolders(options: options, environment: environment).openOptions(
+        let open = AppFolders(options: options, environment: environment, build: .package).openOptions(
             file: "/home/ana/Windows.reqly", options)
         #expect(open.file == "/home/ana/Windows.reqly" && open.sessionsFolder == "/s/reqly/Sessions")
         #expect(open.setsSystemProxy == false && open.findsApps == false && open.proxySettingsStandIn == nil)
@@ -127,7 +148,7 @@ import Testing
         let folder = try scratchFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let state = folder.appending(path: "state")
-        let sessions = state.appending(path: "reqly/Sessions")
+        let sessions = state.appending(path: "\(Build.current.folderName)/Sessions")
         let folders = AppFolders(options: try Options([]), environment: ["XDG_STATE_HOME": state.path])
         #expect(folders.sessionsFolder.path == sessions.path)
         try folders.makeSessionsFolder()

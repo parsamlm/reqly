@@ -1,5 +1,6 @@
 import CLinux
 import Foundation
+import ReqlyBuild
 import ReqlyModel
 import Synchronization
 
@@ -44,8 +45,8 @@ public struct ProxyGuard: Sendable {
     public static let watcherArgument = "--restore-proxy-after"
     /// The argument the login entry starts Reqly with, followed by the restore file.
     public static let loginArgument = "--restore-proxy"
-    /// The D-Bus name a running Reqly holds, through GApplication.
-    public static let appName = "net.reqly.Reqly"
+    /// The D-Bus name a running Reqly holds, through GApplication: its build's app ID.
+    public static let appName = Build.current.appID
 
     // MARK: - Capture starting and stopping
 
@@ -88,7 +89,7 @@ public struct ProxyGuard: Sendable {
         let command = [executable, Self.watcherArgument, "\(pid)", restoreFile.path]
         if let systemdRun = Programs.find("systemd-run", in: environment["PATH"]) {
             let started = Self.watchersStarted.add(1, ordering: .relaxed).newValue
-            let unit = "net.reqly.Reqly-restore-\(pid)" + (started > 1 ? "-\(started)" : "")
+            let unit = Self.watcherUnit(pid: pid, started: started)
             let arguments = Self.systemdRunArguments(unit: unit, environment: environment) + command
             if let started = try? Programs.start(systemdRun, arguments, environment: environment),
                 Programs.wait(for: started, seconds: 10) == 0
@@ -99,6 +100,13 @@ public struct ProxyGuard: Sendable {
         }
         let watcher = try Programs.start(executable, Array(command.dropFirst()), environment: environment)
         Programs.reapWhenDone(watcher)
+    }
+
+    /// The watcher's service's name, after `build`'s app ID and Reqly's process, `pid`, such as
+    /// `net.reqly.Reqly-restore-4242`, with `-2` after it for the second watcher a process starts,
+    /// and so on: `started` is how many it has started.
+    public static func watcherUnit(pid: pid_t, started: Int, build: Build = .current) -> String {
+        "\(build.appID)-restore-\(pid)" + (started > 1 ? "-\(started)" : "")
     }
 
     /// `systemd-run`'s arguments for the watcher's service, `unit`: removed once it ends, even

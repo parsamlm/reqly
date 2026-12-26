@@ -1,5 +1,6 @@
 import DeviceBridge
 import Glibc
+import ReqlyBuild
 import ReqlyModel
 
 /// Decides where a connection's traffic is credited, from the unit it was made in and the process
@@ -43,7 +44,7 @@ public enum Crediting {
             // A terminal's own units hold the commands you run in it. So does Reqly's: the
             // requests you write never come through its port, so what else comes from its unit is
             // what it started, such as the shell of a terminal that stayed there.
-            if entry?.isTerminalEmulator ?? SystemdUnit.terminals.contains(id) || id == reqlyID {
+            if entry?.isTerminalEmulator ?? SystemdUnit.terminals.contains(id) || reqlyIDs.contains(id) {
                 return process.map { source(of: $0, entries: entries, flatpakID: flatpakID) }
             }
             // A copy of Reqly is Reqly in another app's unit too, as VS Code's holds what you run
@@ -65,8 +66,11 @@ public enum Crediting {
         }
     }
 
-    /// Reqly's own desktop ID, which names its units.
-    public static let reqlyID = "net.reqly.Reqly"
+    /// Reqly's own desktop ID, this build's, which names its units, and the requests you write.
+    public static let reqlyID = Build.current.appID
+    /// The desktop IDs of both of Reqly's builds, the package's and a development build's, either
+    /// of which can run beside this one: each is Reqly, by the rules for Reqly here.
+    public static let reqlyIDs = Set(Build.all.map(\.appID))
 
     /// The process's app, from the desktop entry it matches, or the tool it is. Reqly is only its
     /// own program: the requests you write never come through Reqly's port, so another program or
@@ -75,7 +79,7 @@ public enum Crediting {
     /// Any copy of Reqly is Reqly, as on the Mac, even one its entry doesn't name.
     public static func source(of process: RunningProcess, entries: DesktopEntries, flatpakID: String? = nil) -> Source {
         if let entry = entries.entry(for: process, flatpakID: flatpakID) {
-            if entry.id != reqlyID {
+            if !reqlyIDs.contains(entry.id) {
                 return Source(name: entry.name, bundleID: entry.id, path: path(of: entry) ?? process.path)
             }
             if runsTheProgram(of: entry, process) || isCopyOfReqly(process, entry: entry) {
@@ -88,7 +92,9 @@ public enum Crediting {
 
     /// Whether a process is a copy of Reqly, by the entry it matches.
     private static func isReqly(_ process: RunningProcess, entries: DesktopEntries, flatpakID: String?) -> Bool {
-        guard let entry = entries.entry(for: process, flatpakID: flatpakID), entry.id == reqlyID else { return false }
+        guard let entry = entries.entry(for: process, flatpakID: flatpakID), reqlyIDs.contains(entry.id) else {
+            return false
+        }
         return runsTheProgram(of: entry, process) || isCopyOfReqly(process, entry: entry)
     }
 

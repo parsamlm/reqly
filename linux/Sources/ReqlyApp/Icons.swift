@@ -1,6 +1,7 @@
 import CGtk
 import Foundation
 import GtkBinding
+import ReqlyBuild
 
 /// The few symbolic icons Reqly shows that not every icon theme has: the lock in the list's
 /// Status column and on Settings › HTTPS, and the open lock of the details' decryption note, the
@@ -110,10 +111,11 @@ enum Icons {
         gtk_icon_theme_add_search_path(theme, folder.path)
     }
 
-    /// Adds the app's own icon, `net.reqly.Reqly`, for the window and About, when Reqly runs from
-    /// its build folder: linux/packaging/icons, in the hicolor theme's folders, from the checkout
-    /// it was built from, while that's where it was. A package puts the folder in
-    /// /usr/share/icons, where GTK looks anyway.
+    /// Adds the app's own icon, named by its app ID, `net.reqly.Reqly` or a development build's
+    /// striped `net.reqly.Reqly.Devel`, for the window and About, when Reqly runs from its build
+    /// folder: linux/packaging/icons, in the hicolor theme's folders, from the checkout it was
+    /// built from, while that's where it was. A package puts its icons in /usr/share/icons, where
+    /// GTK looks anyway.
     @MainActor
     static func installAppIcon() {
         guard let display = gdk_display_get_default(), let theme = gtk_icon_theme_get_for_display(display),
@@ -126,16 +128,18 @@ enum Icons {
     static let builtFrom = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appending(path: "packaging/icons", directoryHint: .isDirectory)
 
-    /// The icons' folder: Reqly's in `XDG_RUNTIME_DIR`, which only you can open, or in your cache
-    /// folder.
-    static func folder(environment: [String: String]) -> URL? {
+    /// The icons' folder: `build`'s in `XDG_RUNTIME_DIR`, named by its app ID, which only you can
+    /// open, or its own in your cache folder.
+    static func folder(environment: [String: String], build: Build = .current) -> URL? {
         if let runtime = environment["XDG_RUNTIME_DIR"], runtime.hasPrefix("/") {
-            return URL(filePath: runtime, directoryHint: .isDirectory).appending(path: "net.reqly.Reqly/icons")
+            return URL(filePath: runtime, directoryHint: .isDirectory).appending(path: "\(build.appID)/icons")
         }
         let cache =
             environment["XDG_CACHE_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
             ?? environment["HOME"].map { $0 + "/.cache" }
-        return cache.map { URL(filePath: $0, directoryHint: .isDirectory).appending(path: "reqly/icons") }
+        return cache.map {
+            URL(filePath: $0, directoryHint: .isDirectory).appending(path: "\(build.folderName)/icons")
+        }
     }
 
     private static func svg(_ shapes: String) -> String {

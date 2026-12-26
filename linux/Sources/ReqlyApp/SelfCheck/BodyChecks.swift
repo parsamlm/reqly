@@ -733,7 +733,7 @@ extension SelfCheck {
             ProcessInfo.processInfo.environment["XDG_RUNTIME_DIR"], "the run has no runtime folder")
         let folders = [opened, again].map { $0.deletingLastPathComponent().deletingLastPathComponent().path }
         try require(
-            folders.allSatisfy { $0 == runtime + "/net.reqly.Reqly/images" } && again == opened
+            folders.allSatisfy { $0 == runtime + "/\(App.id)/images" } && again == opened
                 && opened.deletingLastPathComponent().lastPathComponent
                     == PreviewView.folderName(for: Data(TestServer.png)),
             "the pictures to open are at \(opened.path) and \(again.path)")

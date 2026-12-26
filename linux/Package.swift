@@ -9,6 +9,8 @@ import PackageDescription
 // - ReqlyApp: the app itself, the program `reqly`: its window, its settings and its self-check.
 // - AppSetup: what the app reads before its window opens: its command line, your settings and
 //   where its files go.
+// - ReqlyBuild: which build this is, the package's, net.reqly.Reqly, or a development build,
+//   net.reqly.Reqly.Devel, and the names and folders that follow from it.
 // - CGtk, CGtkSource, CGtkShim, GtkBinding: GTK 4, libadwaita and GtkSourceView's C API as Swift
 //   calls it: the headers, the little C that Swift can't write (GObject's macros, one signal
 //   marshaller, and the source that runs Swift's main actor from GLib's main loop), and Swift
@@ -59,16 +61,18 @@ let package = Package(
             providers: [.apt(["libgtksourceview-5-dev"])]
         ),
         .target(name: "CLinux"),
+        // The package's build is the one built with -Xswiftc -DREQLY_PACKAGE.
+        .target(name: "ReqlyBuild"),
         .target(name: "CGtkShim", dependencies: ["CGtk"]),
         .target(name: "GtkBinding", dependencies: ["CGtk", "CGtkSource", "CGtkShim"]),
         .target(
             name: "LinuxDesktop",
-            dependencies: ["CGio", "CLinux", .product(name: "ReqlyModel", package: "core")]
+            dependencies: ["CGio", "CLinux", "ReqlyBuild", .product(name: "ReqlyModel", package: "core")]
         ),
         .target(
             name: "LinuxTrust",
             dependencies: [
-                "CGio", "CSecret", "CSQLite", "CLinux",
+                "CGio", "CSecret", "CSQLite", "CLinux", "ReqlyBuild",
                 .product(name: "CertificateAuthority", package: "core"),
                 .product(name: "ReqlyModel", package: "core"),
             ]
@@ -76,7 +80,7 @@ let package = Package(
         .target(
             name: "LinuxApps",
             dependencies: [
-                "CLinux",
+                "CLinux", "ReqlyBuild",
                 .product(name: "DeviceBridge", package: "core"),
                 .product(name: "ReqlyModel", package: "core"),
             ]
@@ -84,7 +88,7 @@ let package = Package(
         .target(
             name: "LinuxSystem",
             dependencies: [
-                "LinuxDesktop", "LinuxTrust", "LinuxApps",
+                "LinuxDesktop", "LinuxTrust", "LinuxApps", "ReqlyBuild",
                 .product(name: "CoreInterface", package: "core-interface"),
                 .product(name: "CertificateAuthority", package: "core"),
                 .product(name: "DeviceBridge", package: "core"),
@@ -94,7 +98,7 @@ let package = Package(
         .target(
             name: "AppSetup",
             dependencies: [
-                "LinuxSystem",
+                "LinuxSystem", "ReqlyBuild",
                 .product(name: "CoreInterface", package: "core-interface"),
                 .product(name: "ReqlyModel", package: "core"),
             ]
@@ -103,7 +107,7 @@ let package = Package(
             name: "ReqlyApp",
             dependencies: [
                 "AppSetup", "CGio", "CGtk", "CGtkSource", "GtkBinding", "LinuxDesktop", "LinuxTrust", "LinuxApps",
-                "LinuxSystem",
+                "LinuxSystem", "ReqlyBuild",
                 .product(name: "CoreInterface", package: "core-interface"),
                 .product(name: "BodyKit", package: "core"),
                 .product(name: "Capture", package: "core"),
@@ -119,7 +123,7 @@ let package = Package(
         .testTarget(
             name: "ReqlyAppTests",
             dependencies: [
-                "ReqlyApp", "AppSetup", "LinuxDesktop", "LinuxApps", "LinuxTrust",
+                "ReqlyApp", "AppSetup", "LinuxDesktop", "LinuxApps", "LinuxTrust", "ReqlyBuild",
                 .product(name: "CoreInterface", package: "core-interface"),
                 .product(name: "BodyKit", package: "core"),
                 .product(name: "DeviceBridge", package: "core"),
@@ -130,32 +134,32 @@ let package = Package(
         .testTarget(
             name: "AppSetupTests",
             dependencies: [
-                "AppSetup",
+                "AppSetup", "ReqlyBuild",
                 .product(name: "CoreInterface", package: "core-interface"),
                 .product(name: "ReqlyModel", package: "core"),
             ]
         ),
         .testTarget(
             name: "LinuxDesktopTests",
-            dependencies: ["LinuxDesktop", "CLinux", .product(name: "ReqlyModel", package: "core")]
+            dependencies: ["LinuxDesktop", "CLinux", "ReqlyBuild", .product(name: "ReqlyModel", package: "core")]
         ),
         .testTarget(
             name: "LinuxTrustTests",
             dependencies: [
-                "LinuxTrust", "CSQLite",
+                "LinuxTrust", "CSQLite", "ReqlyBuild",
                 .product(name: "CertificateAuthority", package: "core"),
                 .product(name: "ReqlyModel", package: "core"),
             ]
         ),
         .testTarget(
             name: "LinuxAppsTests",
-            dependencies: ["LinuxApps", "CLinux", .product(name: "ReqlyModel", package: "core")]
+            dependencies: ["LinuxApps", "CLinux", "ReqlyBuild", .product(name: "ReqlyModel", package: "core")]
         ),
         // Sessions with Linux's own parts, through the stand-ins test runs of the app ask for.
         .testTarget(
             name: "LinuxSystemTests",
             dependencies: [
-                "LinuxSystem", "LinuxDesktop", "LinuxTrust", "LinuxApps",
+                "LinuxSystem", "LinuxDesktop", "LinuxTrust", "LinuxApps", "ReqlyBuild",
                 .product(name: "CoreInterface", package: "core-interface"),
                 .product(name: "ReqlyModel", package: "core"),
             ]

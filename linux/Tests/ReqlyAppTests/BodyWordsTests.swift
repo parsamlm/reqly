@@ -1,6 +1,7 @@
 import BodyKit
 import Foundation
 import Presentation
+import ReqlyBuild
 import ReqlyModel
 import Testing
 
@@ -130,18 +131,34 @@ import Testing
     }
 
     /// A picture to open goes in Reqly's folder in your runtime folder, which only you can open,
-    /// or in your cache folder, never in the temporary folder others share.
+    /// or in your cache folder, never in the temporary folder others share. A development build
+    /// has folders of its own, as each build clears its folder as it starts.
     @MainActor @Test func opensAPictureFromAFolderOfYourOwn() {
+        let runtime = ["XDG_RUNTIME_DIR": "/run/user/1000", "HOME": "/home/u"]
+        let cache = ["XDG_CACHE_HOME": "/home/u/.cache", "HOME": "/home/u"]
+        let relative = ["XDG_RUNTIME_DIR": "run", "HOME": "/home/u"]
         #expect(
-            PreviewView.openingFolder(environment: ["XDG_RUNTIME_DIR": "/run/user/1000", "HOME": "/home/u"])?.path
+            PreviewView.openingFolder(environment: runtime, build: .package)?.path
                 == "/run/user/1000/net.reqly.Reqly/images")
+        #expect(PreviewView.openingFolder(environment: cache, build: .package)?.path == "/home/u/.cache/reqly/images")
+        #expect(PreviewView.openingFolder(environment: relative, build: .package)?.path == "/home/u/.cache/reqly/images")
         #expect(
-            PreviewView.openingFolder(environment: ["XDG_CACHE_HOME": "/home/u/.cache", "HOME": "/home/u"])?.path
-                == "/home/u/.cache/reqly/images")
+            PreviewView.openingFolder(environment: runtime, build: .development)?.path
+                == "/run/user/1000/net.reqly.Reqly.Devel/images")
         #expect(
-            PreviewView.openingFolder(environment: ["XDG_RUNTIME_DIR": "run", "HOME": "/home/u"])?.path
-                == "/home/u/.cache/reqly/images")
+            PreviewView.openingFolder(environment: cache, build: .development)?.path
+                == "/home/u/.cache/reqly-devel/images")
         #expect(PreviewView.openingFolder(environment: [:]) == nil)
+        #expect(
+            PreviewView.openingFolder(environment: runtime)?.path == "/run/user/1000/\(Build.current.appID)/images")
+
+        // The icons Reqly writes, the same way.
+        #expect(Icons.folder(environment: runtime, build: .package)?.path == "/run/user/1000/net.reqly.Reqly/icons")
+        #expect(Icons.folder(environment: cache, build: .package)?.path == "/home/u/.cache/reqly/icons")
+        #expect(
+            Icons.folder(environment: runtime, build: .development)?.path
+                == "/run/user/1000/net.reqly.Reqly.Devel/icons")
+        #expect(Icons.folder(environment: cache, build: .development)?.path == "/home/u/.cache/reqly-devel/icons")
     }
 
     /// The pictures written to open in an earlier run go as Reqly starts, files and folders, but

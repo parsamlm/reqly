@@ -1,4 +1,5 @@
 import Foundation
+import ReqlyBuild
 import ReqlyModel
 import Testing
 
@@ -59,6 +60,48 @@ import Testing
             unit: unit, process: process(helper, [helper, "origin", "http://example.com/x.git"]),
             leader: "/home/you/.local/bin/reqly", entries: entries)
         #expect(source == Source(name: "git-remote-http", path: helper))
+    }
+
+    /// Both of Reqly's builds are Reqly, whichever runs: the package's, `net.reqly.Reqly`, and a
+    /// development build, `net.reqly.Reqly.Devel`, each with an entry and units of its own. What
+    /// either's unit holds is itself, either's program is that build's Reqly, in its own unit or a
+    /// terminal's, and a script beside either is itself. The requests you write are this build's.
+    @Test func creditsBothBuildsAsReqly() throws {
+        #expect(Crediting.reqlyIDs == ["net.reqly.Reqly", "net.reqly.Reqly.Devel"])
+        #expect(Crediting.reqlyID == Build.current.appID)
+        let fixture = try Fixture()
+        let installed = try fixture.write("/usr/lib/reqly/reqly", "", executable: true)
+        let built = try fixture.write("/home/you/Projects/Reqly/linux/.build/debug/reqly", "", executable: true)
+        try fixture.write(
+            "/usr/share/applications/net.reqly.Reqly.desktop",
+            "[Desktop Entry]\nType=Application\nName=Reqly\nExec=\"\(installed)\" %F")
+        try fixture.write(
+            "/usr/share/applications/net.reqly.Reqly.Devel.desktop",
+            "[Desktop Entry]\nType=Application\nName=Reqly (Development)\nExec=\"\(built)\" %F")
+        let entries = try entries(fixture)
+        let helper = "/usr/lib/git-core/git-remote-http"
+        let terminal = SystemdUnit(
+            cgroupPath: user + "/app-org.gnome.Terminal.slice/vte-spawn-9a7e2a23-1d3f-480b-99d3-4aed76c39d2b.scope")
+        for (id, name, program) in [
+            ("net.reqly.Reqly", "Reqly", installed), ("net.reqly.Reqly.Devel", "Reqly (Development)", built),
+        ] {
+            let own = SystemdUnit(cgroupPath: user + "/app-gnome-\(id)-5000.scope")
+            #expect(own.desktopID == id)
+            #expect(
+                Crediting.source(
+                    unit: own, process: process(helper, [helper, "origin", "http://example.com/x.git"]),
+                    leader: program, entries: entries) == Source(name: "git-remote-http", path: helper), "\(id)")
+            for unit in [own, terminal] {
+                #expect(
+                    Crediting.source(unit: unit, process: process(program), leader: program, entries: entries)
+                        == Source(name: name, bundleID: id, path: program), "\(id), \(unit.name)")
+                let folder = (program as NSString).deletingLastPathComponent
+                let script = process("/usr/bin/python3.12", ["python3", "-u", folder + "/ws.py"])
+                #expect(
+                    Crediting.source(unit: unit, process: script, leader: script.path, entries: entries)
+                        == Source(name: "python3.12", path: "/usr/bin/python3.12"), "\(id), \(unit.name)")
+            }
+        }
     }
 
     @Test func creditsATerminalsCommandToItself() throws {
