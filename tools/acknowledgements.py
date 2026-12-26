@@ -102,6 +102,8 @@ APACHE_RLE = "Apache License 2.0 with Runtime Library Exception"
 MIT = "MIT License"
 BSD = "BSD 3-Clause License"
 UNICODE_V3 = "Unicode License V3"
+GLADMAN = "Brian Gladman 3-Clause License"
+CC0 = "CC0 1.0 Universal"
 
 # Code that a package copied from another project, under that project's license. The notice is
 # the whole file, or the lines from the one matching `start` to the next one matching `end`. Its
@@ -135,6 +137,23 @@ ATOMICS = {
     "start": r"^Copyright \(c\) \d{4} Marcin Kolny$",
     "end": r"^THE SOFTWARE\.$",
 }
+# swift-crypto's copy of XKCP, the Keccak team's SHA-3, in Sources/CXKCP: every file's notice is the
+# same waiver, but brg_endian.h's, which is Brian Gladman's. check_xkcp() checks that's still so.
+XKCP_FOLDER = "Sources/CXKCP"
+XKCP = {
+    "title": "XKCP, in Sources/CXKCP",
+    "license": CC0,
+    "file": f"{XKCP_FOLDER}/FIPS202-opt64/KeccakHash.c",
+    "start": r"^The eXtended Keccak Code Package \(XKCP\)$",
+    "end": r"creativecommons\.org/publicdomain/zero/1\.0/$",
+}
+BRG_ENDIAN = {
+    "title": "brg_endian.h from XKCP",
+    "license": GLADMAN,
+    "file": f"{XKCP_FOLDER}/FIPS202-opt64/brg_endian.h",
+    "start": r"^Copyright \(c\) 1998-2008, Brian Gladman",
+    "end": r"fitness for purpose\.$",
+}
 
 # Every package in Package.resolved: its license, the files that hold its license and notices, and
 # the code it copied from elsewhere. Swift System is resolved for SwiftNIO but not linked; it's
@@ -155,10 +174,12 @@ PACKAGES = {
         "files": ["LICENSE.txt"],
         "holders": ["Apple Inc. and the Swift project authors"],
     },
+    # Only Linux's list has XKCP for now: the Mac's and Windows' will, in a change of their own.
     "swift-crypto": {
         "license": APACHE,
         "files": ["LICENSE.txt", "NOTICE.txt"],
         "boringssl": "Sources/CCryptoBoringSSL",
+        "linux_copied": [XKCP, BRG_ENDIAN],
     },
     "swift-nio": {
         "license": APACHE,
@@ -556,7 +577,28 @@ def pins(path):
         return {pin["identity"]: pin for pin in json.load(f)["pins"]}
 
 
-def package(identity, pin, checkouts, warnings):
+def check_xkcp(name, folder):
+    """Stops at a file in a package's copy of XKCP whose notice isn't XKCP's waiver, brg_endian.h's or the
+    package's own."""
+    for directory, subdirectories, files in os.walk(os.path.join(folder, XKCP_FOLDER)):
+        subdirectories.sort()
+        for filename in sorted(files):
+            path = os.path.join(directory, filename)
+            with open(path, encoding="utf-8", errors="replace") as f:
+                flat = " ".join(f.read().split())
+            kinds = [
+                "has waived all copyright" in flat,
+                path.endswith(BRG_ENDIAN["file"]) and "Brian Gladman" in flat,
+                "SwiftCrypto project authors" in flat,
+            ]
+            if kinds.count(True) != 1 and re.search(r"copyright|licen[cs]e", flat, re.I):
+                raise Problem(
+                    f"{name}'s {os.path.relpath(path, folder)} has a notice this script doesn't know. Check it, then"
+                    " update XKCP and BRG_ENDIAN."
+                )
+
+
+def package(identity, pin, checkouts, warnings, linux=False):
     if identity not in PACKAGES:
         raise Problem(
             f"Package.resolved has {identity}, which this script doesn't know. Check its license and"
@@ -577,6 +619,9 @@ def package(identity, pin, checkouts, warnings):
     notices = [{"title": filename, "text": tidy(read(os.path.join(folder, filename)))} for filename in spec["files"]]
     check_license(name, spec["license"], notices[0]["text"])
     notices += [copied(folder, part) for part in spec.get("copied", [])]
+    if linux and "linux_copied" in spec:
+        check_xkcp(name, folder)
+        notices += [copied(folder, part) for part in spec["linux_copied"]]
     if "boringssl" in spec:
         notices += boringssl(name, os.path.join(folder, spec["boringssl"]), warnings)
     for part in spec.get("missing", []):
@@ -855,7 +900,9 @@ def linux_list(arguments, warnings):
     linux_resolved = pins(LINUX_RESOLVED)
     if {key: pin["state"] for key, pin in linux_resolved.items()} != states:
         raise Problem("ReqlyKit and linux/ resolve different packages. Resolve both again.")
-    packages = [package(identity, pin, arguments.checkouts, warnings) for identity, pin in linux_resolved.items()]
+    packages = [
+        package(identity, pin, arguments.checkouts, warnings, linux=True) for identity, pin in linux_resolved.items()
+    ]
     packages += [quickjs(), brotli()]
     # Every text of Linux's runtimes is on GitHub, so none may be missing.
     packages += runtimes(LINUX_RUNTIMES, warnings, required=True)
@@ -869,6 +916,8 @@ DEP5_NAMES = {
     APACHE: "Apache-2.0",
     APACHE_RLE: "Apache-2.0 with Swift exception",
     BSD: "BSD-3-clause",
+    GLADMAN: "Brian-Gladman-3-Clause",
+    CC0: "CC0-1.0",
     UNICODE_V3: "Unicode-3.0",
     # The licenses of BoringSSL's files.
     "isc": "ISC",
@@ -887,7 +936,10 @@ DEP5_FILES = {
 RUNTIME_EXCEPTION = (r"^As an exception, if you use this Software", r"4\(d\) of the License\.$")
 # The licenses whose words a notice has after its copyright lines: where they start and end, so that
 # the license's own paragraph has them, as well as the notice.
-DEP5_LICENSE_CUTS = {"BSD-3-clause": (r"^Redistribution and use in source and binary forms", r"^DAMAGE\.$")}
+DEP5_LICENSE_CUTS = {
+    "BSD-3-clause": (r"^Redistribution and use in source and binary forms", r"^DAMAGE\.$"),
+    "Brian-Gladman-3-Clause": (r"^LICENSE TERMS$", r"fitness for purpose\.$"),
+}
 # The notices whose text is a license paragraph of its own, so it's there once.
 DEP5_LICENSE_NOTICES = {"BoringSSL's LICENSE": "OpenSSL", UNICODE["title"]: "Unicode-3.0"}
 # The rule for Reqly's name and icon, in the words the Mac's and Windows' About have, as TRADEMARKS.md says.
@@ -905,6 +957,8 @@ DEP5_LICENSE_ORDER = [
     "Apache-2.0",
     DEP5_NAMES[APACHE_RLE],
     "BSD-3-clause",
+    "Brian-Gladman-3-Clause",
+    "CC0-1.0",
     "ISC",
     "OpenSSL",
     "Unicode-3.0",
@@ -946,7 +1000,7 @@ def license_of_notice(package, spec, notice):
     if title == license_file(spec):
         return [DEP5_NAMES[package["license"]]]
     texts = [text for text in spec.get("texts", []) if "license" in text]
-    parts = spec.get("copied", []) + spec.get("missing", []) + texts
+    parts = spec.get("copied", []) + spec.get("linux_copied", []) + spec.get("missing", []) + texts
     part = next((part for part in parts if part["title"] == title), None)
     if part:
         return [DEP5_NAMES[part["license"]]]
@@ -973,6 +1027,7 @@ def copyright_file(packages):
     licenses = {
         "Expat": [expat],
         "Apache-2.0": ["On Debian systems, the Apache License 2.0 is in /usr/share/common-licenses/Apache-2.0."],
+        "CC0-1.0": ["On Debian systems, CC0 1.0 Universal is in /usr/share/common-licenses/CC0-1.0."],
         TRADEMARK: [prose(TRADEMARK_TEXT)],
     }
     paragraphs = [

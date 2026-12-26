@@ -329,6 +329,7 @@ Comment: swift-collections 1.7.1, from https://github.com/apple/swift-collection
 
 Files: linux/.build/checkouts/swift-crypto/*
 Copyright: Copyright 2019 The SwiftCrypto Project
+ Copyright (c) 1998-2008, Brian Gladman, Worcester, UK. All rights reserved.
  Copyright 1995-2016 The OpenSSL Project Authors. All Rights Reserved.
  Copyright 1999-2016 The OpenSSL Project Authors. All Rights Reserved.
  Copyright 2000-2016 The OpenSSL Project Authors. All Rights Reserved.
@@ -372,7 +373,7 @@ Copyright: Copyright 2019 The SwiftCrypto Project
  Copyright (c) 2017, the HRSS authors.
  Copyright 2016 Brian Smith.
  Copyright 2015-2020 the fiat-crypto authors (see the AUTHORS file)
-License: Apache-2.0
+License: Apache-2.0 and CC0-1.0 and Brian-Gladman-3-Clause
 Comment: swift-crypto 5.0.0, from https://github.com/apple/swift-crypto, linked into usr/lib/reqly/reqly.
  .
  NOTICE.txt:
@@ -419,6 +420,46 @@ Comment: swift-crypto 5.0.0, from https://github.com/apple/swift-crypto, linked 
      * https://www.apache.org/licenses/LICENSE-2.0
    * HOMEPAGE:
      * https://github.com/apple/swift-nio
+ .
+ XKCP, in Sources/CXKCP:
+ .
+ The eXtended Keccak Code Package (XKCP)
+ https://github.com/XKCP/XKCP
+ .
+ Keccak, designed by Guido Bertoni, Joan Daemen, Michaël Peeters and Gilles Van Assche.
+ .
+ Implementation by the designers, hereby denoted as "the implementer".
+ .
+ For more information, feedback or questions, please refer to the Keccak Team website:
+ https://keccak.team/
+ .
+ To the extent possible under law, the implementer has waived all copyright
+ and related or neighboring rights to the source code in this file.
+ http://creativecommons.org/publicdomain/zero/1.0/
+ .
+ brg_endian.h from XKCP:
+ .
+ Copyright (c) 1998-2008, Brian Gladman, Worcester, UK. All rights reserved.
+ .
+ LICENSE TERMS
+ .
+ The redistribution and use of this software (with or without changes)
+ is allowed without the payment of fees or royalties provided that:
+ .
+ 1. source code distributions include the above copyright notice, this
+ list of conditions and the following disclaimer;
+ .
+ 2. binary distributions include the above copyright notice, this list
+ of conditions and the following disclaimer in their documentation;
+ .
+ 3. the name of the copyright holder is not used to endorse products
+ built using this software without specific written permission.
+ .
+ DISCLAIMER
+ .
+ This software is provided 'as is' with no explicit or implied warranties
+ in respect of its properties, including, but not limited to, correctness
+ and/or fitness for purpose.
  .
  BoringSSL:
  .
@@ -1904,6 +1945,30 @@ License: BSD-3-clause
  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
  USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
  DAMAGE.
+
+License: Brian-Gladman-3-Clause
+ LICENSE TERMS
+ .
+ The redistribution and use of this software (with or without changes)
+ is allowed without the payment of fees or royalties provided that:
+ .
+ 1. source code distributions include the above copyright notice, this
+ list of conditions and the following disclaimer;
+ .
+ 2. binary distributions include the above copyright notice, this list
+ of conditions and the following disclaimer in their documentation;
+ .
+ 3. the name of the copyright holder is not used to endorse products
+ built using this software without specific written permission.
+ .
+ DISCLAIMER
+ .
+ This software is provided 'as is' with no explicit or implied warranties
+ in respect of its properties, including, but not limited to, correctness
+ and/or fitness for purpose.
+
+License: CC0-1.0
+ On Debian systems, CC0 1.0 Universal is in /usr/share/common-licenses/CC0-1.0.
 
 License: ISC
  Permission to use, copy, modify, and/or distribute this software for any
