@@ -454,8 +454,9 @@ def extra_text(name, missing, warnings, required=False):
     return None
 
 
-def boringssl(name, folder, warnings):
-    """What a package's copy of BoringSSL needs: who holds its files, and the licenses they gave."""
+def boringssl(name, folder, warnings, required=False):
+    """What a package's copy of BoringSSL needs: who holds its files, and the licenses they gave. With
+    `required`, a text of theirs missing from tools/licenses stops the script."""
     match = re.search(r"at revision ([0-9a-f]{40})", read(os.path.join(folder, "hash.txt")))
     if not match:
         raise Problem(f"{folder}/hash.txt doesn't say which BoringSSL revision it holds")
@@ -526,7 +527,7 @@ def boringssl(name, folder, warnings):
             }
         )
     for part in missing:
-        text = extra_text(name, part, warnings)
+        text = extra_text(name, part, warnings, required)
         if text:
             result.append(text)
     return result
@@ -622,10 +623,11 @@ def package(identity, pin, checkouts, warnings, linux=False):
     if linux and "linux_copied" in spec:
         check_xkcp(name, folder)
         notices += [copied(folder, part) for part in spec["linux_copied"]]
+    # Linux's list stops at a text missing from tools/licenses, as each is on the web, rather than leave it out.
     if "boringssl" in spec:
-        notices += boringssl(name, os.path.join(folder, spec["boringssl"]), warnings)
+        notices += boringssl(name, os.path.join(folder, spec["boringssl"]), warnings, required=linux)
     for part in spec.get("missing", []):
-        text = extra_text(name, part, warnings)
+        text = extra_text(name, part, warnings, required=linux)
         if text:
             notices.append(text)
     version = pin["state"].get("version") or pin["state"]["revision"][:12]
@@ -904,7 +906,7 @@ def linux_list(arguments, warnings):
         package(identity, pin, arguments.checkouts, warnings, linux=True) for identity, pin in linux_resolved.items()
     ]
     packages += [quickjs(), brotli()]
-    # Every text of Linux's runtimes is on GitHub, so none may be missing.
+    # Every text of Linux's runtimes is on GitHub, as the packages' are on the web, so none may be missing.
     packages += runtimes(LINUX_RUNTIMES, warnings, required=True)
     return packages
 
