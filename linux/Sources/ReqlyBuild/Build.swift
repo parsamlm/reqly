@@ -34,6 +34,9 @@ public struct Build: Sendable, Equatable {
     /// its icon's, and the start of its other names, such as its login entry's.
     public var appID: String { isPackage ? "net.reqly.Reqly" : "net.reqly.Reqly.Devel" }
 
+    /// Its name, as its desktop file has it: Reqly, or Reqly (Development).
+    public var name: String { isPackage ? "Reqly" : "Reqly (Development)" }
+
     /// The name of its own folder in each of the XDG base directories, for its settings, its state,
     /// its secrets when there's no keyring, and its cache: `reqly`, or `reqly-devel`.
     public var folderName: String { isPackage ? "reqly" : "reqly-devel" }

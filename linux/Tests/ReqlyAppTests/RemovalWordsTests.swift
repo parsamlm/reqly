@@ -45,4 +45,19 @@ import Testing
                 == "Reqly (Development) is open too, and decrypts with the same certificate. Quit it first, then "
                 + "remove the certificate.")
     }
+
+    /// `reqly --remove-certificate` removes nothing while either build is open, and names the one
+    /// that is, as its window and desktop file do: this program's build, or the other one, which
+    /// decrypts with the same certificate.
+    @Test func commandLineNamesTheBuildThatsOpen() {
+        #expect(Build.package.name == "Reqly" && Build.development.name == "Reqly (Development)")
+        let other = Build.all.first { $0 != .current }!
+        #expect(
+            HTTPSModel.openWhileRemoving(.current)
+                == "\(Build.current.name) is open. Quit it first, then remove its certificate.")
+        #expect(
+            HTTPSModel.openWhileRemoving(other)
+                == "\(other.name) is open, and decrypts with the same certificate. Quit it first, then remove the "
+                + "certificate.")
+    }
 }

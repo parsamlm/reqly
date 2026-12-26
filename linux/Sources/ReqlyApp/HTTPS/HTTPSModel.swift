@@ -396,9 +396,18 @@ final class HTTPSModel {
 
     /// Why Remove Certificate… removed nothing while `build`, the other build of Reqly, is open.
     nonisolated static func openElsewhere(_ build: Build) -> String {
-        let name = build.isPackage ? "Reqly" : "Reqly (Development)"
-        return "\(name) is open too, and decrypts with the same certificate. Quit it first, then remove the "
+        "\(build.name) is open too, and decrypts with the same certificate. Quit it first, then remove the "
             + "certificate."
+    }
+
+    /// Why `reqly --remove-certificate` removed nothing while `build` is open: this program's build,
+    /// or the other one, which decrypts with the same certificate. Each is named as its window is.
+    nonisolated static func openWhileRemoving(_ build: Build) -> String {
+        guard build == .current else {
+            return "\(build.name) is open, and decrypts with the same certificate. Quit it first, then remove "
+                + "the certificate."
+        }
+        return "\(build.name) is open. Quit it first, then remove its certificate."
     }
 
     /// Adds the certificate to one place, as Trust… does, then has the session read it again.

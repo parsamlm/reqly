@@ -30,8 +30,8 @@ func removeCertificateFromCommandLine(options: Options) -> Int32 {
     }
     // The Reqly that's open would go on decrypting with the certificate, and could trust it again
     // once its key had gone. Both builds share it, so a development build that's open counts too.
-    if Build.all.contains(where: { ProxyGuard.isRunning(appName: $0.appID) }) {
-        StandardError.write("Reqly is open. Quit Reqly first, then remove its certificate.\n")
+    if let open = Build.all.first(where: { ProxyGuard.isRunning(appName: $0.appID) }) {
+        StandardError.write(HTTPSModel.openWhileRemoving(open) + "\n")
         return 1
     }
     var store = SystemParts.linuxRootStore(
