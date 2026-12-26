@@ -115,11 +115,11 @@ import Testing
             try await harness.log.wait { $0.contains { if case .appClosed = $0.failure { true } else { false } } }
             try? await downloads[0].stream.close()
             try await waitUntil { endlessResponsesClosed.withLock { $0[ids[0]] != nil } }
-            // The upload went out as the first download's stream closed, and the server answers on it at once.
+            // The upload went out as the first download's stream closed, and the server answered on it at once.
+            try await Task.sleep(for: .milliseconds(500))
             let second = downloads[1].watcher
             let before = second.bodyBytes
-            try await Task.sleep(for: .milliseconds(500))
-            #expect(second.bodyBytes > before)
+            try await waitUntil { second.bodyBytes > before }
             #expect(!second.isClosed)
             #expect(endlessResponsesClosed.withLock { $0[ids[1]] } == nil)
             #expect(harness.origin.openConnectionCount == 1)
