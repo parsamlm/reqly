@@ -771,7 +771,8 @@ extension SelfCheck {
     /// Copy Terminal Setup copies the lines for bash and for fish. Open Terminal starts the
     /// terminal it finds, a stand-in here that writes down how it was started, with your shell
     /// through `env` and the variables, and the session's environment without the proxy
-    /// variables. With no terminal, it says which ones Reqly looks for.
+    /// variables, or `SWIFT_BACKTRACE`, which the package's launcher sets for Reqly alone, as a
+    /// run through it shows. With no terminal, it says which ones Reqly looks for.
     func checkTerminal() async throws {
         let port = model.port
         let setup = TerminalSetup(port: port, certificates: terminalCertificates())
@@ -817,7 +818,10 @@ extension SelfCheck {
         try require(arguments == expected, "the terminal ran \(arguments)")
         try require(variables["XDG_CURRENT_DESKTOP"] == "ubuntu:GNOME", "the terminal lost XDG_CURRENT_DESKTOP")
         try require(variables["http_proxy"] == nil, "the terminal itself got http_proxy")
-        note("its environment: the session's, with XDG_CURRENT_DESKTOP and without the proxy variables")
+        try require(variables["SWIFT_BACKTRACE"] == nil, "the terminal got SWIFT_BACKTRACE")
+        note(
+            "its environment: the session's, with XDG_CURRENT_DESKTOP, and without the proxy variables or "
+                + "SWIFT_BACKTRACE")
 
         environment["PATH"] = folder.appending(path: "nothing").path
         window.openTerminal(environment: environment)

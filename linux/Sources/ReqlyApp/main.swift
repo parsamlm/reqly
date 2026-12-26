@@ -4,6 +4,11 @@ import Foundation
 import GtkBinding
 import LinuxDesktop
 
+// The launcher, /usr/bin/reqly, sets SWIFT_BACKTRACE for this program alone. Swift's runtime has
+// read it by now, so a crash still writes its report where the launcher said, and the apps Reqly
+// starts, such as the shell of Open Terminal, don't inherit it.
+unsetenv("SWIFT_BACKTRACE")
+
 let arguments = Array(CommandLine.arguments.dropFirst())
 
 // The watcher's and the login entry's runs, which put your proxy settings back, and nothing else.
