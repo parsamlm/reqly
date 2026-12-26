@@ -837,6 +837,31 @@ import Testing
         }
     }
 
+    @Test func recordsNoTrailersAfterAStatusARuleGivesThatHasNoBodyWhileTheAppIsSending() async throws {
+        // The server answers an upload as soon as it has the head, with a body, then trailers, as gRPC does,
+        // and a rule gives its response the status 204, so the whole response comes while the app is sending.
+        let server = try await CannedOriginServer.start { _, _ in
+            ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\ngrpc-status: 0\r\n\r\n", false)
+        }
+        defer { Task { await server.stop() } }
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(Rule(name: "No body", match: RequestMatch(path: "/upload"), action: .rewrite([.setStatus(204)]))))
+            let origin = "http://127.0.0.1:\(server.port)"
+            // The response ends before the request does, so the connection closes after it.
+            let reply = try await withRawConnection(port: harness.proxyPort) { app in
+                try await app.send(proxyRequest("POST", origin, "/upload", headers: "Content-Length: 10\r\n") + "12345")
+                return try await app.readToEnd()
+            }
+            #expect(reply == "HTTP/1.1 204 No Content\r\n\r\n")
+            // Trailers come after a body, which a 204 doesn't have. The app gets none, and the exchange
+            // shows none.
+            let recorded = try await recordedResponses(harness.log, count: 1)
+            #expect(recorded.map(\.body) == [Data()])
+            #expect(harness.log.events.compactMap(\.responseTrailers).isEmpty)
+        }
+    }
+
     @Test func answersWithTheHeadAloneWhenALocalAnswersStatusHasNoBody() async throws {
         let file = URL.temporaryDirectory.appending(path: "ReqlyTests-\(UUID().uuidString).json")
         try Data(#"{"forecast":"sunny"}"#.utf8).write(to: file)
