@@ -1,11 +1,12 @@
 #!/bin/bash
 # Checks linux/scripts/apt-repository.sh with stand-in packages of a few KB, made here, and keys
 # made here and thrown away: which releases each suite takes, from a folder, from GitHub's list
-# read from a file, with file: addresses, and from GitHub's pages through a stand-in for curl, so
-# nothing reaches the network; what it refuses; the keyrings the packages carry; the subkey's and
-# the main key's dates, and that no agent signs once it's done; the by-hash files it carries
-# forward, a generation and no more; that apt reads what it builds, through check; and that check,
-# and apt, refuse a tree that's been changed. Run it as root in a throwaway container of a system
+# read from a file, with file: addresses, and from GitHub's pages and files through a stand-in for
+# curl, with a stand-in for gh's attestations, so nothing reaches the network; what it refuses; the
+# keyrings the packages carry, with a subkey revoked; the subkey's and the main key's dates, and
+# that no agent signs once it's done; the by-hash files it carries forward, and for how long; that
+# apt reads what it builds, through check; and that check, and apt, refuse a tree that's been
+# changed. Run it as root in a throwaway container of a system
 # Reqly supports, as CI does, with apt-utils, gpg, gpg-agent, gpgv, xz-utils, curl and jq installed:
 #   linux/scripts/check-apt-repository.sh [gpgv|sqv]
 # The argument is what apt must check signatures with there: gpgv on Ubuntu, sqv on Debian 13.
@@ -174,19 +175,28 @@ refuses "an answer that isn't a list" "isn't GitHub's list of releases" \
     bash "$script" list --github-json "$work/odd.json"
 
 # GitHub's pages, from a stand-in for curl first on PATH, which answers page N of the releases with
-# $PAGES/N.json, and an empty list past the last, and reads the headers it's given.
+# $PAGES/N.json, and an empty list past the last, and reads the headers it's given; and a release's
+# files, from $ASSETS/<tag>/<name>.
 mkdir -p "$work/bin" "$work/pages"
 cat >"$work/bin/curl" <<'EOF'
 #!/bin/bash
-out= url=
+out= url= config=
 while (($#)); do
     case $1 in
-        -o | -K | --proto | --proto-redir | --retry) [[ $1 != -o ]] || out=$2; shift 2 ;;
+        -o | -K | --proto | --proto-redir | --retry)
+            [[ $1 != -o ]] || out=$2
+            [[ $1 != -K ]] || config=$2
+            shift 2
+            ;;
         -*) shift ;;
         *) url=$1; shift ;;
     esac
 done
-cat >/dev/null
+[[ $config != - ]] || cat >/dev/null
+if [[ -n $out && $url =~ ^https://github\.com/owner/reqly/releases/download/([^/]+)/([^/]+)$ ]]; then
+    cp "$ASSETS/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}" "$out" || exit 22
+    exit 0
+fi
 [[ -n $out && $url =~ ^https://api\.github\.com/repos/[^/]+/[^/]+/releases\?per_page=100\&page=([0-9]+)$ ]] || exit 22
 page=$PAGES/${BASH_REMATCH[1]}.json
 if [[ -f $page ]]; then cp "$page" "$out"; else echo '[]' >"$out"; fi
@@ -202,6 +212,77 @@ printf '<html>Unicorn</html>\n' >"$work/pages/2.json"
 refuses "a page of GitHub's that isn't JSON" "answer for page 2 of owner/reqly's releases isn't a list" fromPages
 printf 'null\n' >"$work/pages/2.json"
 refuses "a page of GitHub's that's null" "answer for page 2 of owner/reqly's releases isn't a list" fromPages
+
+# gh attestation verify, as a stand-in, which takes a file as attested when its sum is in $ATTESTED
+# with the tag's ref, and the attestation was asked for as build asks for it.
+cat >"$work/bin/gh" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >>"$GH_LOG"
+[[ $1 == attestation && $2 == verify ]] || exit 2
+file=$3 repo= workflow= ref= hosted=
+shift 3
+while (($#)); do
+    case $1 in
+        --repo) repo=$2; shift 2 ;;
+        --signer-workflow) workflow=$2; shift 2 ;;
+        --source-ref) ref=$2; shift 2 ;;
+        --deny-self-hosted-runners) hosted=denied; shift ;;
+        *) echo "unknown flag: $1"; exit 2 ;;
+    esac
+done
+sum=$(sha256sum "$file" | cut -d' ' -f1)
+if [[ $repo == owner/reqly && $workflow == owner/reqly/.github/workflows/linux-release.yml && $hosted == denied ]] &&
+    grep -qxF "$sum $ref" "$ATTESTED"; then
+    echo "Loaded 1 attestation from GitHub API"
+    exit 0
+fi
+echo "Error: no attestations found for $file"
+exit 1
+EOF
+chmod 0755 "$work/bin/gh"
+# GitHub's pages for a folder's releases, with GitHub's addresses for their files.
+httpsPages() {
+    mkdir -p "$2"
+    githubPages "$1" | jq -c '[.[] | .assets |= map(.browser_download_url |= sub("^file://.*/(?<t>[^/]+)/(?<n>[^/]+)$";
+        "https://github.com/owner/reqly/releases/download/\(.t)/\(.n)"))]' >"$2/all.json"
+    sed -n 1p "$2/all.json" >"$2/1.json"
+    sed -n 2p "$2/all.json" >"$2/2.json"
+}
+attest() {
+    local dir deb
+    for dir in "$1"/linux-v*; do
+        for deb in "$dir"/*.deb; do
+            echo "$(sha256sum "$deb" | cut -d' ' -f1) refs/tags/$(basename "$dir")"
+        done
+    done
+}
+fromGitHub() {
+    : >"$work/gh.log"
+    env PATH="$work/bin:$PATH" PAGES="$2" ASSETS="$1" ATTESTED="$3" GH_LOG="$work/gh.log" GNUPGHOME="$work/gnupg" \
+        bash "$script" build --github owner/reqly --keyring "$work/keyring.pgp" --signing-key "$subkey" "$4"
+}
+httpsPages "$A" "$work/pages-https"
+attest "$A" >"$work/attested"
+fromGitHub "$A" "$work/pages-https" "$work/attested" "$work/tree-attested" >"$work/said" 2>&1 ||
+    bad "build --github failed: $(cat "$work/said")"
+[[ $(grep -c '^attestation verify ' "$work/gh.log") == 10 ]] ||
+    bad "build asked gh for attestations: $(cat "$work/gh.log")"
+asked="--repo owner/reqly --signer-workflow owner/reqly/.github/workflows/linux-release.yml"
+asked+=" --source-ref refs/tags/linux-v1.1.0 --deny-self-hosted-runners"
+grep -q -- "/reqly-1.1.0-arm64.deb $asked\$" "$work/gh.log" || bad "build asked gh otherwise: $(cat "$work/gh.log")"
+ok "build --github has gh check each .deb's attestation from linux-release.yml, for its own tag"
+# A release published by something else, which no attestation covers, and a .deb attested for
+# another tag.
+copyOf "$A" "$work/assets-extra"
+release "$work/assets-extra" linux-v9.9.9 9.9.9-1 "$work/keyring.pgp"
+httpsPages "$work/assets-extra" "$work/pages-extra"
+refuses "a release no attestation covers" "The release linux-v9.9.9's reqly-9.9.9-amd64.deb has no attestation" \
+    fromGitHub "$work/assets-extra" "$work/pages-extra" "$work/attested" "$work/out"
+sum=$(sha256sum "$A/linux-v1.0.1/reqly-1.0.1-arm64.deb" | cut -d' ' -f1)
+sed "s|^$sum refs/tags/linux-v1.0.1\$|$sum refs/heads/main|" "$work/attested" >"$work/attested-elsewhere"
+! cmp -s "$work/attested" "$work/attested-elsewhere" || bad "The attestation's ref didn't change."
+refuses "a .deb attested for another ref" "The release linux-v1.0.1's reqly-1.0.1-arm64.deb has no attestation" \
+    fromGitHub "$A" "$work/pages-https" "$work/attested-elsewhere" "$work/out"
 
 # --- What it builds -------------------------------------------------------------------------------
 
@@ -407,6 +488,32 @@ release "$work/odd" linux-v1.1.0 1.1.0-1 "$work/both.pgp"
 refuses "a suite's newest .deb whose keyring has another main key" "its keyring has 2 main keys" \
     build --folder "$work/odd" "$work/out"
 
+# A subkey revoked, as after a leak, with the next one signing: a .deb whose keyring still trusts
+# the first is left out, and stops the run as a suite's newest.
+mapfile -t leak < <(newKey "$work/leak" 'Leak <leak@reqly.invalid>' '' never never)
+gpg --homedir "$work/leak" --batch --export >"$work/leak-before.pgp"
+printf 'key 1\nrevkey\ny\n0\n\ny\nsave\n' | gpg --homedir "$work/leak" --batch --pinentry-mode loopback \
+    --passphrase '' --command-fd 0 --edit-key "${leak[0]}" >/dev/null 2>&1
+gpgconf --homedir "$work/leak" --kill gpg-agent
+gpg --homedir "$work/leak" --batch --export >"$work/leak-revoking.pgp"
+[[ $(gpg --homedir "$work/leak" --batch --with-colons --fixed-list-mode --show-keys "$work/leak-revoking.pgp" \
+    2>/dev/null | awk -F: '$1 == "sub" { print ($2 == "r" ? "revoked" : "in force") }' | tr '\n' ' ') == \
+    'revoked in force ' ]] || bad "gpg didn't revoke the first subkey alone."
+L=$work/releases-leak
+release "$L" linux-v1.0.0 1.0.0-1 "$work/leak-before.pgp"
+release "$L" linux-v1.0.1 1.0.1-1 "$work/leak-revoking.pgp"
+GNUPGHOME=$work/leak bash "$script" build --folder "$L" --keyring "$work/leak-revoking.pgp" --signing-key "${leak[2]}" \
+    "$work/tree-leak" >"$work/said" 2>&1 || bad "build with a revoked subkey failed: $(cat "$work/said")"
+grep -qF "Leaving reqly 1.0.0-1 for amd64 out of stable: its keyring trusts the subkey ${leak[1]} to sign," \
+    "$work/said" || bad "build said: $(cat "$work/said")"
+[[ $(packages "$work/tree-leak" stable arm64) == 1.0.1-1 && $(packages "$work/tree-leak" beta amd64) == 1.0.1-1 ]] ||
+    bad "With a revoked subkey, stable has $(packages "$work/tree-leak" stable arm64)"
+ok "an older .deb whose keyring trusts a subkey --keyring has revoked is left out, with a warning"
+release "$L" linux-v1.0.1 1.0.1-1 "$work/leak-before.pgp"
+refuses "a suite's newest .deb whose keyring trusts a revoked subkey" \
+    "stable's newest, carries a keyring that won't do" env GNUPGHOME="$work/leak" bash "$script" build \
+    --folder "$L" --keyring "$work/leak-revoking.pgp" --signing-key "${leak[2]}" "$work/out"
+
 mkdir -p "$work/full" && touch "$work/full/file"
 refuses "an out-dir that isn't empty" "isn't empty" build --folder "$A" "$work/full"
 refuses "no GNUPGHOME" "Set GNUPGHOME" env -u GNUPGHOME bash "$script" build --folder "$A" \
@@ -487,6 +594,13 @@ GNUPGHOME=$work/short bash "$script" build --folder "$S" --keyring "$work/short.
 grep -qF "is stable's newest, and by its keyring, the signing subkey ends on" "$work/said" ||
     bad "build didn't warn: $(cat "$work/said")"
 ok "a suite's newest .deb whose copy of the subkey ends within a year signs with a warning"
+# And a copy that trusts the subkey for longer than --keyring, as when --keyring has brought its
+# end forward.
+longer=$work/releases-longer
+release "$longer" linux-v1.0.0 1.0.0-1 "$work/short.pgp"
+refuses "a suite's newest .deb whose keyring trusts the subkey for longer than --keyring" "for longer than" \
+    env GNUPGHOME="$work/short" bash "$script" build --folder "$longer" --keyring "$work/short-200d.pgp" \
+    --signing-key "${short[1]}" "$work/out"
 
 # A subkey ends with its main key.
 signer=$(oddKey "$work/main-soon" 'Main key soon <main-soon@reqly.invalid>' cert 7d)
@@ -505,6 +619,10 @@ ok "a main key that ends within a year signs with a warning, and the subkey's en
     --signing-key "$subkey" "$work/tree-bare") >"$work/said" 2>&1 ||
     bad "build with --keyring keyring.pgp failed: $(cat "$work/said")"
 ok "--keyring with a file's name alone, in this folder, signs and checks"
+# And GNUPGHOME named from this folder, though gpg signs in each suite's.
+(cd "$work" && GNUPGHOME=gnupg bash "$script" build --folder "$empty" --keyring keyring.pgp --signing-key "$subkey" \
+    "$work/tree-relative-home") >"$work/said" 2>&1 || bad "build with GNUPGHOME=gnupg failed: $(cat "$work/said")"
+ok "GNUPGHOME named from this folder signs"
 
 mapfile -t locked < <(newKey "$work/locked" 'Locked <locked@reqly.invalid>' 'a passphrase of its own' never)
 gpg --homedir "$work/locked" --batch --export >"$work/locked.pgp"
@@ -549,17 +667,40 @@ done
 ok "the previous tree's indexes are carried forward by hash"
 bash "$script" check "$work/tree-b" --keyring "$work/keyring.pgp" ${verifier:+--verifier "$verifier"} \
     >"$work/said" 2>&1 || bad "check of the tree with carried files failed: $(cat "$work/said")"
+# Built again within the hour, as a re-run is, it keeps what the previous tree carried too, which a
+# cached InRelease from two trees ago names.
+byHash() { [[ -f $1/dists/$2/$(dirname "${3%/*}")/by-hash/SHA256/${3##*/} ]]; }
 build --folder "$B" --previous "$work/tree-b" "$work/tree-c" >"$work/said" 2>&1 ||
     bad "build with --previous failed: $(cat "$work/said")"
 for suite in stable beta; do
+    ! cmp -s <(hashes "$work/tree-a/dists/$suite/Release") <(hashes "$work/tree-b/dists/$suite/Release") ||
+        bad "$suite's indexes are the same in two trees with other releases."
     while read -r entry; do
-        if ! grep -qxF "$entry" <(hashes "$work/tree-b/dists/$suite/Release") &&
-            [[ -f $work/tree-c/dists/$suite/$(dirname "${entry%/*}")/by-hash/SHA256/${entry##*/} ]]; then
-            bad "$suite's ${entry%/*} from two trees ago was carried forward too."
+        byHash "$work/tree-c" "$suite" "$entry" ||
+            bad "$suite's ${entry%/*} from two trees ago wasn't carried forward, though the previous tree is new."
+    done < <(hashes "$work/tree-a/dists/$suite/Release")
+done
+ok "within the hour, the indexes the previous tree carried go forward too"
+bash "$script" check "$work/tree-c" --keyring "$work/keyring.pgp" ${verifier:+--verifier "$verifier"} \
+    >"$work/said" 2>&1 || bad "check of the tree built again failed: $(cat "$work/said")"
+# An hour on, only those the previous tree's own Release files name.
+copyOf "$work/tree-b" "$work/tree-b-old"
+redate "$work/tree-b-old/dists/stable/Release" "$work/tree-b-old/dists/beta/Release"
+build --folder "$B" --previous "$work/tree-b-old" "$work/tree-d" >"$work/said" 2>&1 ||
+    bad "build with an older --previous failed: $(cat "$work/said")"
+for suite in stable beta; do
+    while read -r entry; do
+        byHash "$work/tree-d" "$suite" "$entry" ||
+            bad "$suite's ${entry%/*} from the previous tree wasn't carried forward."
+    done < <(hashes "$work/tree-b/dists/$suite/Release")
+    while read -r entry; do
+        if ! grep -qxF "$entry" <(hashes "$work/tree-b/dists/$suite/Release") && byHash "$work/tree-d" "$suite" "$entry"
+        then
+            bad "$suite's ${entry%/*} from two trees ago was carried forward, though the previous tree is old."
         fi
     done < <(hashes "$work/tree-a/dists/$suite/Release")
 done
-ok "only the previous tree's are carried, not the ones before it"
+ok "an hour on, only the previous tree's own indexes go forward"
 
 refuses "a suite's newest going back" "would go back from 1.3.0-1" build --folder "$A" --previous "$work/tree-b" \
     "$work/out"

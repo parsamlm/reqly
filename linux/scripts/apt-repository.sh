@@ -26,10 +26,17 @@
 # match its sum, its Package must be reqly, its Version the tag's, and its Architecture the one its
 # name says. Its keyring, which postinst copies into place, must be one package.sh takes, as
 # --keyring is below, and hold the signing subkey, which must not end within 14 days by its own
-# copy of the keys, or a computer that installs it couldn't read the repository: an older version
-# whose keyring won't do is left out, with a warning, and a suite's newest for an architecture
-# stops the run. So does a .deb whose pool file in --previous has other bytes, since apt would
-# then refuse it.
+# copy of the keys, or a computer that installs it couldn't read the repository. Nor may it trust
+# a subkey to sign that --keyring has revoked, as after a leak, or let end, or that it trusts for
+# longer than --keyring does, or a computer that installs it would trust that subkey again. An
+# older version whose keyring won't do is left out, with a warning, and a suite's newest for an
+# architecture stops the run. So does a .deb whose pool file in --previous has other bytes, since
+# apt would then refuse it. With --github, build also asks gh attestation verify for each .deb it
+# takes: GitHub's attestation must say that the repository's .github/workflows/linux-release.yml
+# built it, for the release's tag, on one of GitHub's own runners, or the run stops. So a release
+# that anything else published, such as another workflow with the repository's token, never gets
+# signed. --github-json and --folder take a release's files as they are: they're for checks, and
+# for a tree built from files you've checked yourself.
 # build writes this, newer files in a scratch folder first, then moves it to <out-dir>, which must
 # be empty or missing:
 #   index.html                           what this is, and a link to the install page
@@ -50,8 +57,9 @@
 # --passphrase-file holds the subkey's passphrase, read once. --previous is the tree served now,
 # such as a checkout of the site's branch: the indexes its Release files name are carried forward
 # by hash, as a cache may serve its old InRelease for 10 minutes, and apt then asks for them by
-# hash. Nothing else is kept between runs. build then checks the tree's sums and signatures, with
-# gpgv, and with sqv when it's there.
+# hash. When that tree was built within the hour, every index it has by hash goes forward, those
+# it carried too, since the InRelease before it may still be served. Nothing else is kept between
+# runs. build then checks the tree's sums and signatures, with gpgv, and with sqv when it's there.
 # list prints the releases build would take, newest first: the tag, the Debian version and its
 # suites. It downloads nothing.
 # check is for a container of a system Reqly supports, as root: apt reads the tree through a file:
@@ -63,7 +71,8 @@
 # the signatures with that one: on Ubuntu it's gpgv, on Debian 13 sqv. --keyring is needed, never
 # the tree's own: a tree's key vouches for nothing about who signed it.
 # It uses bash, coreutils, dpkg-deb, apt-ftparchive (apt-utils), gpg (and gpg-agent to sign),
-# gpgv, xz and tar; curl and jq for GitHub; and apt-get and apt-cache for check.
+# gpgv, xz and tar; curl and jq for GitHub, and gh for build's attestations, which reads GH_TOKEN
+# or GITHUB_TOKEN; and apt-get and apt-cache for check.
 set -euo pipefail
 
 usage() {
@@ -378,10 +387,12 @@ checkSigningKey() {
 # The keyring a .deb carries, which postinst copies into place, and apt then checks the repository
 # with: it must be one package.sh takes, as --keyring is, with the signing subkey in force, and by
 # its own copy of the keys, which may be older than --keyring's, neither the subkey nor its main
-# key may end within 14 days. Sets issue to what's wrong, or nothing, and soon when, by that copy,
+# key may end within 14 days. Each subkey it trusts to sign must be in force by --keyring too, and
+# end no later there, so a subkey --keyring has revoked or brought the end of forward isn't
+# trusted again on the computers that install it. Sets issue to what's wrong, or nothing, and soon when, by that copy,
 # they end within a year and it has no subkey that ends later.
 checkCarried() {
-    local file=$1 ends whose now what
+    local file=$1 ends whose now what sub theirs
     issue= soon=
     issue=$(keyringProblem "$file" "its keyring")
     [[ -z $issue ]] || return 0
@@ -389,6 +400,18 @@ checkCarried() {
         issue="its keyring hasn't the signing subkey $signing, able to sign and in force."
         return 0
     fi
+    # Every subkey that copy trusts to sign, in force and until when, as --keyring has it too.
+    while read -r sub ends; do
+        if ! hasSigningKey "$keyring" "$sub"; then
+            issue="its keyring trusts the subkey $sub to sign, which $keyring has revoked or let end, or hasn't."
+            return 0
+        fi
+        theirs=$(keysOf "$keyring" | awk -v fpr="$sub" '$1 == "sub" && $2 == fpr { print $4 }')
+        if [[ $theirs != never && ($ends == never || $ends -gt $theirs) ]]; then
+            issue="its keyring trusts the subkey $sub for longer than $keyring does, which ends it on $(day "$theirs")."
+            return 0
+        fi
+    done < <(keysOf "$file" | awk '$1 == "sub" && $3 ~ /s/ && $5 !~ /[re]/ { print $2, $4 }')
     read -r ends whose < <(endOf "$file" "$signing")
     [[ $ends != never ]] || return 0
     now=$(date +%s)
@@ -418,6 +441,18 @@ download() {
     [[ -n $url && $url != *$'\n'* ]] || fail "The release $tag has no file $name."
     curl -fsSL --proto "$protocols" --proto-redir =https --retry 3 -o "$dir/$name" "$url" ||
         fail "The release $tag's $name didn't come from $url."
+}
+
+# With --github, that GitHub's attestation says the repository's linux-release.yml built the .deb,
+# for the release's tag, on one of GitHub's own runners. gh checks the attestation's signature
+# against Sigstore's and GitHub's keys.
+checkAttested() {
+    local tag=$1 deb=$2 name=$3 said
+    said=$(gh attestation verify "$deb" --repo "$github" \
+        --signer-workflow "$github/.github/workflows/linux-release.yml" --source-ref "refs/tags/$tag" \
+        --deny-self-hosted-runners 2>&1) ||
+        fail "The release $tag's $name has no attestation that $github's linux-release.yml built it for $tag," \
+            "so nothing says it's Reqly's own build: $said"
 }
 
 # Sets dir to a folder with the release's files: its own in --folder, or one they're downloaded to.
@@ -460,6 +495,7 @@ takeRelease() {
         [[ -f $deb ]] || fail "The release $tag has no $name."
         [[ $(sha256sum "$deb" | cut -d' ' -f1) == "$hash" ]] ||
             fail "The release $tag's $name doesn't match its SHA256SUMS."
+        [[ -z $github ]] || checkAttested "$tag" "$deb" "$name"
         fields=$(dpkg-deb -f "$deb" Package 2>&1 && dpkg-deb -f "$deb" Version && dpkg-deb -f "$deb" Architecture) ||
             fail "$name isn't a .deb dpkg can read: $fields"
         [[ $fields == "reqly"$'\n'"$debian"$'\n'"$arch" ]] ||
@@ -587,16 +623,25 @@ writeReleases() {
     done
 }
 
-# The indexes the previous tree's Release files name, by hash, beside the new ones.
+# The indexes the previous tree's Release files name, by hash, beside the new ones. When it was
+# built within the hour, by its Release's Date, every index it has by hash, those it carried too,
+# since a cache may still serve the InRelease from before it, which names those.
 carryForward() {
-    local suite hash path from to carried=0
+    local suite hash folder from to carried=0 date built recent
     [[ -n $previous ]] || return 0
     for suite in "${suites[@]}"; do
         [[ -f $previous/dists/$suite/Release ]] || continue
-        while read -r hash path; do
-            from=$previous/dists/$suite/$(dirname "$path")/by-hash/SHA256/$hash
-            to=$tree/dists/$suite/$(dirname "$path")/by-hash/SHA256/$hash
-            [[ -f $from && ! -e $to ]] || continue
+        date=$(sed -n 's/^Date: //p' "$previous/dists/$suite/Release")
+        recent=false
+        if built=$(date -u -d "$date" +%s 2>/dev/null) && [[ -n $date ]]; then
+            (($(date +%s) - built >= 3600)) || recent=true
+        else
+            warn "dists/$suite/Release in $previous has no Date that can be read, so only its own indexes go forward."
+        fi
+        while read -r hash folder; do
+            from=$previous/dists/$suite/$folder/by-hash/SHA256/$hash
+            to=$tree/dists/$suite/$folder/by-hash/SHA256/$hash
+            [[ $hash =~ ^[0-9a-f]{64}$ && -f $from && ! -e $to ]] || continue
             if [[ $(sha256sum "$from" | cut -d' ' -f1) != "$hash" ]]; then
                 warn "Not carrying $from forward: its bytes don't match its name."
                 continue
@@ -604,8 +649,16 @@ carryForward() {
             mkdir -p "$(dirname "$to")"
             cp "$from" "$to"
             carried=$((carried + 1))
-        done < <(awk '/^SHA256:/ { on = 1; next } /^[^ ]/ { on = 0 } on && NF == 3 { print $1, $3 }' \
-            "$previous/dists/$suite/Release")
+        done < <(
+            if $recent; then
+                (cd "$previous/dists/$suite" && find . -path '*/by-hash/SHA256/*' -type f -printf '%f %h\n') |
+                    sed 's| \./\(.*\)/by-hash/SHA256$| \1|'
+            else
+                awk '/^SHA256:/ { on = 1; next } /^[^ ]/ { on = 0 }
+                    on && NF == 3 { folder = $3; sub(/\/[^\/]*$/, "", folder); print $1, folder }' \
+                    "$previous/dists/$suite/Release"
+            fi
+        )
     done
     echo "Carried $carried index files forward by hash from $previous."
 }
@@ -754,7 +807,11 @@ case $command in
         [[ -n $keyring && -n $signing ]] || usage
         [[ -n ${GNUPGHOME:-} ]] ||
             fail "Set GNUPGHOME to the GnuPG folder with the signing subkey, so it never signs with your own."
+        # gpg signs in each suite's folder, where a GNUPGHOME named from this folder would be another.
+        [[ $GNUPGHOME == /* ]] || GNUPGHOME=$PWD/$GNUPGHOME
+        export GNUPGHOME
         need dpkg dpkg-deb apt-ftparchive gpg gpgv xz tar sha256sum cmp od
+        [[ -z $github ]] || need gh
         if [[ -e $out ]]; then
             [[ -d $out && -z $(ls -A "$out") ]] || fail "$out isn't empty."
         fi
