@@ -548,7 +548,8 @@ final class Sidebar {
     }
 
     /// Rename…: asks for the device's new name, "Rename Pixel 9", with its name as it is, then names
-    /// its traffic so far and from now on with it. Rename waits for a name.
+    /// its traffic so far and from now on with it. Rename waits for a name. Once the question has
+    /// closed, the sidebar has the keyboard's focus, unless something has taken it meanwhile.
     func rename(_ key: String) {
         guard model.isLive, let device = rows.row(key), let id = device.deviceID, let session = model.session,
             renameAlert == nil
@@ -587,10 +588,20 @@ final class Sidebar {
             }
         }
         connect(alert, "closed") { [weak self] in
-            self?.renameAlert = nil
-            idle {
-                if let self, !self.isGone {
-                    self.focus()
+            guard let self else { return }
+            renameAlert = nil
+            // What libadwaita gave the focus back to as the question closed, which may be in the
+            // device's menu, closed.
+            let restored = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }.map(WeakWidget.init)
+            idle { [weak self] in
+                guard let self, !isGone, let root = gtk_widget_get_root(widget) else { return false }
+                // The sidebar has it, unless something has taken it since, such as the paused
+                // editor of a request a notification's click showed while the question was up.
+                let current = gtk_root_get_focus(root)
+                var isRestored = false
+                restored?.with { isRestored = $0 == current }
+                if current.map({ gtk_widget_get_mapped($0) == 0 }) ?? true || isRestored {
+                    focus()
                 }
                 return false
             }

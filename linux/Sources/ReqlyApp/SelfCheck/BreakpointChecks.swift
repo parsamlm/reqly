@@ -40,11 +40,13 @@ extension SelfCheck {
     /// focus; in Settings with Add Reverse Proxy's editor open, which leaves Settings and what you
     /// typed alone, in Settings showing what a removal of the certificate left, which stays too,
     /// and in About over Settings, which closes About only, the editor having the focus once
-    /// Settings closes; a toast in Rules, Devices, a composer and the script editor, kept up while
-    /// a screen reader runs, and gone as its request goes on; and capturing stopped with a request
-    /// held, as the live window hides. GTK warns of nothing meanwhile. First, toasts that slide
-    /// past one another, in a copy of Reqly whose freed memory is poisoned, which says why it
-    /// crashed, if it does, where the same toasts later in this run would end it.
+    /// Settings closes; a notification's click while Rename… asks for a device's name, the editor
+    /// having the focus once the question closes; a toast in Rules, Devices, a composer and the
+    /// script editor, kept up while a screen reader runs, and gone as its request goes on; and
+    /// capturing stopped with a request held, as the live window hides. GTK warns of nothing
+    /// meanwhile. First, toasts that slide past one another, in a copy of Reqly whose freed memory
+    /// is poisoned, which says why it crashed, if it does, where the same toasts later in this run
+    /// would end it.
     func checkBreakpoints() async throws {
         // Wide enough for the details beside the list, where the paused editor shows by itself.
         var width: Int32 = 0
@@ -85,6 +87,7 @@ extension SelfCheck {
                     "Show in a toast in About over Settings",
                     { try await self.checkShowUnderSettings(traffic, holding: .aboutOver) }
                 ),
+                ("a notification's click under Rename…", { try await self.checkClickUnderRename(traffic) }),
                 ("held while another window is in front", { try await self.checkHeldBehind(traffic) }),
                 ("capturing stopped while held", { try await self.checkStopWhileHeld(traffic) }),
             ]
@@ -1238,6 +1241,106 @@ extension SelfCheck {
         note(summary)
     }
 
+    /// A notification's click while Rename… asks for a device's name over the live window, as a
+    /// request pauses over another's editor over the list, which gets a notification, as the
+    /// question has no toasts: the request shows behind the question, which stays, and once you
+    /// close it, the request's editor has the keyboard's focus, rather than the sidebar, which the
+    /// question gives it to as it closes only when nothing has taken it since.
+    private func checkClickUnderRename(_ traffic: Traffic) async throws {
+        let session = try await session()
+        let port = traffic.server.port
+        let details = window.details
+        let sidebar = window.sidebar
+        func editorHasFocus(_ id: ExchangeID) -> Bool {
+            guard let editor = details.pausedEditor as? PausedEditor, editor.id == id else { return false }
+            return gtk_root_get_focus(cast(window.window)).map { window.isInside($0, editor.widget) } ?? false
+        }
+        var width: Int32 = 0
+        var height: Int32 = 0
+        gtk_window_get_default_size(cast(window.window), &width, &height)
+        defer { gtk_window_set_default_size(cast(window.window), width, height) }
+        gtk_window_set_default_size(cast(window.window), 900, height)
+        try await until("the details to fold under the list") {
+            adw_navigation_split_view_get_collapsed(self.window.inner) != 0
+        }
+        gtk_window_present(cast(window.window))
+        try FakeInput.focus(window.window)
+        try await until("the live window in front") { gtk_window_is_active(cast(self.window.window)) != 0 }
+        // Another request's details over the list, and the question over them, before anything
+        // pauses, as the apps wait 5 s at most for their answers.
+        let other = try await newestRequest(session) { $0.state.isFinished }
+        window.list.select(id: other.id)
+        adw_navigation_split_view_set_show_content(window.inner, 1)
+        try await until("the details to show another request over the list") {
+            details.shown == other.id && gtk_widget_get_mapped(self.window.listPane) == 0
+        }
+        await settle()
+        // A device of a made-up sidebar event, which the session's next one takes away.
+        let deviceID = "ip:192.0.2.31"
+        let device = CoreInterface.Sidebar.DeviceRow(
+            key: "device\u{1F}\(deviceID)", device: .device(deviceID), name: "Pixel Test", kind: .network, count: 1,
+            apps: [], otherHosts: [])
+        let computer = CoreInterface.Sidebar.DeviceRow(
+            key: "device\u{1F}", device: .thisMac, count: 0, apps: [], otherHosts: [])
+        window.model.receive(
+            .sidebar(
+                CoreInterface.Sidebar(
+                    total: 1, pinned: 0, apps: [], hosts: [], devices: [computer, device], methods: [], sources: [])))
+        await settle()
+        sidebar.rename(device.key)
+        let alert = try present(sidebar.renameAlert, "Rename… asked nothing")
+        try await until("the Rename question over the live window") {
+            visibleDialog(over: self.window.window) == alert && gtk_widget_get_mapped(alert) != 0
+        }
+        await settle()
+        // The first shows in its editor, behind the question, and the second, which pauses over it,
+        // in a notification.
+        let first = sending(traffic.client, "http://127.0.0.1:\(port)/held/rename-first")
+        let held1 = try await held("the first request") { $0.edit.url.hasSuffix("/held/rename-first") }
+        _ = try await liveEditor(of: held1.id)
+        let second = sending(traffic.client, "http://127.0.0.1:\(port)/held/rename-second")
+        let held2 = try await held("the second request") { $0.edit.url.hasSuffix("/held/rename-second") }
+        let attention = Attention(paused: held2.id, held2.edit)
+        try await until("a notification for the second", seconds: 2) {
+            self.app.notified.contains { $0.id == attention.id }
+        }
+        // Its click, as the desktop says it.
+        app.show(attention, fromDesktop: true)
+        try await until("the second's editor to show behind the question", seconds: 3) {
+            details.shown == held2.id && (details.pausedEditor as? PausedEditor)?.id == held2.id
+        }
+        await settle()
+        let staysUp = visibleDialog(over: window.window) == alert
+        // As you close the question.
+        adw_dialog_close(cast(alert))
+        var focused = false
+        do {
+            try await until("the second's editor to have the keyboard's focus once the question closed", seconds: 3) {
+                focused = sidebar.renameAlert == nil && editorHasFocus(held2.id)
+                return focused
+            }
+        } catch {
+            focused = false
+        }
+        // Where it stays, once the window is done with the question's close.
+        try? await Task.sleep(for: .milliseconds(400))
+        let current = gtk_root_get_focus(cast(window.window))
+        let focus = current.map { typeName(raw($0)) } ?? "nothing"
+        let place = (current.map { window.isInside($0, sidebar.widget) } ?? false) ? " in the sidebar" : ""
+        let staysInEditor = editorHasFocus(held2.id)
+        await session.continueAllPaused()
+        _ = try await first.value
+        _ = try await second.value
+        adw_navigation_split_view_set_show_content(window.inner, 0)
+        await settle()
+        try require(staysUp, "the notification's click closed Rename…'s question, or put another dialog over it")
+        try require(
+            focused, "once the question closed, the focus went to \(focus)\(place), not the second request's editor")
+        try require(staysInEditor, "once the question closed, the focus went on to \(focus)\(place), out of the editor")
+        note(
+            "a notification's click under Rename…, as a request paused over another's editor over the list: the "
+                + "question stayed, with the request behind it, and once it closed, the request's editor had the focus")
+    }
     // MARK: - Behind another window
 
     /// A request that pauses while another of Reqly's windows is the one you're in says so in a
