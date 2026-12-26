@@ -83,11 +83,12 @@ final class HTTP2Connection {
     var mayLetGo: Bool { streamsLetGo < Self.letGoLimit && openStreams < streamLimit / 2 }
 
     /// Notes that Reqly reset one of the connection's streams. Once it has reset `resetBudget` within
-    /// `resetWindow`, or has no more room under `resetLimit`, the connection takes no new requests, which
-    /// open another, and closes after its last stream, which is still open now.
+    /// `resetWindow`, the connection takes no new requests, which open another, and closes after its last
+    /// stream, which is still open now. Short of that, one with no room left under `resetLimit` takes new
+    /// requests again once its streams end.
     func streamReset() {
         resets.append(.now())
-        guard !isGoingAway, recentResets() >= Self.resetBudget || !hasRoomForResets else { return }
+        guard !isGoingAway, recentResets() >= Self.resetBudget else { return }
         isGoingAway = true
         pool?.remove(self)
     }
