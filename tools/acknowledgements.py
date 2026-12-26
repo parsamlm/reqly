@@ -18,7 +18,8 @@ copyright file in Debian's machine-readable format; `--app mac`, `--app windows`
 writes one app's. Run it again after adding, removing or updating a dependency. It stops when it
 meets a package, a license, or a target of ReqlyKit's or Reqly for Linux's with C code that it
 doesn't know, so that a person checks what the new code asks for. `--check` only says whether the
-files are up to date.
+files are up to date. tools/test_acknowledgements.py tests how Linux's list tells a file in a
+package's sources that has a license of its own.
 
 Reqly for Linux carries ReqlyKit's packages, which linux/Package.resolved pins at the same
 versions, QuickJS-ng and Brotli's decoder, and Swift's runtime, with ICU, linked into its program,
@@ -170,11 +171,20 @@ BRG_ENDIAN = {
 # listed anyway, and Linux's copyright file says so, which linux/scripts/package.sh checks. That
 # file names who holds each package's copyright, from the Copyright lines in its texts, or where
 # they have none, from `holders`, as its files say. For Linux's list, check_grants() stops at a file
-# in a linked package's `sources` folders, Sources unless it says, that gives a license of its own
-# but isn't one of its parts, or in its BoringSSL or XKCP, which have checks of their own, or in an
-# `unlinked` folder, whose code Reqly for Linux's program doesn't have, as package.sh checks.
+# in a linked package's `sources` folders, Sources unless it says, that has a license of its own, or
+# a copyright statement of anyone but the authors of Apple's Swift projects and the package's own
+# `authors`, unless it's one of its parts, or the file a `missing` text `covers`; in its BoringSSL or
+# XKCP, which have checks of their own; in an `unlinked` folder, whose code Reqly for Linux's program
+# doesn't have, as package.sh checks; or one of its `checked` files, which a person has read and
+# found only mention a license, with why.
 PACKAGES = {
-    "grdb.swift": {"license": MIT, "files": ["LICENSE"], "copied": [RAILS], "sources": ["GRDB", "Sources"]},
+    "grdb.swift": {
+        "license": MIT,
+        "files": ["LICENSE"],
+        "copied": [RAILS],
+        "sources": ["GRDB", "Sources"],
+        "authors": ["Gwendal Roué"],
+    },
     "swift-asn1": {"license": APACHE, "files": ["LICENSE.txt", "NOTICE.txt"]},
     "swift-atomics": {
         "license": APACHE_RLE,
@@ -206,6 +216,7 @@ PACKAGES = {
                 "why": "NOTICE.txt credits cpp_magic.h, in CNIOAtomics, to uSHET under the MIT License, but"
                 " neither the checkout nor cpp_magic.h has that license's text.",
                 "file": "uSHET-cpp_magic.txt",
+                "covers": "Sources/CNIOAtomics/src/cpp_magic.h",
                 "license": MIT,
                 "source": "the uSHET Library part of"
                 " https://github.com/18sg/uSHET/blob/c09e0acafd86720efe42dc15c63e0cc228244c32/LICENSE",
@@ -213,7 +224,13 @@ PACKAGES = {
         ],
     },
     # Only Linux's list has nghttp2's notice for now: the Mac's and Windows' will, in a change of their own.
-    "swift-nio-http2": {"license": APACHE, "files": ["LICENSE.txt", "NOTICE.txt"], "linux_copied": [NGHTTP2]},
+    # Its connection manager comes from gRPC Swift's NIO transport, under the Apache License 2.0, as NOTICE.txt says.
+    "swift-nio-http2": {
+        "license": APACHE,
+        "files": ["LICENSE.txt", "NOTICE.txt"],
+        "linux_copied": [NGHTTP2],
+        "authors": ["gRPC Authors"],
+    },
     "swift-nio-ssl": {
         "license": APACHE,
         "files": ["LICENSE.txt", "NOTICE.txt"],
@@ -630,20 +647,66 @@ def check_xkcp(name, folder):
                 )
 
 
-# Words that give a license, as code copied from another project has: MIT's, BSD's, ISC's and the like,
-# CC0's, the public domain's, and LLVM's. A package's own files are under its license, which they name.
-LICENSE_GRANTS = re.compile(
-    r"Permission is hereby granted|Redistribution and use in source and binary forms|Permission to use, copy"
-    r"|waived all copyright|public domain|LLVM Exceptions",
-    re.IGNORECASE,
+# What says a file in a package's sources is under a license of its own, so that its notice would have to go in
+# the list. Apple's Swift projects put their code under the Apache License 2.0, with or without the Runtime
+# Library Exception, whose texts the list carries, and their headers say so and name Apple Inc. and the
+# project's authors. Anything else counts: a grant's own words, as MIT's, BSD's, ISC's, zlib's, CC0's and
+# LLVM's exceptions have; a dedication to the public domain, or a disclaimer of copyright, as SQLite's, though
+# not the words "public domain" alone; a license's name, as "Licensed under", a LICENSE: line, or the name of a
+# copyleft license gives it; and a pointer to one, as "governed by a BSD-style license" is. SPDX tags are read
+# on their own, by SPDX_ALLOWED, and copyright statements by their holders, by OWN_HOLDERS.
+OTHER_LICENSE = re.compile(
+    r"(?i:permission is hereby granted|redistribution and use in source and binary forms|permission to use, copy"
+    r"|permission is granted to anyone|waived all copyright|LLVM exceptions"
+    r"|\b(?:placed|released|dedicated|put)\s+(?:\S+\s+){0,3}?(?:in|into|to)\s+the\s+public[\s-]+domain"
+    r"|\b(?:is|are)\s+(?:in\s+the\s+)?public[\s-]+domain\b|public[\s-]+domain\s+dedication|disclaims?\s+copyright"
+    r"|licen[cs]ed\s+under\s+(?!(?:the\s+)?apache\s+license)"
+    r"|GNU\s+(?:lesser\s+|library\s+|affero\s+)?general\s+public\s+licen[cs]e|mozilla\s+public\s+licen[cs]e"
+    r"|eclipse\s+public\s+licen[cs]e|boost\s+software\s+licen[cs]e|creative\s+commons|\bunlicense\b"
+    r"|\b(?:MIT|BSD|ISC|zlib|X11|Expat)[\s-]+(?:style\s+)?licen[cs]e"
+    r"|governed\s+by\s+(?:a|an|the)\b[^.;]{0,40}\blicen[cs]e)"
+    r"|\b(?:LICEN[CS]E|Licen[cs]e):"
 )
+# The SPDX tags a package's file may have without a license of its own: the Apache License 2.0's, with or
+# without Swift's exception, and the package's own license's.
+SPDX_ALLOWED = {"Apache-2.0", "Apache-2.0 WITH Swift-exception"}
+SPDX_IDS = {APACHE: "Apache-2.0", APACHE_RLE: "Apache-2.0 WITH Swift-exception", MIT: "MIT"}
+# Whose copyright statements a package's own files may carry: the authors of any of Apple's Swift projects,
+# whose code they share under the Apache License 2.0, and a package's own `authors`, from PACKAGES.
+OWN_HOLDERS = r"Apple Inc\. and the [\w ]+ project authors"
+YEARS = r"Copyright\s*(?:\([cC]\)|©)?\s*(?:(?:\d{4}|YEARS)\s*[-–,]?\s*)*"
+
+
+def license_of_its_own(spec, text):
+    """What in a file's text says it has a license of its own, other than its package's, or None."""
+    words = " ".join(" ".join(uncomment(line) for line in text.split("\n")).split())
+    match = OTHER_LICENSE.search(words)
+    if match:
+        return f"it says {words[match.start() : match.start() + 80]!r}"
+    allowed = SPDX_ALLOWED | {SPDX_IDS.get(spec["license"])}
+    for tag in re.findall(r"SPDX-License-Identifier:\s*(.*?)\s*(?:\*/.*)?$", text, re.MULTILINE):
+        if tag not in allowed:
+            return f"its SPDX tag is {tag}"
+    holders = [OWN_HOLDERS] + [re.escape(author) for author in spec.get("authors", [])]
+    try:
+        statements = copyright_lines(text)
+    except Problem as problem:
+        return str(problem)
+    for statement in statements:
+        holder = re.sub(rf"^{YEARS}", "", statement)
+        if not any(re.match(pattern, holder) for pattern in holders):
+            return f"it says {statement!r}"
+    return None
 
 
 def check_grants(name, folder, spec):
-    """Stops at a file in a package's sources that gives a license of its own, unless PACKAGES has it: as one
-    of its copied parts, in its BoringSSL or XKCP, which have checks of their own, or in a folder it doesn't
-    link."""
+    """Stops at a file in a package's sources that has a license of its own, or someone else's copyright, unless
+    PACKAGES has it: as one of its copied parts, or a missing text's `covers`, in its BoringSSL or XKCP, which
+    have checks of their own, in a folder it doesn't link, or among its `checked` files, which a person has
+    read and found only mention a license or a holder."""
     known = {part["file"] for part in spec.get("copied", []) + spec.get("linux_copied", [])}
+    known |= {part["covers"] for part in spec.get("missing", []) if "covers" in part}
+    known |= set(spec.get("checked", {}))
     skipped = spec.get("unlinked", []) + ([spec["boringssl"]] if "boringssl" in spec else [])
     if XKCP in spec.get("linux_copied", []):
         skipped.append(XKCP_FOLDER)
@@ -659,11 +722,13 @@ def check_grants(name, folder, spec):
                 if path in known:
                     continue
                 with open(os.path.join(directory, filename), encoding="utf-8", errors="replace") as f:
-                    words = " ".join(" ".join(uncomment(line) for line in f.read().split("\n")).split())
-                if LICENSE_GRANTS.search(words):
+                    why = license_of_its_own(spec, f.read())
+                if why:
                     raise Problem(
-                        f"{name}'s {path} gives a license of its own, which the list doesn't carry. Check it,"
-                        f" then add it to {name}'s parts in PACKAGES, or its unlinked folders."
+                        f"{name}'s {path} may have a license of its own, which the list doesn't carry: {why}. Check"
+                        f" it, then add it to {name}'s parts in PACKAGES, or its unlinked folders, or, when it only"
+                        " mentions a license or names one of the package's own authors, to its checked files or"
+                        " its authors."
                     )
 
 

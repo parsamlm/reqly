@@ -258,6 +258,10 @@ jobs:
           linux/scripts/app.sh build -c release --product reqly --static-swift-stdlib
           -Xswiftc -DREQLY_PACKAGE --disable-local-rpath
 
+      # Before the list's own check: how it tells a file with a license of its own in a package's sources.
+      - name: Test the licenses list's checks
+        run: python3 tools/test_acknowledgements.py
+
       - name: Check the licenses list
         run: python3 tools/acknowledgements.py --app linux --check --checkouts linux/.build/checkouts
 
