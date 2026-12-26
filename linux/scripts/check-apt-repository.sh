@@ -2,11 +2,12 @@
 # Checks linux/scripts/apt-repository.sh with stand-in packages of a few KB, made here, and keys
 # made here and thrown away: which releases each suite takes, from a folder, from GitHub's list
 # read from a file, with file: addresses, and from GitHub's pages and files through a stand-in for
-# curl, with a stand-in for gh's attestations, so nothing reaches the network; what it refuses; the
-# keyrings the packages carry, with a subkey revoked; the subkey's and the main key's dates, and
-# that no agent signs once it's done; the by-hash files it carries forward, and for how long; that
-# apt reads what it builds, through check; and that check, and apt, refuse a tree that's been
-# changed. Run it as root in a throwaway container of a system
+# curl, with a stand-in for gh's attestations, so nothing reaches the network; that build --github
+# stops before it downloads anything with a gh like Ubuntu's and Debian's own, which has no gh
+# attestation; what it refuses; the keyrings the packages carry, with a subkey revoked; the
+# subkey's and the main key's dates, and that no agent signs once it's done; the by-hash files it
+# carries forward, and for how long; that apt reads what it builds, through check; and that check,
+# and apt, refuse a tree that's been changed. Run it as root in a throwaway container of a system
 # Reqly supports, as CI does, with apt-utils, gpg, gpg-agent, gpgv, xz-utils, curl and jq installed:
 #   linux/scripts/check-apt-repository.sh [gpgv|sqv]
 # The argument is what apt must check signatures with there: gpgv on Ubuntu, sqv on Debian 13.
@@ -176,7 +177,8 @@ refuses "an answer that isn't a list" "isn't GitHub's list of releases" \
 
 # GitHub's pages, from a stand-in for curl first on PATH, which answers page N of the releases with
 # $PAGES/N.json, and an empty list past the last, and reads the headers it's given; and a release's
-# files, from $ASSETS/<tag>/<name>.
+# files, from $ASSETS/<tag>/<name>. It writes each address it's asked for in $CURL_LOG, when that's
+# set.
 mkdir -p "$work/bin" "$work/pages"
 cat >"$work/bin/curl" <<'EOF'
 #!/bin/bash
@@ -192,6 +194,7 @@ while (($#)); do
         *) url=$1; shift ;;
     esac
 done
+[[ -z ${CURL_LOG:-} ]] || printf '%s\n' "$url" >>"$CURL_LOG"
 [[ $config != - ]] || cat >/dev/null
 if [[ -n $out && $url =~ ^https://github\.com/owner/reqly/releases/download/([^/]+)/([^/]+)$ ]]; then
     cp "$ASSETS/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}" "$out" || exit 22
@@ -214,9 +217,30 @@ printf 'null\n' >"$work/pages/2.json"
 refuses "a page of GitHub's that's null" "answer for page 2 of owner/reqly's releases isn't a list" fromPages
 
 # gh attestation verify, as a stand-in, which takes a file as attested when its sum is in $ATTESTED
-# with the tag's ref, and the attestation was asked for as build asks for it.
+# with the tag's ref, and the attestation was asked for as build asks for it. Its help lists the
+# flags build gives it, as GitHub's own gh does.
 cat >"$work/bin/gh" <<'EOF'
 #!/bin/bash
+if [[ $1 == --version ]]; then
+    echo "gh version 0.0.0 (check-apt-repository.sh's stand-in)"
+    exit 0
+fi
+if [[ $1 == attestation && $2 == verify && $3 == --help ]]; then
+    cat <<'HELP'
+Verify the integrity and provenance of an artifact using its associated
+cryptographically signed attestations.
+
+USAGE
+  gh attestation verify [<file-path> | oci://<image-uri>] [--owner | --repo] [flags]
+
+FLAGS
+      --deny-self-hosted-runners          Fail verification for attestations generated on self-hosted runners
+  -R, --repo string                       Repository name in the format <owner>/<repo>
+      --signer-workflow string            Enforce that the workflow that signed the attestation matches
+      --source-ref string                 Enforce that the git ref associated with the source matches
+HELP
+    exit 0
+fi
 printf '%s\n' "$*" >>"$GH_LOG"
 [[ $1 == attestation && $2 == verify ]] || exit 2
 file=$3 repo= workflow= ref= hosted=
@@ -283,6 +307,35 @@ sed "s|^$sum refs/tags/linux-v1.0.1\$|$sum refs/heads/main|" "$work/attested" >"
 ! cmp -s "$work/attested" "$work/attested-elsewhere" || bad "The attestation's ref didn't change."
 refuses "a .deb attested for another ref" "The release linux-v1.0.1's reqly-1.0.1-arm64.deb has no attestation" \
     fromGitHub "$A" "$work/pages-https" "$work/attested-elsewhere" "$work/out"
+# gh as Ubuntu 24.04, Ubuntu 26.04 and Debian 13 have it, 2.45 or 2.46, with no gh attestation, and
+# a gh whose gh attestation verify lacks one of build's flags: build says what gh it found, and
+# what to install, before it downloads anything.
+mkdir -p "$work/debian-gh" "$work/older-gh"
+cat >"$work/debian-gh/gh" <<'EOF'
+#!/bin/bash
+if [[ $1 == --version ]]; then
+    printf 'gh version 2.46.0 (2025-01-13 Debian 2.46.0-3)\nhttps://github.com/cli/cli/releases/tag/v2.46.0\n'
+    exit 0
+fi
+printf 'unknown command "%s" for "gh"\n\nUsage:  gh <command> <subcommand> [flags]\n' "$1" >&2
+exit 1
+EOF
+sed '/^      --source-ref string /d' "$work/bin/gh" >"$work/older-gh/gh"
+! cmp -s "$work/bin/gh" "$work/older-gh/gh" || bad "The stand-in gh without --source-ref still has it."
+chmod 0755 "$work/debian-gh/gh" "$work/older-gh/gh"
+tooOld() {
+    local what=$1 folder=$2 version=$3 text
+    text="this is $version, which hasn't them. Ubuntu's and Debian's own gh is too old: install GitHub's own"
+    : >"$work/curl.log"
+    refuses "$what" "$text" env PATH="$folder:$work/bin:$PATH" PAGES="$work/pages-https" ASSETS="$A" \
+        CURL_LOG="$work/curl.log" GNUPGHOME="$work/gnupg" bash "$script" build --github owner/reqly \
+        --keyring "$work/keyring.pgp" --signing-key "$subkey" "$work/out"
+    [[ ! -s $work/curl.log ]] || bad "$what: build downloaded $(cat "$work/curl.log")"
+}
+tooOld "build --github with Ubuntu's and Debian's own gh, which has no gh attestation" "$work/debian-gh" \
+    'gh version 2.46.0 (2025-01-13 Debian 2.46.0-3)'
+tooOld "build --github with a gh whose gh attestation verify has no --source-ref" "$work/older-gh" \
+    "gh version 0.0.0 (check-apt-repository.sh's stand-in)"
 
 # --- What it builds -------------------------------------------------------------------------------
 

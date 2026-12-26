@@ -35,8 +35,11 @@
 # takes: GitHub's attestation must say that the repository's .github/workflows/linux-release.yml
 # built it, for the release's tag, on one of GitHub's own runners, or the run stops. So a release
 # that anything else published, such as another workflow with the repository's token, never gets
-# signed. --github-json and --folder take a release's files as they are: they're for checks, and
-# for a tree built from files you've checked yourself.
+# signed. That needs GitHub's own gh, from https://cli.github.com: Ubuntu's and Debian's own, 2.45
+# and 2.46, have no gh attestation. Before it downloads anything, build checks that gh attestation
+# verify has --signer-workflow, --source-ref and --deny-self-hosted-runners, and stops, saying so,
+# when it hasn't. --github-json and --folder take a release's files as they are: they're for
+# checks, and for a tree built from files you've checked yourself.
 # build writes this, newer files in a scratch folder first, then moves it to <out-dir>, which must
 # be empty or missing:
 #   index.html                           what this is, and a link to the install page
@@ -71,8 +74,8 @@
 # the signatures with that one: on Ubuntu it's gpgv, on Debian 13 sqv. --keyring is needed, never
 # the tree's own: a tree's key vouches for nothing about who signed it.
 # It uses bash, coreutils, dpkg-deb, apt-ftparchive (apt-utils), gpg (and gpg-agent to sign),
-# gpgv, xz and tar; curl and jq for GitHub, and gh for build's attestations, which reads GH_TOKEN
-# or GITHUB_TOKEN; and apt-get and apt-cache for check.
+# gpgv, xz and tar; curl and jq for GitHub, and GitHub's own gh for build's attestations, which
+# reads GH_TOKEN or GITHUB_TOKEN; and apt-get and apt-cache for check.
 set -euo pipefail
 
 usage() {
@@ -455,6 +458,21 @@ checkAttested() {
             "so nothing says it's Reqly's own build: $said"
 }
 
+# That gh attestation verify has the flags checkAttested gives it. Ubuntu's and Debian's own gh has
+# no gh attestation at all, and would fail on every .deb as though its release had no attestation.
+checkGh() {
+    local help flag version
+    help=$(gh attestation verify --help 2>&1) || true
+    for flag in --signer-workflow --source-ref --deny-self-hosted-runners; do
+        grep -qE -- "(^|[[:space:]])$flag([[:space:]]|\$)" <<<"$help" && continue
+        version=$(gh --version 2>/dev/null | head -n 1) || true
+        [[ -n $version ]] || version="a gh that won't say its version"
+        fail "build --github needs gh attestation verify with --signer-workflow, --source-ref and" \
+            "--deny-self-hosted-runners, and this is $version, which hasn't them. Ubuntu's and Debian's own gh" \
+            "is too old: install GitHub's own, from https://cli.github.com."
+    done
+}
+
 # Sets dir to a folder with the release's files: its own in --folder, or one they're downloaded to.
 releaseFiles() {
     local tag=$1 name
@@ -811,7 +829,10 @@ case $command in
         [[ $GNUPGHOME == /* ]] || GNUPGHOME=$PWD/$GNUPGHOME
         export GNUPGHOME
         need dpkg dpkg-deb apt-ftparchive gpg gpgv xz tar sha256sum cmp od
-        [[ -z $github ]] || need gh
+        if [[ -n $github ]]; then
+            need gh
+            checkGh
+        fi
         if [[ -e $out ]]; then
             [[ -d $out && -z $(ls -A "$out") ]] || fail "$out isn't empty."
         fi
