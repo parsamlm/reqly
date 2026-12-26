@@ -33,15 +33,18 @@ extension MainWindow {
     /// Whether closing `dialog`, over the window, drops nothing you've done there: About, Keyboard
     /// Shortcuts and Welcome, which only show things, and Settings, which keeps each change as you
     /// make it, while no editor shows over its page, as Add Reverse Proxy's does, which would drop
-    /// what you typed, and while HTTPS isn't busy with a change Settings shows the progress and
-    /// the outcome of. Not Set Up HTTPS, whose closing drops the places you chose, stops its setup
-    /// or takes its results away, nor any other dialog.
+    /// what you typed, while HTTPS isn't busy with a change Settings shows the progress and the
+    /// outcome of, and while Settings › HTTPS doesn't show what a removal of the certificate left,
+    /// with the button that copies the commands that finish it, which goes as Settings opens
+    /// again. Not Set Up HTTPS, whose closing drops the places you chose, stops its setup or takes
+    /// its results away, nor any other dialog.
     private func dropsNothing(closing dialog: Widget) -> Bool {
         if dialog == about || dialog == ShortcutsDialog.showing || dialog == WelcomeDialog.current?.dialog {
             return true
         }
         if let settings, dialog == settings.dialog {
             return settings.connectionsPage?.editor == nil && !model.https.isWorking
+                && !(settings.httpsPage?.showsWhatsLeft ?? false)
         }
         return false
     }

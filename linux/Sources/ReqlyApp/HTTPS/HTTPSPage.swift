@@ -40,6 +40,8 @@ final class HTTPSPage {
     let removeCommandsButton: Widget
     /// Remove Certificate…'s question, while it shows.
     private(set) var removeConfirmation: Widget?
+    /// Whether the page shows what a removal left, which goes as Settings opens again.
+    var showsWhatsLeft: Bool { gtk_widget_get_visible(removeLeft) != 0 }
     /// Whether the places have been read since the page opened.
     private(set) var isReady = false
 
