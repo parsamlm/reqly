@@ -293,13 +293,19 @@ jobs:
             ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }} linux/.build/package/ci-keyring.pgp linux/.build/package
 
       # apt trusts every key in the package's keyring for apt.reqly.net, so package.sh takes Reqly's
-      # public key alone: never armored text, a secret key, a keyring with another main key in it,
-      # as gpg --export without a key's ID makes, or a main key with no subkey to sign with.
+      # public key alone, shaped as the real one is: never armored text, a secret key, or a keyring
+      # with another main key in it, as gpg --export without a key's ID makes; never a main key that
+      # can sign, or one that has expired; never one with no subkey that can sign today, as when it
+      # has none, or only one for encryption, or one that has expired; and never keys in OpenPGP's
+      # version 5, as gpg 2.4 makes for ed448, which Ubuntu's gpgv and Debian 13's sqv don't read.
+      # The expired keys are made as if it were 2020.
       - name: Check that it refuses other keyrings
         shell: bash
         run: |
           export GNUPGHOME=$RUNNER_TEMP/gnupg
           gpg=(gpg --batch --pinentry-mode loopback --passphrase '')
+          then=(--faked-system-time 20200101T000000)
+          fpr() { gpg --batch --with-colons --list-keys "$1" | awk -F: '$1 == "fpr" { print $10; exit }'; }
           refused=$RUNNER_TEMP/refused
           install -d -o ubuntu -g ubuntu "$refused"
           gpg --batch --armor --export > "$refused/armored.asc"
@@ -307,9 +313,25 @@ jobs:
           "${gpg[@]}" --quick-gen-key 'Someone else <else@reqly.invalid>' ed25519 cert never
           gpg --batch --export > "$refused/two.pgp"
           gpg --batch --export else@reqly.invalid > "$refused/no-subkey.pgp"
+          "${gpg[@]}" --quick-add-key "$(fpr else@reqly.invalid)" cv25519 encr never
+          gpg --batch --export else@reqly.invalid > "$refused/encrypt-only.pgp"
+          "${gpg[@]}" "${then[@]}" --quick-gen-key 'Expired subkey <expired@reqly.invalid>' ed25519 cert never
+          "${gpg[@]}" "${then[@]}" --quick-add-key "$(fpr expired@reqly.invalid)" ed25519 sign 2020-12-31
+          gpg --batch --export expired@reqly.invalid > "$refused/expired-subkey.pgp"
+          "${gpg[@]}" "${then[@]}" --quick-gen-key 'Expired main key <gone@reqly.invalid>' ed25519 cert 2020-06-01
+          "${gpg[@]}" "${then[@]}" --quick-add-key "$(fpr gone@reqly.invalid)" ed25519 sign never
+          gpg --batch --export gone@reqly.invalid > "$refused/expired-main-key.pgp"
+          "${gpg[@]}" --quick-gen-key 'Main key signs <signs@reqly.invalid>' ed25519 sign,cert never
+          "${gpg[@]}" --quick-add-key "$(fpr signs@reqly.invalid)" ed25519 sign never
+          gpg --batch --export signs@reqly.invalid > "$refused/main-signs.pgp"
+          "${gpg[@]}" --quick-gen-key 'Version 5 <five@reqly.invalid>' ed448 cert never
+          "${gpg[@]}" --quick-add-key "$(fpr five@reqly.invalid)" ed448 sign never
+          gpg --batch --export five@reqly.invalid > "$refused/version-5.pgp"
           chown ubuntu: "$refused"/*
           for case in 'armored.asc:armored text' 'secret.pgp:has a secret key' 'two.pgp:has 2 main keys' \
-            'no-subkey.pgp:has no subkey'; do
+            'no-subkey.pgp:has no subkey that can sign' 'encrypt-only.pgp:has no subkey that can sign' \
+            'expired-subkey.pgp:has no subkey that can sign' 'expired-main-key.pgp:main key has expired' \
+            'main-signs.pgp:main key can sign' "version-5.pgp:aren't OpenPGP's version 4"; do
             file=${case%%:*} reason=${case#*:}
             if said=$(runuser -u ubuntu -- linux/scripts/package.sh linux/.build/release/reqly 1.0.0~~ci1-1 \
               ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }} "$refused/$file" "$refused/out" 2>&1); then

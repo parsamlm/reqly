@@ -9,10 +9,10 @@
 # 1.0.0-beta.1, and CI's 1.0.0~~ci<run>-1, which sorts before both. <arch> is amd64 or arm64, the
 # program's. <keyring> is the apt repository's public key, as a binary OpenPGP keyring, which the
 # package carries as /usr/share/reqly/reqly-archive-keyring.pgp; armored text, a keyring with a
-# secret key in it, and one with more than one main key or no subkey, are refused. <out-dir> gets
-# reqly_<version>_<arch>.deb, and beside it reqly_<version>_<arch>.debug, the program's debug
-# information, which the package leaves out: keep it to read crash reports from this build, which
-# name its build ID.
+# secret key in it, and one with more than one main key, a main key that can sign, or no subkey
+# that can sign today, are refused. <out-dir> gets reqly_<version>_<arch>.deb, and beside it
+# reqly_<version>_<arch>.debug, the program's debug information, which the package leaves out: keep
+# it to read crash reports from this build, which name its build ID.
 # It lays out the files with their modes, 0755 for programs and folders and 0644 for the rest,
 # splits off the program's debug information and keeps its function names, so reports name
 # functions, adds the toolchain's swift-backtrace-static as swift-backtrace beside it, takes out
@@ -100,17 +100,28 @@ packets=$(gpg --homedir "$tmp/gnupg" --batch --list-packets "$keyring" 2>&1) ||
 if grep -q '^:secret \(sub \)\{0,1\}key packet:' <<<"$packets"; then
     fail "$keyring has a secret key in it. Give it the public key alone, from gpg --export."
 fi
+# Every key in OpenPGP's version 4, which Ubuntu's gpgv and Debian 13's sqv both read.
+awk '/^:public (sub )?key packet:/ { getline; if ($0 !~ /^\tversion 4,/) old++ } END { exit old > 0 }' \
+    <<<"$packets" || fail "$keyring has keys that aren't OpenPGP's version 4."
 # Reqly's key alone: apt trusts every key in the file for apt.reqly.net, so a keyring exported with
 # other keys in it, as gpg --export without a key's ID does, would have apt take a list any of them
-# signed. One main key, with a subkey that signs, as the real key has and CI's, and every key in
-# OpenPGP's version 4, which Ubuntu's gpgv and Debian 13's sqv both read.
-read -r keys subkeys old < <(awk '/^:public key packet:/ { keys++ } /^:public sub key packet:/ { subkeys++ }
-    /^:public (sub )?key packet:/ { getline; if ($0 !~ /^\tversion 4,/) old++ }
-    END { print keys + 0, subkeys + 0, old + 0 }' <<<"$packets")
+# signed. One main key, as the real key has and CI's: it hasn't expired or been revoked, and it only
+# certifies, so it can't sign a list itself. And a subkey that can sign them today: a subkey for
+# encryption alone, or one that has expired or been revoked, is no use to apt. gpg says each key's
+# own uses in lowercase, in field 12 of its pub or sub line, and in field 2 an e, r or i for one
+# that has expired, been revoked or is invalid.
+colons=$(gpg --homedir "$tmp/gnupg" --batch --with-colons --show-keys "$keyring" 2>"$tmp/show-keys.txt") ||
+    fail "gpg can't read $keyring: $(cat "$tmp/show-keys.txt")"
+read -r keys gone signs signers < <(awk -F: '
+    $1 == "pub" { keys++; if ($2 ~ /^[eri]$/) gone++; if ($12 ~ /s/) signs++ }
+    $1 == "sub" && $2 !~ /^[eri]$/ && $12 ~ /s/ { signers++ }
+    END { print keys + 0, gone + 0, signs + 0, signers + 0 }' <<<"$colons")
 ((keys == 1)) || fail "$keyring has $keys main keys, not 1. Export Reqly's alone, by its fingerprint:
 gpg --export <fingerprint> > reqly-archive-keyring.pgp"
-((subkeys > 0)) || fail "$keyring has no subkey. Reqly's main key only certifies, and its subkey signs."
-((old == 0)) || fail "$keyring has keys that aren't OpenPGP's version 4."
+((gone == 0)) || fail "$keyring's main key has expired, or has been revoked."
+((signs == 0)) || fail "$keyring's main key can sign. Reqly's main key only certifies, and its subkey signs."
+((signers > 0)) || fail "$keyring has no subkey that can sign: Reqly's main key only certifies, and its" \
+    "subkey signs. A subkey for encryption alone, or one that has expired or been revoked, doesn't count."
 
 # The toolchain is the Swift and ICU whose licenses the list has, and so is the program. This comes
 # before the slow steps.
