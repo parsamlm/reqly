@@ -1043,6 +1043,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     func serverInactive(_ connection: ServerConnection?) {
         guard isCurrentServer(connection) else { return }
         server = nil
+        readFromAppAgain()
         guard isWaitingOnServer else { return }
         // A stream ends when its connection fails, and the connection knows why.
         if let failure = connection?.shared?.failure {
@@ -1059,6 +1060,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     func serverFailed(_ error: any Error, from connection: ServerConnection?) {
         guard isCurrentServer(connection) else { return }
         server = nil
+        readFromAppAgain()
         if isWaitingOnServer {
             fail(
                 Self.serverFailure(
@@ -1088,6 +1090,14 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         // A slow server: stop reading from the app until the server catches up.
         guard isCurrentServer(connection), let context else { return }
         _ = context.channel.setOption(.autoRead, value: isWritable)
+    }
+
+    /// Reads from the app again, once Reqly is done with its server. Reqly stops reading from the app while
+    /// the server is slow to take what the app sends, until the server catches up, which a connection Reqly
+    /// has let go of, or one that closed, never tells it, and the app's next request would go unread.
+    private func readFromAppAgain() {
+        guard let context, context.channel.isActive else { return }
+        _ = context.channel.setOption(.autoRead, value: true)
     }
 
     private func finish(_ forwarding: Forwarding, written: EventLoopFuture<Void>, context: ChannelHandlerContext) {
@@ -1419,13 +1429,14 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         onDecision(decision)
     }
 
-    /// Lets go of the server connection, then closes it. Closing calls `serverInactive` right
-    /// away, and by then the connection mustn't belong to this exchange anymore, or a response
-    /// that just finished would be reported as cut off.
+    /// Lets go of the server connection, then closes it, and reads from the app again. Closing calls
+    /// `serverInactive` right away, and by then the connection mustn't belong to this exchange anymore,
+    /// or a response that just finished would be reported as cut off.
     private func closeServer() {
-        let closing = server
+        guard let closing = server else { return }
         server = nil
-        closing?.close()
+        closing.close()
+        readFromAppAgain()
     }
 
     /// Ends the current exchange with an error. An app that hasn't seen a response yet gets a
