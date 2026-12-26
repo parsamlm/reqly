@@ -40,6 +40,29 @@ import Testing
             ])
     }
 
+    /// A development build opens Reqly's files too, and installed by hand in your own applications
+    /// folder, its desktop file would come before the package's for them. So linux/README.md's
+    /// steps make the package's the default for each type its desktop file claims, when the
+    /// package is installed, and a file you open from Files goes to the package's Reqly.
+    @Test func leavesReqlysFilesToThePackage() throws {
+        let desktop = try String(
+            contentsOf: Self.packaging.appending(path: "net.reqly.Reqly.Devel.desktop"), encoding: .utf8)
+        let mimeType = try #require(desktop.split(separator: "\n").first { $0.hasPrefix("MimeType=") })
+        let types = mimeType.dropFirst("MimeType=".count).split(separator: ";").map(String.init)
+        #expect(types == ["application/x-reqly-session", "application/har+json"])
+        let readme = try String(
+            contentsOf: Self.packaging.deletingLastPathComponent().appending(path: "README.md"), encoding: .utf8)
+        let blocks = readme.components(separatedBy: "```bash\n").dropFirst().compactMap {
+            $0.components(separatedBy: "```").first
+        }
+        let steps = try #require(
+            blocks.first { $0.contains("> ~/.local/share/applications/net.reqly.Reqly.Devel.desktop") })
+        let lines =
+            ["if [ -e /usr/share/applications/net.reqly.Reqly.desktop ]; then"]
+            + types.map { "    gio mime \($0) net.reqly.Reqly.desktop" } + ["fi"]
+        #expect(steps.contains(lines.joined(separator: "\n") + "\n"))
+    }
+
     /// Its icon is at each of the sizes the package's is, in the hicolor theme's folders.
     @Test func hasAnIconAtEachSize() throws {
         for size in [16, 24, 32, 48, 64, 128, 256, 512] {

@@ -68,7 +68,7 @@ docker run --rm -v reqly-linux-build:/build:ro reqly-linux-dev:noble cat /build/
 
 A copy built this way is a development build, `net.reqly.Reqly.Devel`, since only the package's build, made with `-Xswiftc -DREQLY_PACKAGE`, is Reqly, `net.reqly.Reqly`. So it never mixes with an installed Reqly: it has a desktop file and a striped icon of its own, `net.reqly.Reqly.Devel`, its own login entry and watcher, and its own settings, state and secrets, in `~/.config/reqly-devel`, `~/.local/state/reqly-devel` and `~/.local/share/reqly-devel`, with its keyring item for the secrets, "Reqly Secrets (Development)". It shares only the certificate: its key in your keyring, "Reqly Certificate Authority", and `~/.local/share/reqly`'s `Certificate.dat`, `Reqly CA.pem`, `ca-certificates.crt` and `CertificateRecord.json`, so it decrypts with the certificate your browsers and computer already trust. Its first run has Reqly's default settings and shows Welcome, as a new copy's does.
 
-Then, on the desktop, with the repository's files beside it, install the program as `~/.local/bin/reqly-devel`, the development build's desktop file and icon, and the file types, for your account. The program has a name of its own, so `reqly`, which the package's desktop file runs and you type in a terminal, is always the package's `/usr/bin/reqly`: GNOME's `PATH` puts `~/.local/bin` first once you log in again, and a development build there called `reqly` would start in the package's place. The desktop file names the program by its full path, since a desktop's own `PATH` may not have `~/.local/bin`: Plasma's never does, and GNOME's only after you log in again. A copy installed by hand before this, as in Step 5's VMs, was `net.reqly.Reqly`, installed as `~/.local/bin/reqly`, so it, its desktop file and its icons come out first, and the menu shows one Reqly:
+Then, on the desktop, with the repository's files beside it, install the program as `~/.local/bin/reqly-devel`, the development build's desktop file and icon, and the file types, for your account. The program has a name of its own, so `reqly`, which the package's desktop file runs and you type in a terminal, is always the package's `/usr/bin/reqly`: GNOME's `PATH` puts `~/.local/bin` first once you log in again, and a development build there called `reqly` would start in the package's place. The desktop file names the program by its full path, since a desktop's own `PATH` may not have `~/.local/bin`: Plasma's never does, and GNOME's only after you log in again. A copy installed by hand before this, as in Step 5's VMs, was `net.reqly.Reqly`, installed as `~/.local/bin/reqly`, so it, its desktop file and its icons come out first, and the menu shows one Reqly. The development build opens Reqly's sessions and HAR files too, and its desktop file, in your own folder, would come before the package's for them, so a file you open from Files or a browser would start the development build rather than go to the package's Reqly. So when the package is installed, its desktop file becomes the default for both, with `gio mime`; run those lines again if you install the package later:
 
 ```bash
 rm -f ~/.local/bin/reqly ~/.local/share/applications/net.reqly.Reqly.desktop \
@@ -83,7 +83,13 @@ update-desktop-database ~/.local/share/applications
 for icon in linux/packaging/icons/hicolor/*/apps/net.reqly.Reqly.Devel.png; do
     install -D -m 0644 "$icon" ~/.local/share/icons/"${icon#linux/packaging/icons/}"
 done
+if [ -e /usr/share/applications/net.reqly.Reqly.desktop ]; then
+    gio mime application/x-reqly-session net.reqly.Reqly.desktop
+    gio mime application/har+json net.reqly.Reqly.desktop
+fi
 ```
+
+A development build still opens a file you give it, as `reqly-devel Weatherly.reqly`, or with Open With in Files.
 
 A real run points that desktop's proxy setting at Reqly while it captures, and Set Up HTTPS changes its browsers and, with a password, the computer's list. A test run with stand-ins and files of its own, as the self-check's, changes none of it, and runs beside a real one. A sessions folder a test run names should be one of its own: Reqly deletes the sessions in it that no Reqly holds, though nothing else, and leaves its permissions as they are.
 

@@ -4,7 +4,9 @@
 # striped icon and its window's class, which a test checks. Its program is reqly-devel, never
 # reqly, the package's, which a copy in ~/.local/bin would otherwise take the place of. The
 # package doesn't install it: linux/README.md installs it by hand, with the program's full path in
-# Exec, since a desktop's PATH may not have ~/.local/bin.
+# Exec, since a desktop's PATH may not have ~/.local/bin. It opens Reqly's files, as the package's
+# does, and from your own applications folder it would come first for them, so with the package
+# installed, the README's steps make the package's the default for both types.
 [Desktop Entry]
 Type=Application
 Name=Reqly (Development)
