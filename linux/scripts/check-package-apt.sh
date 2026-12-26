@@ -3,21 +3,24 @@
 # package CI built and its throwaway key, as linux-package runs it on each system Reqly supports:
 #   linux/scripts/check-package-apt.sh <package-folder> --verifier gpgv|sqv [<case>...]
 # <package-folder> is what the release-build job keeps: reqly_<version>_<arch>.deb, with a CI
-# version such as 1.0.0~~ci42-1, ci-keyring.pgp, the keyring it carries, and ci-signing-key.asc, the
-# secret half of its signing subkey. First it builds a repository with apt-repository.sh, from the
-# package and a copy one version higher, 1.0.0~~ci42.1-1, signed with that subkey, and checks that
-# apt reads it through a file: source, with --verifier: gpgv on Ubuntu, sqv on Debian 13. Then the
-# cases, each from a system without Reqly, all of them unless some are named:
+# version such as 1.0.0~~ci42-1. The keyring it carries is a throwaway key's whose secret half
+# went as soon as it was made, so nothing can sign for it. So first it makes a throwaway key of
+# its own, shaped like the real one, and repacks the package with that key's keyring, as it is and
+# one version higher, 1.0.0~~ci42.1-1. It builds a repository from both with apt-repository.sh,
+# signed with that key, and checks that apt reads it through a file: source, with --verifier: gpgv
+# on Ubuntu, sqv on Debian 13. Then the cases, each from a system without Reqly, all of them
+# unless some are named:
 #   opt-out    with add_repository=no in /etc/default/reqly, installs the package from the
 #              repository, as a source of the job's own, and upgrades it through apt: no source is
 #              written, the key is, and purge takes the key out and leaves the file as it was
 #   adds       installs the package: the source is Reqly's, line by line, with the key and
 #              /etc/default/reqly; configuring again changes nothing. With its URIs line pointed at
 #              the repository, apt-get update reads it through the package's own Signed-By, and apt
-#              upgrades to the next version and leaves the changed file. remove keeps it all, and
-#              apt-get update still works; apt-get install reqly brings it back; purge leaves nothing
+#              upgrades to the next version, which replaces an older key, and leaves the changed
+#              file. remove keeps it all, and apt-get update still works; apt-get install reqly
+#              brings it back; purge leaves nothing
 #   deleted    over a source exactly as a release's package wrote it, a beta's writes its own; once
-#              you delete it, the next version doesn't add it again
+#              you delete it, the next version doesn't add it again, and replaces an older key
 #   settings   with an /etc/default/reqly of your own, the package adds its line, and purge takes
 #              only that line out
 #   by-hand    beside a source you wrote, in reqly.sources or a .list, the package adds nothing,
@@ -59,11 +62,9 @@ checkout=$(cd "$scripts/../.." && pwd)
 
 debs=("$package"/reqly_*.deb)
 [[ ${#debs[@]} -eq 1 && -f ${debs[0]} ]] || fail "$package should hold one reqly_*.deb."
-deb=${debs[0]}
-keyring=$package/ci-keyring.pgp
-[[ -f $keyring && -f $package/ci-signing-key.asc ]] || fail "$package has no ci-keyring.pgp and ci-signing-key.asc."
-version=$(dpkg-deb -f "$deb" Version)
-arch=$(dpkg-deb -f "$deb" Architecture)
+artifact=${debs[0]}
+version=$(dpkg-deb -f "$artifact" Version)
+arch=$(dpkg-deb -f "$artifact" Architecture)
 [[ $version =~ ^([0-9]+\.[0-9]+\.[0-9]+)~~ci([1-9][0-9]*)-1$ ]] ||
     fail "reqly $version isn't one of CI's versions, such as 1.0.0~~ci42-1."
 app=${BASH_REMATCH[1]} run=${BASH_REMATCH[2]}
@@ -181,13 +182,42 @@ madison() {
 # --- The repository -------------------------------------------------------------------------------
 
 started=$(date +%s)
+# The job's key: a main key that only certifies, and a signing subkey, as the real one has.
+export GNUPGHOME=$work/gnupg
+install -d -m 0700 "$GNUPGHOME"
+gpg=(gpg --batch --pinentry-mode loopback --passphrase '')
+run "${gpg[@]}" --quick-gen-key 'Reqly CI throwaway key <ci@reqly.invalid>' ed25519 cert never
+main=$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10; exit }')
+run "${gpg[@]}" --quick-add-key "$main" ed25519 sign never
+keyring=$work/keyring.pgp
+gpg --batch --export >"$keyring"
+subkey=$(gpg --batch --with-colons --fixed-list-mode --show-keys "$keyring" 2>/dev/null | awk -F: '
+    $1 == "sub" && $12 ~ /s/ && !found { want = 1; next }
+    want && $1 == "fpr" { print $10; want = 0; found = 1 }')
+[[ -n $subkey ]] || fail "The job's keyring has no signing subkey."
+# The keyring CI's package carries: one an older version might have, which an upgrade replaces.
+older=$work/older-keyring.pgp
+dpkg-deb --fsys-tarfile "$artifact" | tar -xOf - ./usr/share/reqly/reqly-archive-keyring.pgp >"$older"
+! cmp -s "$older" "$keyring" || fail "CI's package carries the job's keyring."
+# The package as CI built it, with the job's keyring in place of its own and a version, packed
+# quickly, with its md5sums.
+repack() {
+    local tree=$work/repack sum
+    rm -rf "$tree"
+    dpkg-deb -R "$artifact" "$tree"
+    install -m 0644 "$keyring" "$tree/usr/share/reqly/reqly-archive-keyring.pgp"
+    sed -i "s/^Version: .*/Version: $1/" "$tree/DEBIAN/control"
+    sum=$(cd "$tree" && md5sum usr/share/reqly/reqly-archive-keyring.pgp)
+    sed -i "s|^[0-9a-f]\{32\}  usr/share/reqly/reqly-archive-keyring.pgp\$|$sum|" "$tree/DEBIAN/md5sums"
+    (cd "$tree" && md5sum --quiet --strict -c DEBIAN/md5sums) || fail "md5sums doesn't match the package for $1."
+    dpkg-deb --root-owner-group -Zgzip -z1 -b "$tree" "$2" >/dev/null
+    rm -rf "$tree"
+    [[ $(dpkg-deb -f "$2" Version) == "$1" ]] || fail "The package for $1 isn't $1."
+}
+deb=$work/this.deb
+repack "$version" "$deb"
+repack "$next" "$work/next.deb"
 releases=$work/releases
-# The next version: the same package, with its Version raised, packed quickly.
-dpkg-deb -R "$deb" "$work/next"
-sed -i "s/^Version: .*/Version: $next/" "$work/next/DEBIAN/control"
-dpkg-deb --root-owner-group -Zgzip -z1 -b "$work/next" "$work/next.deb" >/dev/null
-rm -rf "$work/next"
-[[ $(dpkg-deb -f "$work/next.deb" Version) == "$next" ]] || fail "The next version's package isn't $next."
 for tag in "linux-v$app-ci$run" "linux-v$app-ci$run.1"; do
     mkdir -p "$releases/$tag"
     file=$deb
@@ -195,18 +225,10 @@ for tag in "linux-v$app-ci$run" "linux-v$app-ci$run.1"; do
     cp "$file" "$releases/$tag/reqly-${tag#linux-v}-$arch.deb"
     (cd "$releases/$tag" && sha256sum "reqly-${tag#linux-v}-$arch.deb" >SHA256SUMS)
 done
-export GNUPGHOME=$work/gnupg
-install -d -m 0700 "$GNUPGHOME"
-run gpg --batch --import "$package/ci-signing-key.asc"
-subkey=$(gpg --batch --with-colons --fixed-list-mode --show-keys "$keyring" 2>/dev/null | awk -F: '
-    $1 == "sub" && $12 ~ /s/ && !found { want = 1; next }
-    want && $1 == "fpr" { print $10; want = 0; found = 1 }')
-[[ -n $subkey ]] || fail "ci-keyring.pgp has no signing subkey."
 bash "$scripts/apt-repository.sh" build --folder "$releases" --keyring "$keyring" --signing-key "$subkey" "$work/repo"
 bash "$scripts/apt-repository.sh" check "$work/repo" --keyring "$keyring" --verifier "$verifier"
-gpgconf --kill gpg-agent
 # The job's source has a copy of the key of its own, so the package's key is never one it names.
-install -m 0644 "$keyring" "$work/ci-keyring.pgp"
+install -m 0644 "$keyring" "$work/job-keyring.pgp"
 echo "ok: the repository, with reqly $version and $next, in $(($(date +%s) - started)) s"
 
 # --- The cases ------------------------------------------------------------------------------------
@@ -215,7 +237,7 @@ optOut() {
     fresh
     printf 'add_repository=no\n' >"$settings"
     printf 'Types: deb\nURIs: file:%s\nSuites: beta\nComponents: main\nSigned-By: %s\n' \
-        "$work/repo" "$work/ci-keyring.pgp" >"$ours"
+        "$work/repo" "$work/job-keyring.pgp" >"$ours"
     update
     [[ $(madison) == "$version $next " ]] || fail "apt lists reqly from the repository as $(madison)"
     run apt-get install -y --no-install-recommends "reqly=$version"
@@ -252,11 +274,13 @@ adds() {
     changed=$(state "$source")
     update
     [[ $(madison) == "$version $next " ]] || fail "apt lists reqly through the package's source as $(madison)"
+    # As an older version would have left it: the upgrade copies its own in place.
+    install -m 0644 "$older" "$installed"
     run apt-get install -y --only-upgrade reqly
     grep -q '^1 upgraded, 0 newly installed' "$work/said" || fail "The upgrade did more: $(cat "$work/said")"
     is "$next install ok installed"
     [[ $(state "$source") == "$changed" ]] || fail "The upgrade rewrote a source that's no longer as Reqly wrote it."
-    keyIn "after the upgrade"
+    keyIn "after the upgrade, over an older key"
     reqlySettings | holds "$settings" "after the upgrade"
     run apt-get remove -y reqly
     is "$next deinstall ok config-files"
@@ -285,11 +309,12 @@ deleted() {
     written beta | holds "$source" "a beta's package rewrites a source exactly as a release's wrote it"
     reqlySettings | holds "$settings" "after a beta over a release"
     rm "$source"
+    install -m 0644 "$older" "$installed"
     run apt-get install -y --no-install-recommends "$work/next.deb"
     is "$next install ok installed"
     gone "$source" "after an upgrade, once you deleted it"
     reqlySettings | holds "$settings" "after an upgrade, once you deleted the source"
-    keyIn "after an upgrade, once you deleted the source"
+    keyIn "after an upgrade over an older key, once you deleted the source"
     run apt-get purge -y reqly
     gone "$settings" "after purge"
     gone "$installed" "after purge"

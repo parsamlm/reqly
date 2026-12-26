@@ -223,11 +223,16 @@ jobs:
   # app's numbers with ~~ci<run>-1, such as 1.0.0~~ci<run>-1, which dpkg puts below every beta and
   # release of those numbers, such as 1.0.0~beta.1-1 and 1.0.0-1, so nothing CI builds can pass for
   # one. The key is shaped like the real one: a main key that only certifies, and a signing
-  # subkey. It's built once, here, for the package's checks and the self-check on the newer systems
-  # below, beside the linux-app job rather than in it, since a job that needs another waits for all of
-  # it, tests and self-check too. The .deb, both halves of the key and the debug file are kept with
-  # the run for three days. It signs nothing outside the run, so keeping the key's secret half is
-  # safe. The licenses list's check runs here, after the build has checked out the packages it reads.
+  # subkey. Its secret half is deleted as soon as its public keyring is exported, so nothing can
+  # sign for the keyring the package carries: check-package-apt.sh makes a key of its own. It's
+  # built once, here, for the package's checks and the self-check on the newer systems below,
+  # beside the linux-app job rather than in it, since a job that needs another waits for all of it,
+  # tests and self-check too. The .deb and the debug file are kept with the run for three days. The
+  # .deb is for CI alone, as linux/README.md says: installed elsewhere, it adds a source for
+  # apt.reqly.net that apt can't read, as apt.reqly.net is never signed with its key, unless
+  # /etc/default/reqly says add_repository=no, and over a Reqly from apt it replaces the key that
+  # Reqly's source needs. The licenses list's check runs here, after the build has checked out the
+  # packages it reads.
   linux-app-release:
     name: Linux app's release build (${{ matrix.arch }})
     strategy:
@@ -265,6 +270,7 @@ jobs:
       - name: Check the licenses list
         run: python3 tools/acknowledgements.py --app linux --check --checkouts linux/.build/checkouts
 
+      # Only its public keyring is kept: the key's folder goes, and its agent, once that's exported.
       - name: Make a throwaway key
         shell: bash
         run: |
@@ -276,7 +282,8 @@ jobs:
           "${gpg[@]}" --quick-add-key "$main" ed25519 sign never
           install -d linux/.build/package
           gpg --batch --export > linux/.build/package/ci-keyring.pgp
-          "${gpg[@]}" --armor --export-secret-subkeys > linux/.build/package/ci-signing-key.asc
+          gpgconf --kill gpg-agent
+          rm -rf "$GNUPGHOME"
 
       # As the image's ordinary account, which gets the folder the package goes in. The version is
       # the app's numbers, without what follows its -, such as -dev or -beta.1, and two tildes, which
@@ -298,16 +305,20 @@ jobs:
       # can sign, or one that has expired; never one with no subkey that can sign today, as when it
       # has none, or only one for encryption, or one that has expired; and never keys in OpenPGP's
       # version 5, as gpg 2.4 makes for ed448, which Ubuntu's gpgv and Debian 13's sqv don't read.
-      # The expired keys are made as if it were 2020.
+      # The keys are made here, in a folder of the step's own, starting with one shaped like Reqly's,
+      # and the expired ones as if it were 2020.
       - name: Check that it refuses other keyrings
         shell: bash
         run: |
-          export GNUPGHOME=$RUNNER_TEMP/gnupg
+          export GNUPGHOME=$RUNNER_TEMP/refused-gnupg
+          install -d -m 0700 "$GNUPGHOME"
           gpg=(gpg --batch --pinentry-mode loopback --passphrase '')
           then=(--faked-system-time 20200101T000000)
           fpr() { gpg --batch --with-colons --list-keys "$1" | awk -F: '$1 == "fpr" { print $10; exit }'; }
           refused=$RUNNER_TEMP/refused
           install -d -o ubuntu -g ubuntu "$refused"
+          "${gpg[@]}" --quick-gen-key 'Shaped like Reqly <shaped@reqly.invalid>' ed25519 cert never
+          "${gpg[@]}" --quick-add-key "$(fpr shaped@reqly.invalid)" ed25519 sign never
           gpg --batch --armor --export > "$refused/armored.asc"
           { gpg --batch --export; "${gpg[@]}" --export-secret-subkeys; } > "$refused/secret.pgp"
           "${gpg[@]}" --quick-gen-key 'Someone else <else@reqly.invalid>' ed25519 cert never
@@ -345,10 +356,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: reqly-linux-package-${{ matrix.arch }}
-          path: |
-            linux/.build/package/*.deb
-            linux/.build/package/ci-keyring.pgp
-            linux/.build/package/ci-signing-key.asc
+          path: linux/.build/package/*.deb
           if-no-files-found: error
           retention-days: 3
 
@@ -588,10 +596,10 @@ jobs:
           bash linux/scripts/check-apt-repository.sh ${{ matrix.system.verifier }}
 
       # With a repository apt-repository.sh builds from this package and a copy one version higher,
-      # signed with the run's throwaway key: the package's source and key on a fresh install, the
-      # opt-out, a source you wrote, a source you deleted, remove and purge, apt-get update through
-      # the package's own Signed-By, and an upgrade through apt. It never reaches
-      # https://apt.reqly.net: the script says how.
+      # both repacked with a throwaway key the step makes, which signs it: the package's source and
+      # key on a fresh install, the opt-out, a source you wrote, a source you deleted, remove and
+      # purge, apt-get update through the package's own Signed-By, and an upgrade through apt. It
+      # never reaches https://apt.reqly.net: the script says how.
       - name: Check what the package does to apt
         run: bash linux/scripts/check-package-apt.sh package --verifier ${{ matrix.system.verifier }}
 
