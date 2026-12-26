@@ -701,6 +701,14 @@ final class RawFrameWriter: ChannelOutboundHandler {
         self.context = nil
     }
 
+    /// Sends an empty DATA frame for `stream`.
+    func sendData(on stream: Int) {
+        guard let context else { return }
+        var frame = context.channel.allocator.buffer(capacity: 9)
+        Self.write(type: 0, flags: 0, stream: stream, payload: [], to: &frame)
+        context.writeAndFlush(NIOAny(frame), promise: nil)
+    }
+
     /// Notes a request on `stream`, and once `count` have come, sends the head of a 200 for each, with nothing
     /// after it, then a GOAWAY that says the server took none of them, all in one write, as a server may close a
     /// connection whose client resets more of its streams than it allows.

@@ -1,6 +1,7 @@
 import Foundation
 import NIOCore
 import NIOHTTP1
+import NIOHTTP2
 import NIOPosix
 import ReqlyModel
 import Testing
@@ -570,6 +571,48 @@ import Testing
         }
     }
 
+    @Test(arguments: [1])
+    func passesManyResponsesAtOnceWhoseBodiesTheAppDoesntGetOverHTTP2(apps: Int) async throws {
+        // Apps on HTTP/2 keep 100 requests on their way each, all to one server, and one of every ten is a plain
+        // GET. A rule gives the others a 204, so the app gets none of their bodies, and with this many streams
+        // open each is reset as its head comes, many in the same read, while the server has already sent some
+        // of their bodies.
+        try await withDecryptingHarness(http2Origin: true, proxyOnOneLoop: true) { harness in
+            harness.proxy.setRules(
+                rules(Rule(name: "No body", match: RequestMatch(path: "/bytes"), action: .rewrite([.setStatus(204)]))))
+            let origin = harness.origin.authority
+            var multiplexers: [NIOHTTP2Handler.StreamMultiplexer] = []
+            for _ in 0..<apps {
+                multiplexers.append(try await harness.openSecureConnection(inside: .http2))
+            }
+            let count = 300 * apps
+            let all = multiplexers
+            let results = try await withThrowingTaskGroup(of: String.self) { group in
+                var sent = 0
+                func sendNext() {
+                    let plain = sent % 10 == 0
+                    let multiplexer = all[sent % all.count]
+                    sent += 1
+                    group.addTask {
+                        let response = try await sendOverStream(
+                            multiplexer, .GET, plain ? "/hello" : "/bytes?n=1000000", authority: origin)
+                        return plain ? response.body : String(response.status)
+                    }
+                }
+                while sent < 100 * apps { sendNext() }
+                var results: [String] = []
+                while let result = try await group.next() {
+                    results.append(result)
+                    if sent < count { sendNext() }
+                }
+                return results
+            }
+            #expect(results.filter { $0 == "204" }.count == count * 9 / 10)
+            #expect(results.filter { $0 == "hello" }.count == count / 10)
+            #expect(harness.log.events.compactMap(\.failure).isEmpty)
+        }
+    }
+
     @Test func endsTheExchangesOnAnHTTP2ConnectionThatGoesAwayWithTheirHeadsUnread() async throws {
         // Two apps on HTTP/2 share one connection to the server, which takes 200 streams at once. It answers 150
         // requests with the heads of responses whose bodies the app doesn't get, as a rule gives them a 204, and
@@ -599,6 +642,23 @@ import Testing
             }
             #expect(statuses == Array(repeating: 204, count: count))
             #expect(harness.origin.connectionCount == 1)
+        }
+    }
+
+    @Test func endsTheExchangesOnAnHTTP2ConnectionThatBreaks() async throws {
+        // The server sends a frame for a stream Reqly never opened, which ends the whole connection.
+        try await withDecryptingHarness(http2Origin: true) { harness in
+            let multiplexer = try await harness.openSecureConnection(inside: .http2)
+            let origin = harness.origin.authority
+            let broken = try #require(
+                try await within(.seconds(10)) {
+                    try await sendOverStream(multiplexer, .GET, "/no-such-stream", authority: origin)
+                })
+            #expect(broken.status == 502)
+            // The next request goes over another connection.
+            let next = try await sendOverStream(multiplexer, .GET, "/hello", authority: origin)
+            #expect(next.body == "hello")
+            #expect(harness.origin.connectionCount == 2)
         }
     }
 

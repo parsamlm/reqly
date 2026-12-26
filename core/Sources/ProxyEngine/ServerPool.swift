@@ -223,7 +223,31 @@ final class HTTP2ConnectionWatcher: ChannelInboundHandler {
 
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
         connection.failure = error
+        if Self.endsTheConnection(error) {
+            // NIO has told the server the connection is over, and reads none of the frames after this one, but
+            // leaves the connection open. Its exchanges end now, rather than wait on frames nothing reads, and
+            // the requests that come next go over another.
+            connection.isGoingAway = true
+            pool?.remove(connection)
+            context.close(promise: nil)
+        }
         context.fireErrorCaught(error)
+    }
+
+    /// Whether NIO takes `error` as the end of the whole connection: a frame it couldn't read, or one for a
+    /// stream it knows nothing of, or more of some frame than it allows. It tells of the errors that end a
+    /// stream alone the same way, so the rest of the connection carries on.
+    private static func endsTheConnection(_ error: any Error) -> Bool {
+        switch error {
+        case is NIOHTTP2Errors.NoSuchStream, is NIOHTTP2Errors.UnableToParseFrame,
+            is NIOHTTP2Errors.ExcessivelyLargeHeaderBlock, is NIOHTTP2Errors.ExcessiveContinuationFrames,
+            is NIOHTTP2Errors.ExcessiveEmptyDataFrames, is NIOHTTP2Errors.ExcessiveRSTFrames,
+            is NIOHTTP2Errors.ExcessiveControlFrames, is NIOHTTP2Errors.ExcessiveStreamErrors,
+            is NIOHTTP2Errors.ExcessiveNumberOfGlitches:
+            true
+        default:
+            false
+        }
     }
 }
 

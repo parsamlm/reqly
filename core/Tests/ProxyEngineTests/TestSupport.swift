@@ -368,6 +368,11 @@ final class OriginHandler: ChannelInboundHandler {
             if let count, let stream {
                 writer?.sendHeadsThenGoAway(for: Int(stream), once: count)
             }
+        case "/no-such-stream":
+            // Over HTTP/2, a frame for a stream the app never opened, which ends the whole connection for
+            // the app, and no answer.
+            let writer = try? context.channel.parent?.pipeline.syncOperations.handler(type: RawFrameWriter.self)
+            writer?.sendData(on: Int(Int32.max))
         case "/chunked-close":
             // As some CDNs answer a request that asks to close: chunked, then closed right away.
             let responseHead = HTTPResponseHead(

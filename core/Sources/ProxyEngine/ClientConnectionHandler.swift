@@ -851,6 +851,10 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     }
 
     /// Settings for HTTP/2 connections to servers: room for big headers, and no server push.
+    ///
+    /// NIO remembers the streams Reqly resets, for the frames the server sent on them before it heard, and takes
+    /// a frame for a stream it has forgotten as the end of the connection. It remembers 32 unless told more, and
+    /// Reqly may reset many more than that on a connection at once, as their heads come in the same read.
     private static let http2Configuration: NIOHTTP2Handler.ConnectionConfiguration = {
         var configuration = NIOHTTP2Handler.ConnectionConfiguration()
         configuration.initialSettings = [
@@ -858,6 +862,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             HTTP2Setting(parameter: .maxHeaderListSize, value: 1 << 18),
             HTTP2Setting(parameter: .enablePush, value: 0),
         ]
+        configuration.maximumRecentlyResetStreams = 1024
         return configuration
     }()
 
