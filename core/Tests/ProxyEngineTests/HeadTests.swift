@@ -536,6 +536,84 @@ import Testing
         }
     }
 
+    @Test func leavesAnHTTP2ServerRoomForTheNextStreamsWhileBodiesTheAppDoesntGetKeepComing() async throws {
+        // A stream Reqly lets go of holds one of the streams the server lets a connection have open at once,
+        // 100 here, for as long as Reqly lets it bring a body no app gets, which these slow ones never end, and
+        // a stream past the server's limit waits.
+        try await withDecryptingHarness(http2Origin: true) { harness in
+            let port = try await freePort()
+            await harness.proxy.setReverseProxies([
+                ReverseProxy(localPort: port, serverURL: "https://\(harness.origin.authority)")
+            ])
+            harness.proxy.setRules(
+                rules(
+                    Rule(name: "No body", match: RequestMatch(path: "/endless"), action: .rewrite([.setStatus(204)]))))
+            let ids = (0..<130).map { _ in UUID().uuidString }
+            let (statuses, mostOpen) = try await withProxyConnection(port: port) { app in
+                var statuses: [Int] = []
+                var mostOpen = 0
+                for id in ids {
+                    let response = try await app.send(
+                        .GET, "/endless?id=\(id)&piece=100&every=200", headers: ["Host": "localhost:\(port)"])
+                    statuses.append(response.status)
+                    let closed = endlessResponsesClosed.withLock { done in
+                        ids[..<statuses.count].filter { done[$0] != nil }.count
+                    }
+                    mostOpen = max(mostOpen, statuses.count - closed)
+                }
+                return (statuses, mostOpen)
+            }
+            #expect(statuses == Array(repeating: 204, count: ids.count))
+            // A few are left to bring their bodies, on each connection, and the rest are reset at once.
+            #expect(mostOpen <= 3 * HTTP2Connection.letGoLimit)
+            #expect(harness.log.events.compactMap(\.failure).isEmpty)
+        }
+    }
+
+    /// Why Reqly resets a stream whose body the app doesn't get at once, rather than leave it to bring the body.
+    enum ResetAtOnce: String, CaseIterable, Sendable {
+        /// The server's connection goes over a slow network, where the body would take some of its speed from
+        /// the responses that come next.
+        case slowNetwork
+        /// The server lets a connection have two streams open at once, and the stream would hold one of them.
+        case fewStreams
+    }
+
+    @Test(arguments: ResetAtOnce.allCases)
+    func resetsAnHTTP2StreamWhoseBodyTheAppDoesntGetAtOnce(_ why: ResetAtOnce) async throws {
+        try await withDecryptingHarness(http2Origin: true, originStreamLimit: why == .fewStreams ? 2 : 100) {
+            harness in
+            let asGet = Rule(
+                name: "As GET", match: RequestMatch(path: "/endless"),
+                action: .script(Script(code: "function onRequest(r) { r.method = 'GET' }")))
+            let slow = NetworkProfile(
+                name: "Slow", downloadBytesPerSecond: 200_000, uploadBytesPerSecond: nil, latency: 40)
+            let network = NetworkConditions(profile: slow)
+            harness.proxy.setRules(
+                why == .slowNetwork
+                    ? RuleSet(rules: [asGet], kindsOn: [.script, .slowNetwork], network: network) : rules(asGet))
+            let host = harness.origin.authority
+            let id = UUID().uuidString
+            let (head, rest) = try await harness.withSecureCollectingConnection(to: host) { app in
+                let both = try await headThenGet(
+                    on: app, head: "HEAD /endless?id=\(id) HTTP/1.1\r\nHost: \(host)\r\n\r\n",
+                    get: "GET /hello HTTP/1.1\r\nHost: \(host)\r\n\r\n")
+                try await harness.log.wait { $0.filter(\.isResponseEnd).count == 2 }
+                return both
+            }
+            #expect(head.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(rest.hasSuffix("\r\n\r\nhello"))
+            // Reset at once, the stream brings little more than the server could send before Reqly asked for
+            // more, while one left to bring the body brings much more before Reqly resets it: a megabyte, or
+            // what the slow network lets through in two seconds.
+            try await waitUntil { endlessResponsesClosed.withLock { $0[id] != nil } }
+            let sent = try #require(endlessResponsesClosed.withLock { $0[id] })
+            #expect(sent < 256 << 10)
+            #expect(harness.log.events.compactMap(\.failure).isEmpty)
+        }
+    }
+
     /// How a body the app doesn't get keeps coming on a stream.
     enum EndlessBody: String, CaseIterable, Sendable {
         /// As fast as the stream lets it.

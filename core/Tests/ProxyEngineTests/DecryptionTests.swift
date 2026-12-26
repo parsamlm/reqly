@@ -398,12 +398,13 @@ func withDecryptingHarness(
     clientCertificatesFrom clientRoot: RootIdentity? = nil,
     originCertificateHost: String = "127.0.0.1",
     originMaximumTLSVersion: TLSVersion? = nil,
+    originStreamLimit: Int = 100,
     _ body: (DecryptingHarness) async throws -> Void
 ) async throws {
     allowEnoughOpenFiles()
     let origin = try await SecureOriginServer.start(
         http2: http2Origin, clientCertificatesFrom: clientRoot, certificateHost: originCertificateHost,
-        maximumTLSVersion: originMaximumTLSVersion)
+        maximumTLSVersion: originMaximumTLSVersion, streamLimit: originStreamLimit)
     let proxy = ProxyServer(extraTrustedRoots: trustTheWebsite ? [try origin.root.certificateDER] : [])
     let log = EventLog(proxy.events)
     let reqlyRoot = try RootIdentity.create()
@@ -589,9 +590,10 @@ final class SecureOriginServer: Sendable {
     ///   - clientRoot: Asks apps for a client certificate, which this root must have issued.
     ///   - certificateHost: The host its certificate is for. It listens on 127.0.0.1 whatever it is.
     ///   - maximumTLSVersion: The newest TLS version it speaks, such as 1.2 for an older server.
+    ///   - streamLimit: How many streams it lets an HTTP/2 connection have open at once.
     static func start(
         http2: Bool = false, clientCertificatesFrom clientRoot: RootIdentity? = nil,
-        certificateHost: String = "127.0.0.1", maximumTLSVersion: TLSVersion? = nil
+        certificateHost: String = "127.0.0.1", maximumTLSVersion: TLSVersion? = nil, streamLimit: Int = 100
     ) async throws -> SecureOriginServer {
         let root = try RootIdentity.create()
         let identity = try CertificateAuthority(root: root).identity(for: certificateHost)
@@ -610,6 +612,14 @@ final class SecureOriginServer: Sendable {
             ])
         }
         let tls = try NIOSSLContext(configuration: configuration)
+        let http2Configuration = {
+            var configuration = NIOHTTP2Handler.ConnectionConfiguration()
+            configuration.initialSettings = nioDefaultSettings.map { setting in
+                guard setting.parameter == .maxConcurrentStreams else { return setting }
+                return HTTP2Setting(parameter: .maxConcurrentStreams, value: streamLimit)
+            }
+            return configuration
+        }()
         let accepted = Counter()
         let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
@@ -632,7 +642,8 @@ final class SecureOriginServer: Sendable {
                                 let pipeline = channel.pipeline.syncOperations
                                 if case .negotiated("h2") = result {
                                     _ = try pipeline.configureHTTP2Pipeline(
-                                        mode: .server, connectionConfiguration: .init(), streamConfiguration: .init()
+                                        mode: .server, connectionConfiguration: http2Configuration,
+                                        streamConfiguration: .init()
                                     ) { stream in
                                         stream.eventLoop.makeCompletedFuture {
                                             try stream.pipeline.syncOperations.addHandlers([

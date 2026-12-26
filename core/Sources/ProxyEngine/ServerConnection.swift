@@ -99,17 +99,23 @@ final class ServerConnection {
     /// now. A server counts the streams a client resets, and past a limit, as NIO's 200 in 30 seconds,
     /// closes the connection the requests to it share, with the ones on it, while a body nobody gets mostly
     /// ends soon. One that brings more than `dropLimit` bytes, or hasn't ended within `dropTime`, is reset.
+    ///
+    /// A stream is reset now when its connection has as many streams let go of as it may, or too few
+    /// streams left for the requests that come next, or goes over a slow network, where the body would
+    /// slow the responses that come next.
     func letGo() {
-        guard let channel else {
+        guard let channel, let shared, shared.mayLetGo, network == nil else {
             close()
             return
         }
+        shared.streamsLetGo += 1
         bytesLeftToDrop = Self.dropLimit
         let resetting = channel.eventLoop.assumeIsolated().scheduleTask(in: Self.dropTime) { self.close() }
         // Nothing else holds the connection now, and it has to last as long as its stream does.
         channel.closeFuture.assumeIsolated().whenComplete { _ in
             resetting.cancel()
             self.bytesLeftToDrop = nil
+            shared.streamsLetGo -= 1
         }
     }
 

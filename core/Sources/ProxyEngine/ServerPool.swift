@@ -30,6 +30,10 @@ final class HTTP2Connection {
     var isGoingAway = false
     /// The streams on the connection that are still open.
     var openStreams = 0
+    /// How many streams the server lets the connection have open at once, as its settings say.
+    var streamLimit = 100
+    /// The streams Reqly has let go of, which still bring the rest of a body no app gets.
+    var streamsLetGo = 0
     /// When Reqly reset streams on the connection, oldest first, over the last `resetWindow`.
     private var resets = CircularBuffer<NIODeadline>()
     /// The client certificate Reqly has for the server, by name, and whether the server got it.
@@ -44,6 +48,8 @@ final class HTTP2Connection {
     /// connection Reqly is done with may be reset too.
     static let resetBudget = 100
     static let resetWindow = TimeAmount.seconds(30)
+    /// How many streams Reqly lets go of on a connection at once.
+    static let letGoLimit = 8
 
     init(
         key: PoolKey, channel: any Channel, multiplexer: NIOHTTP2Handler.StreamMultiplexer, tlsVersion: String?,
@@ -58,6 +64,11 @@ final class HTTP2Connection {
     }
 
     var isUsable: Bool { channel.isActive && !isGoingAway }
+
+    /// Whether a stream Reqly is done with may bring the rest of a body no app gets, rather than be reset:
+    /// a few at once, while they leave the server room for the requests that come next. Each holds one of
+    /// the streams the server lets the connection have open, and shares the connection with them.
+    var mayLetGo: Bool { streamsLetGo < Self.letGoLimit && openStreams < streamLimit / 2 }
 
     /// Notes that Reqly reset one of the connection's streams. Once it has reset `resetBudget` within
     /// `resetWindow`, the connection takes no new requests, which open another, and closes once the
@@ -177,7 +188,7 @@ final class ServerPool {
 }
 
 /// Watches a shared HTTP/2 connection: it leaves the pool once it closes, or once the server
-/// says it's going away.
+/// says it's going away, and learns how many streams the server lets it have open at once.
 final class HTTP2ConnectionWatcher: ChannelInboundHandler {
     typealias InboundIn = HTTP2Frame
     typealias InboundOut = HTTP2Frame
@@ -191,9 +202,16 @@ final class HTTP2ConnectionWatcher: ChannelInboundHandler {
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        if case .goAway = unwrapInboundIn(data).payload {
+        switch unwrapInboundIn(data).payload {
+        case .goAway:
             connection.isGoingAway = true
             pool?.remove(connection)
+        case .settings(.settings(let settings)):
+            for setting in settings where setting.parameter == .maxConcurrentStreams {
+                connection.streamLimit = setting.value
+            }
+        default:
+            break
         }
         context.fireChannelRead(data)
     }
