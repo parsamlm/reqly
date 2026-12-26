@@ -56,6 +56,10 @@ Reqly sends requests for `10.0.2.2` to your computer whenever they come to it fr
 
 Requests you send from Reqly always reach your computer for `10.0.2.2`, so resending an emulator's request sends it where it went. A reverse proxy whose server is at `10.0.2.2` always reaches your computer too.
 
+:::note
+Reqly 1.0.1 for Mac and Reqly for Windows 1.0.0-beta.2 send requests for `10.0.2.2` to that address on your network instead, where they usually fail. Their next versions send them to your computer, as Reqly for Linux will.
+:::
+
 ### If Reqly can't find adb
 
 <Tabs syncKey="os">
