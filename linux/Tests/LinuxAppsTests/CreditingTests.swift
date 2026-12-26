@@ -139,8 +139,9 @@ import Testing
 
     /// The Reqly that's running is this build, even when its program matches the other build's
     /// entry by its name, as a development build's `reqly` in a build folder matches the package's,
-    /// which runs `reqly`: by this build's entry when it's installed, and otherwise as the requests
-    /// you write name it. Another copy with that name is still the entry's Reqly.
+    /// which runs `reqly`, and it's named as the requests you write are, so they share a row, even
+    /// when this build's own entry, installed too, calls it something else. Another copy with that
+    /// name is still the entry's Reqly.
     @Test func creditsTheRunningReqlyToThisBuild() throws {
         let running = try #require(Crediting.runningReqly)
         let name = (running as NSString).lastPathComponent
@@ -159,20 +160,24 @@ import Testing
         let copy = "/home/you/Projects/Reqly/linux/.build/debug/\(name)"
         let terminal = SystemdUnit(
             cgroupPath: user + "/app-org.gnome.Terminal.slice/vte-spawn-9a7e2a23-1d3f-480b-99d3-4aed76c39d2b.scope")
+        let reqly = Source(name: "Reqly", bundleID: Crediting.reqlyID, path: running)
+        #expect(Crediting.reqly == reqly)
         #expect(entries().entry(for: process(running))?.id == other)
         #expect(
             Crediting.source(unit: terminal, process: process(running), leader: running, entries: entries())
-                == Source(name: "Reqly", bundleID: Crediting.reqlyID, path: running))
+                == reqly)
         #expect(
             Crediting.source(of: process(copy), entries: entries())
                 == Source(name: "Reqly", bundleID: other, path: copy))
 
-        try fixture.write(
-            "/home/you/.local/share/applications/\(Crediting.reqlyID).desktop",
-            "[Desktop Entry]\nType=Application\nName=Reqly (This Build)\nExec=/home/you/.local/bin/reqly-this %F")
-        #expect(
-            Crediting.source(unit: terminal, process: process(running), leader: running, entries: entries())
-                == Source(name: "Reqly (This Build)", bundleID: Crediting.reqlyID, path: running))
+        for exec in ["/home/you/.local/bin/reqly-this", running] {
+            try fixture.write(
+                "/home/you/.local/share/applications/\(Crediting.reqlyID).desktop",
+                "[Desktop Entry]\nType=Application\nName=Reqly (This Build)\nExec=\(exec) %F")
+            #expect(
+                Crediting.source(unit: terminal, process: process(running), leader: running, entries: entries())
+                    == reqly, "\(exec)")
+        }
     }
 
     @Test func creditsATerminalsCommandToItself() throws {
@@ -350,9 +355,10 @@ import Testing
     /// and the search path has none, as a desktop's may not; a build folder's while the entry
     /// names the one you put in a folder of your own; and the Reqly that's running, whatever its
     /// program is called, which is this build's Reqly, though the entry is the package's. So it is
-    /// in another app's unit, as VS Code's holds what you run in its terminal. A script or a program you keep in Reqly's folder is still itself, and so is a
-    /// script with the name of Reqly's program, which an interpreter runs, given with its folder
-    /// or without, as `python3 -m reqly` is.
+    /// in another app's unit, as VS Code's holds what you run in its terminal. A script or a
+    /// program you keep in Reqly's folder is still itself, and so is a script with the name of
+    /// Reqly's program, which an interpreter runs, given with its folder or without, as
+    /// `python3 -m reqly` is.
     @Test func creditsAnyCopyOfReqlyToReqly() throws {
         let running = try #require(Processes.program(of: getpid()))
         for exec in ["reqly", "/home/you/reqly-s5/reqly"] {

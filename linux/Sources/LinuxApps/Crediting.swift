@@ -77,15 +77,16 @@ public enum Crediting {
     /// script in Reqly's folder is one you keep there, credited by itself. Reqly's program is the
     /// one it runs, with links followed, as the requests you write name it, so they share a row.
     /// Any copy of Reqly is Reqly, as on the Mac, even one its entry doesn't name. The Reqly that's
-    /// running is always this build, even when its program matches the other build's entry, as a
-    /// development build's `reqly` in a build folder matches the package's by its name.
+    /// running, when it matches an entry of Reqly's, is ``reqly``, as the requests you write are,
+    /// whichever build's entry it matches and whatever that entry calls it, as a development
+    /// build's `reqly` in a build folder matches the package's by its name.
     public static func source(of process: RunningProcess, entries: DesktopEntries, flatpakID: String? = nil) -> Source {
         if let entry = entries.entry(for: process, flatpakID: flatpakID) {
             if !reqlyIDs.contains(entry.id) {
                 return Source(name: entry.name, bundleID: entry.id, path: path(of: entry) ?? process.path)
             }
-            if entry.id != reqlyID, let path = process.path, path == runningReqly {
-                return thisReqly(path: path, entries: entries)
+            if let path = process.path, path == runningReqly {
+                return reqly
             }
             if runsTheProgram(of: entry, process) || isCopyOfReqly(process, entry: entry) {
                 return Source(name: entry.name, bundleID: entry.id, path: process.path ?? path(of: entry))
@@ -93,15 +94,6 @@ public enum Crediting {
         }
         // A process that hides its program still shows the path it was started from.
         return Source(name: process.name, path: process.path ?? process.programs.first)
-    }
-
-    /// The Reqly that's running, at `path`: by this build's entry, when it's installed, and
-    /// otherwise as the requests you write name it, so the two share a row.
-    private static func thisReqly(path: String, entries: DesktopEntries) -> Source {
-        guard let entry = entries.entry(id: reqlyID) else {
-            return Source(name: "Reqly", bundleID: reqlyID, path: path)
-        }
-        return Source(name: entry.name, bundleID: entry.id, path: path)
     }
 
     /// Whether a process is a copy of Reqly, by the entry it matches.
@@ -136,6 +128,13 @@ public enum Crediting {
     /// The program of the Reqly that's running, with links followed, which names the requests you
     /// write too.
     public static let runningReqly = Processes.program(of: getpid())
+
+    /// The Reqly that's running, as the app the requests you write and resend are credited to, and
+    /// its own connections through its port, so the two share a row: Reqly, by this build's desktop
+    /// ID, which names its icon, and by its program. It's called Reqly in either build, whether or
+    /// not this build's entry is installed, and whichever build's entry its program matches.
+    public static let reqly = Source(
+        name: "Reqly", bundleID: reqlyID, path: runningReqly ?? CommandLine.arguments.first)
 
     /// The desktop entry of the app a unit is for.
     private static func entry(of unit: SystemdUnit, id: String, entries: DesktopEntries) -> DesktopEntry? {

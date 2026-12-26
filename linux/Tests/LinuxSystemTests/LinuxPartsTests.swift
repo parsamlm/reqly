@@ -90,7 +90,8 @@ import Testing
     /// The requests you write and resend are Reqly's, as Linux names apps: by its desktop ID,
     /// which names its icon, as the app it's credited as, and its program. A request the running
     /// Reqly sends through its own port is credited the same, so they share a row, whether
-    /// Reqly's entry names its program with no folder, as the package's does, or a link to it.
+    /// Reqly's entry names its program with no folder, as the package's does, or a link to it, and
+    /// though the entry has this build's name, as a development build's is Reqly (Development).
     @Test func creditsTheRequestsYouWriteToReqlyByItsDesktopID() async throws {
         let folder = try scratchFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -108,7 +109,7 @@ import Testing
             let applications = folder.appending(path: "applications-\(index)")
             try FileManager.default.createDirectory(at: applications, withIntermediateDirectories: true)
             let entry = applications.appending(path: "\(Build.current.appID).desktop")
-            try "[Desktop Entry]\nType=Application\nName=Reqly\nExec=\"\(exec)\" %F\n".write(
+            try "[Desktop Entry]\nType=Application\nName=\(Build.current.name)\nExec=\"\(exec)\" %F\n".write(
                 to: entry, atomically: true, encoding: .utf8)
             let entries = DesktopEntries(folders: [.init(path: applications.path)], locales: [], searchPath: [])
             #expect(Crediting.source(of: running, entries: entries) == SystemParts.linux.reqly, "\(exec)")
