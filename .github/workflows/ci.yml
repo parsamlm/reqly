@@ -411,17 +411,20 @@ jobs:
   # every source first, as linux-app-elsewhere does. On Ubuntu 24.04 x64, the build's own system,
   # lintian checks the package, failing on any error or warning its overrides don't explain, and
   # dpkg-shlibdeps says what the programs need, each of which Depends must name or bring: a library
-  # counts when apt-cache depends, following only Depends, reaches it from the package.
+  # counts when apt-cache depends, following only Depends, reaches it from the package. Then the apt
+  # repository's script is checked, and what the package does to apt, through a repository built
+  # from it.
   linux-package:
     name: Linux package on ${{ matrix.system.name }} (${{ matrix.arch }})
     needs: linux-app-release
     strategy:
       fail-fast: false
       matrix:
+        # verifier is what apt checks a repository's signatures with there.
         system:
-          - { name: Ubuntu 24.04, image: 'ubuntu:24.04' }
-          - { name: Ubuntu 26.04, image: 'ubuntu:26.04' }
-          - { name: Debian 13, image: 'debian:13' }
+          - { name: Ubuntu 24.04, image: 'ubuntu:24.04', verifier: gpgv }
+          - { name: Ubuntu 26.04, image: 'ubuntu:26.04', verifier: gpgv }
+          - { name: Debian 13, image: 'debian:13', verifier: sqv }
         arch: [x64, arm64]
         include:
           - arch: x64
@@ -434,6 +437,8 @@ jobs:
     env:
       DEBIAN_FRONTEND: noninteractive
     steps:
+      - uses: actions/checkout@v5
+
       - name: Get the package
         uses: actions/download-artifact@v8
         with:
@@ -508,7 +513,8 @@ jobs:
           done
           [[ -z $missing ]] || { echo "::error::Depends doesn't bring what the programs need:$missing"; exit 1; }
 
-      # Today's postrm runs on purge. Only /etc/default/reqly, which this job wrote, stays.
+      # postrm runs on purge, and takes out the key postinst copied, as no source names it. Only
+      # /etc/default/reqly, which this job wrote, stays.
       - name: Purge it
         shell: bash
         run: |
@@ -526,6 +532,21 @@ jobs:
             [[ $(dpkg-query -W -f='${db:Status-Abbrev}' "$recommended") == ii* ]]
           done
           runuser -u tester -- env -i HOME=/home/tester PATH=/usr/bin:/bin reqly --version
+
+      # apt-repository.sh, which builds apt.reqly.net's tree, on stand-in packages and throwaway
+      # keys, with apt reading what it builds through a file: source.
+      - name: Check apt-repository.sh
+        run: |
+          apt-get install -y --no-install-recommends apt-utils gpg gpg-agent gpgv xz-utils curl jq
+          bash linux/scripts/check-apt-repository.sh ${{ matrix.system.verifier }}
+
+      # With a repository apt-repository.sh builds from this package and a copy one version higher,
+      # signed with the run's throwaway key: the package's source and key on a fresh install, the
+      # opt-out, a source you wrote, a source you deleted, remove and purge, apt-get update through
+      # the package's own Signed-By, and an upgrade through apt. It never reaches
+      # https://apt.reqly.net: the script says how.
+      - name: Check what the package does to apt
+        run: bash linux/scripts/check-package-apt.sh package --verifier ${{ matrix.system.verifier }}
 
   # libReqlyCore.so for release, with the parts of Swift's runtime it needs and its debug
   # information apart (linux/scripts/stage-core.sh). The Linux app won't load it. It's built
