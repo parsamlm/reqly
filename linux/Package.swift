@@ -21,7 +21,8 @@ import PackageDescription
 // - CLinux: the little C that Swift can't write cleanly: asking the kernel who owns a socket,
 //   waiting for a process to end, and starting one that inherits none of Reqly's descriptors.
 // - LinuxDesktop: your desktop's proxy setting, GNOME's and KDE's, the watcher that puts it back,
-//   the login entry, and the terminal set up for Reqly.
+//   the login entry, the terminal set up for Reqly, the notification area's icon and its menu on
+//   the session bus, and whether your session is locked, from logind.
 // - LinuxTrust: where Reqly's certificate is kept and trusted: its key in your keyring or a file,
 //   the browsers' NSS databases, Firefox's profiles, and the computer's list, through the helper;
 //   and whether Chromium's own list, which only you can change, still trusts it.
