@@ -33,12 +33,14 @@
 #                or a CR around it, export before it, in any case, after a byte-order mark, and as
 #                false, 0, off or a value postinst can't read; yes, true, 1, on or nothing adds it;
 #                repository_added=yes counts written those ways, as does a value postinst can't
-#                read; and purge takes out only the lines that say yes
+#                read; and purge takes out only the lines that say yes, true, 1 or on
 #   switched-off over a source exactly as Reqly wrote it, with Enabled: no after it, as Ubuntu's
 #                release upgrader and Software & Updates leave it, the next version leaves it off
 #                while the system is the same release, and turns it on once /etc/os-release gives
 #                another code name than the one noted when it was on; a source switched off and
-#                then changed, or with no release noted, stays off
+#                then changed, or with no release noted, stays off; and one switched off with no
+#                /etc/default/reqly is Reqly's, so postinst says it added it, and once you delete
+#                it, the next version doesn't add it again
 #   by-hand      beside a source you wrote, in reqly.sources, another .sources, a .list or
 #                sources.list, and a reqly.sources of yours for another address, the package adds
 #                nothing, and purge keeps that source and its key. Nor does it write over a
@@ -534,14 +536,15 @@ spellings() {
         run "$postinst" configure "$version"
         gone "$source" "with $(printf %q "$setting")"
     done
-    # Purge takes out only the lines that say yes.
+    # Purge takes out only the lines that say yes, true, 1 or on.
     printf '\xef\xbb\xbfrepository_added=yes\n# Mine.\nexport repository_added=yes\nREPOSITORY_ADDED="Yes" \r\n' \
         >"$settings"
+    printf "repository_added=true\nrepository_added='1'\nexport repository_added=ON\n" >>"$settings"
     printf 'repository_added=maybe\nrepository_added=no\n' >>"$settings"
     run apt-get purge -y reqly
     gone "$installed" "after purge"
     printf '# Mine.\nrepository_added=maybe\nrepository_added=no\n' |
-        holds "$settings" "purge takes out only the lines that say repository_added=yes"
+        holds "$settings" "purge takes out only the lines that say repository_added is yes, true, 1 or on"
     rm "$settings"
     leftovers
 }
@@ -590,10 +593,23 @@ switchedOff() {
         run "$postinst" configure "$next"
         [[ $(state "$source") == "$off" ]] || fail "postinst rewrote a source switched off and then changed."
     done
+    # Off, with nothing that says Reqly added it, as when a postinst stopped before it said so and
+    # the source was switched off after: it's still Reqly's, so postinst says it added it and leaves
+    # it off, and once you delete it, the next version doesn't add it again.
+    rm -rf "$settings" /var/lib/reqly
+    { written beta && echo 'Enabled: no'; } >"$source"
+    chmod 0644 "$source"
+    off=$(state "$source")
+    run "$postinst" configure "$next"
+    [[ $(state "$source") == "$off" ]] || fail "postinst turned on a source switched off, with nothing recorded."
+    reqlySettings | holds "$settings" "postinst says it added a source switched off, with nothing recorded"
+    rm "$source"
+    run "$postinst" configure "$next"
+    gone "$source" "once you deleted a source switched off with nothing recorded"
     # With no release noted, as when /var/lib/reqly has gone, it can't tell, and leaves it off.
     { written beta && echo 'Enabled: no'; } >"$source"
     off=$(state "$source")
-    rm -r /var/lib/reqly
+    rm -rf /var/lib/reqly
     asRelease ci-other
     run "$postinst" configure "$next"
     [[ $(state "$source") == "$off" ]] || fail "postinst turned on a source with no release noted."
