@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect the licenses of the open-source code inside Reqly.app and Reqly for Windows.
+"""Collect the licenses of the open-source code inside Reqly.app, Reqly for Windows and Reqly for Linux.
 
 On the Mac, Help ▸ Reqly Help ▸ Open Source Licenses shows them, and on Windows, Help › About
 Reqly › Open-source licenses. The texts come from the packages SwiftPM has checked out for
@@ -12,11 +12,18 @@ resolve ReqlyKit's packages:
     swift package resolve --package-path core
     python3 tools/acknowledgements.py
 
-Writes mac/Reqly/Resources/Acknowledgements.json and windows/Reqly/Assets/Acknowledgements.json;
-`--app mac` or `--app windows` writes one. Run it again after adding, removing or updating a
-dependency. It stops when it meets a package, a license or a ReqlyKit target with C code that it
-doesn't know, so that a person checks what the new code asks for. `--check` only says whether the
-files are up to date.
+Writes mac/Reqly/Resources/Acknowledgements.json, windows/Reqly/Assets/Acknowledgements.json and
+linux/packaging/acknowledgements.json, with linux/packaging/copyright, the Linux package's
+copyright file in Debian's machine-readable format; `--app mac`, `--app windows` or `--app linux`
+writes one app's. Run it again after adding, removing or updating a dependency. It stops when it
+meets a package, a license or a ReqlyKit target with C code that it doesn't know, so that a person
+checks what the new code asks for. `--check` only says whether the files are up to date.
+
+Reqly for Linux carries ReqlyKit's packages, which linux/Package.resolved pins at the same
+versions, QuickJS-ng and Brotli's decoder, and Swift's runtime, with ICU, linked into its program,
+and Swift's backtracer beside it. It uses the system's zlib and SQLite. Its list needs no Xcode,
+so on Linux, after building the app, `--app linux --checkouts linux/.build/checkouts` writes it.
+linux/scripts/package.sh checks that the toolchain is the Swift and ICU the list has.
 
 The Windows app's NuGet packages come from windows/Reqly/packages.lock.json. Microsoft's own, the
 Windows App SDK with WinUI, carry Microsoft's license terms rather than an open-source license, so
@@ -37,10 +44,16 @@ import os
 import re
 import subprocess
 import sys
+import textwrap
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT = os.path.join(ROOT, "mac", "Reqly", "Resources", "Acknowledgements.json")
 WINDOWS_OUTPUT = os.path.join(ROOT, "windows", "Reqly", "Assets", "Acknowledgements.json")
+LINUX_OUTPUT = os.path.join(ROOT, "linux", "packaging", "acknowledgements.json")
+LINUX_COPYRIGHT = os.path.join(ROOT, "linux", "packaging", "copyright")
+# The Linux app resolves the same packages as ReqlyKit, at the same versions.
+LINUX_RESOLVED = os.path.join(ROOT, "linux", "Package.resolved")
+REQLY_LICENSE = os.path.join(ROOT, "LICENSE")
 # The Windows app's core, and the core interface it builds on, resolve the same packages as ReqlyKit,
 # at the same versions.
 WINDOWS_RESOLVED = os.path.join(ROOT, "windows", "ReqlyCore", "Package.resolved")
@@ -78,28 +91,33 @@ BSD = "BSD 3-Clause License"
 UNICODE_V3 = "Unicode License V3"
 
 # Code that a package copied from another project, under that project's license. The notice is
-# the whole file, or the lines from the one matching `start` to the next one matching `end`.
-LLHTTP = {"title": "llhttp", "file": "Sources/CNIOLLHTTP/LICENSE"}
+# the whole file, or the lines from the one matching `start` to the next one matching `end`. Its
+# license is only for Linux's copyright file.
+LLHTTP = {"title": "llhttp", "file": "Sources/CNIOLLHTTP/LICENSE", "license": MIT}
 MUSL = {
     "title": "Time calculations from musl",
+    "license": MIT,
     "file": "Sources/X509/X509BaseTypes/TimeCalculations.swift",
     "start": r"Rich Felker",
     "end": r"OTHER DEALINGS IN THE SOFTWARE\.$",
 }
 RAILS = {
     "title": "Inflection rules from Ruby on Rails",
+    "license": MIT,
     "file": "GRDB/Utils/Inflections+English.swift",
     "start": r"David Heinemeier Hansson",
     "end": r"OTHER DEALINGS IN THE SOFTWARE\.$",
 }
 UNICODE = {
     "title": "Unicode data",
+    "license": UNICODE_V3,
     "file": "quickjs-amalgam.c",
     "start": r"^UNICODE LICENSE V3$",
     "end": r"authorization of the copyright holder\.$",
 }
 ATOMICS = {
     "title": "QuickJS C atomics definitions",
+    "license": MIT,
     "file": "quickjs-amalgam.c",
     "start": r"^Copyright \(c\) \d{4} Marcin Kolny$",
     "end": r"^THE SOFTWARE\.$",
@@ -107,13 +125,22 @@ ATOMICS = {
 
 # Every package in Package.resolved: its license, the files that hold its license and notices,
 # and the code it copied from elsewhere. Swift System is resolved for SwiftNIO but not linked;
-# it's listed anyway.
+# it's listed anyway. Linux's copyright file names who holds each package's copyright, from the
+# Copyright lines in its texts, or where they have none, from `holders`, as its files say.
 PACKAGES = {
     "grdb.swift": {"license": MIT, "files": ["LICENSE"], "copied": [RAILS]},
     "swift-asn1": {"license": APACHE, "files": ["LICENSE.txt", "NOTICE.txt"]},
-    "swift-atomics": {"license": APACHE_RLE, "files": ["LICENSE.txt"]},
+    "swift-atomics": {
+        "license": APACHE_RLE,
+        "files": ["LICENSE.txt"],
+        "holders": ["Apple Inc. and the Swift project authors"],
+    },
     "swift-certificates": {"license": APACHE, "files": ["LICENSE.txt", "NOTICE.txt"], "copied": [MUSL]},
-    "swift-collections": {"license": APACHE_RLE, "files": ["LICENSE.txt"]},
+    "swift-collections": {
+        "license": APACHE_RLE,
+        "files": ["LICENSE.txt"],
+        "holders": ["Apple Inc. and the Swift project authors"],
+    },
     "swift-crypto": {
         "license": APACHE,
         "files": ["LICENSE.txt", "NOTICE.txt"],
@@ -129,6 +156,7 @@ PACKAGES = {
                 "why": "NOTICE.txt credits cpp_magic.h, in CNIOAtomics, to uSHET under the MIT License, but"
                 " neither the checkout nor cpp_magic.h has that license's text.",
                 "file": "uSHET-cpp_magic.txt",
+                "license": MIT,
                 "source": "the uSHET Library part of"
                 " https://github.com/18sg/uSHET/blob/c09e0acafd86720efe42dc15c63e0cc228244c32/LICENSE",
             }
@@ -140,7 +168,11 @@ PACKAGES = {
         "files": ["LICENSE.txt", "NOTICE.txt"],
         "boringssl": "Sources/CNIOBoringSSL",
     },
-    "swift-system": {"license": APACHE_RLE, "files": ["LICENSE.txt"]},
+    "swift-system": {
+        "license": APACHE_RLE,
+        "files": ["LICENSE.txt"],
+        "holders": ["Apple Inc. and the Swift System project authors"],
+    },
     # Only the app uses Sparkle. Its LICENSE also holds the licenses of the code it includes from
     # other projects, such as bsdiff and sais-lite.
     "sparkle": {"license": MIT, "files": ["LICENSE"]},
@@ -187,13 +219,55 @@ NUGET_LEFT_OUT = {
 }
 
 # The runtimes that Reqly for Windows' installer puts beside Reqly.exe, at the versions that
-# windows/scripts/package.ps1 checks it carries. Swift's Foundation carries ICU in _FoundationICU.dll:
-# at the Swift release's tag, swift-foundation-icu's icuSources/include/_foundation_unicode/uvernum.h
-# says which version. Reqly reads XML with its own code, so it doesn't carry FoundationXML.dll, or the
-# libxml2 inside it.
+# windows/scripts/package.ps1 checks it carries, and that Reqly for Linux links into its program,
+# at the versions linux/scripts/package.sh checks its toolchain has. Swift's version is each app's
+# own, the toolchain that builds it. Swift's Foundation carries ICU, in _FoundationICU.dll on
+# Windows: at the Swift release's tag, swift-foundation-icu's
+# icuSources/include/_foundation_unicode/uvernum.h says which version. Reqly reads XML with its own
+# code, so it doesn't carry FoundationXML, or the libxml2 inside it.
 DOTNET = "10.0.12"
-SWIFT = "6.4.0"
+WINDOWS_SWIFT = "6.4.0"
+LINUX_SWIFT = "6.4.1"
 ICU = "76.1"
+
+
+def swift_runtime(version, about):
+    """Swift's runtime at `version`, with what an app says it carries."""
+    return {
+        "name": "Swift",
+        "version": version,
+        "url": "https://www.swift.org",
+        "license": APACHE_RLE,
+        "about": ("Swift's runtime", about),
+        "holders": ["Apple Inc. and the Swift project authors"],
+        "texts": [
+            {
+                "title": "LICENSE.txt",
+                "file": f"swift-{version}-LICENSE.txt",
+                "source": f"https://github.com/swiftlang/swift/blob/swift-{version}-RELEASE/LICENSE.txt",
+            },
+            {
+                "title": "swift-foundation's NOTICE.txt",
+                "file": f"swift-foundation-{version}-NOTICE.txt",
+                "source": f"https://github.com/swiftlang/swift-foundation/blob/swift-{version}-RELEASE/NOTICE.txt",
+            },
+        ],
+    }
+
+
+ICU_RUNTIME = {
+    "name": "ICU",
+    "version": ICU,
+    "url": "https://icu.unicode.org",
+    "license": UNICODE_V3,
+    "texts": [
+        {
+            "title": "LICENSE",
+            "file": f"icu-{ICU}-LICENSE.txt",
+            "source": f"https://github.com/unicode-org/icu/blob/release-{ICU.replace('.', '-')}/LICENSE",
+        }
+    ],
+}
 # Each runtime's license and notices, saved in tools/licenses, and where they come from.
 RUNTIMES = [
     {
@@ -211,44 +285,26 @@ RUNTIMES = [
             for title in ("LICENSE.TXT", "THIRD-PARTY-NOTICES.TXT")
         ],
     },
-    {
-        "name": "Swift",
-        "version": SWIFT,
-        "url": "https://www.swift.org",
-        "license": APACHE_RLE,
-        "about": (
-            "Swift's runtime",
-            "Reqly for Windows carries Swift's runtime, from the Swift project: the standard library, from"
-            " swift and swift-experimental-string-processing, Dispatch, from swift-corelibs-libdispatch, and"
-            " Foundation, from swift-corelibs-foundation, swift-foundation and swift-foundation-icu. Each is"
-            " under the license in LICENSE.txt. Foundation also carries ICU, which this list has on its own.",
-        ),
-        "texts": [
-            {
-                "title": "LICENSE.txt",
-                "file": f"swift-{SWIFT}-LICENSE.txt",
-                "source": f"https://github.com/swiftlang/swift/blob/swift-{SWIFT}-RELEASE/LICENSE.txt",
-            },
-            {
-                "title": "swift-foundation's NOTICE.txt",
-                "file": f"swift-foundation-{SWIFT}-NOTICE.txt",
-                "source": f"https://github.com/swiftlang/swift-foundation/blob/swift-{SWIFT}-RELEASE/NOTICE.txt",
-            },
-        ],
-    },
-    {
-        "name": "ICU",
-        "version": ICU,
-        "url": "https://icu.unicode.org",
-        "license": UNICODE_V3,
-        "texts": [
-            {
-                "title": "LICENSE",
-                "file": f"icu-{ICU}-LICENSE.txt",
-                "source": f"https://github.com/unicode-org/icu/blob/release-{ICU.replace('.', '-')}/LICENSE",
-            }
-        ],
-    },
+    swift_runtime(
+        WINDOWS_SWIFT,
+        "Reqly for Windows carries Swift's runtime, from the Swift project: the standard library, from"
+        " swift and swift-experimental-string-processing, Dispatch, from swift-corelibs-libdispatch, and"
+        " Foundation, from swift-corelibs-foundation, swift-foundation and swift-foundation-icu. Each is"
+        " under the license in LICENSE.txt. Foundation also carries ICU, which this list has on its own.",
+    ),
+    ICU_RUNTIME,
+]
+LINUX_RUNTIMES = [
+    swift_runtime(
+        LINUX_SWIFT,
+        "Reqly for Linux carries Swift's runtime, from the Swift project, linked into its program: the"
+        " standard library, from swift and swift-experimental-string-processing, Dispatch, with"
+        " BlocksRuntime, from swift-corelibs-libdispatch, and Foundation, from swift-corelibs-foundation,"
+        " swift-foundation and swift-foundation-icu. Beside the program is Swift's backtracer,"
+        " swift-backtrace, from swift, which writes a report when Reqly crashes. Each is under the license"
+        " in LICENSE.txt. Foundation also carries ICU, which this list has on its own.",
+    ),
+    ICU_RUNTIME,
 ]
 
 # The licenses BoringSSL's files carry: how each one's notice starts and ends.
@@ -652,10 +708,10 @@ def nuget_packages(warnings):
     return listed
 
 
-def runtimes(warnings):
-    """The runtimes that Reqly for Windows' installer puts beside it: .NET, and Swift's, with ICU."""
+def runtimes(specs, warnings):
+    """The runtimes an app carries, from `specs`: for Windows, .NET, and Swift's, with ICU."""
     listed = []
-    for spec in RUNTIMES:
+    for spec in specs:
         notices = [{"title": spec["about"][0], "text": spec["about"][1]}] if "about" in spec else []
         texts = [
             extra_text(
@@ -716,14 +772,230 @@ def windows_list(arguments, warnings):
     windows_patches(packages)
     packages += [quickjs(), zlib(), brotli(), sqlite()]
     packages += nuget_packages(warnings)
-    packages += runtimes(warnings)
+    packages += runtimes(RUNTIMES, warnings)
     return packages
 
 
-def write(path, packages, checking):
-    """Writes the list, or with `checking`, says whether the file already has it. True if it's up to date."""
-    packages.sort(key=lambda package: package["name"].lower())
-    output = json.dumps({"packages": packages}, indent=2, ensure_ascii=False) + "\n"
+def linux_list(arguments, warnings):
+    """The open-source code inside Reqly for Linux: ReqlyKit's packages, QuickJS-ng, Brotli's decoder, and
+    Swift's runtime, with ICU, linked into its program, with Swift's backtracer beside it."""
+    states = {key: pin["state"] for key, pin in pins(RESOLVED).items()}
+    linux_resolved = pins(LINUX_RESOLVED)
+    if {key: pin["state"] for key, pin in linux_resolved.items()} != states:
+        raise Problem("ReqlyKit and linux/ resolve different packages. Resolve both again.")
+    packages = [package(identity, pin, arguments.checkouts, warnings) for identity, pin in linux_resolved.items()]
+    packages += [quickjs(), brotli()]
+    packages += runtimes(LINUX_RUNTIMES, warnings)
+    return packages
+
+
+# Debian's short names for the licenses, as its machine-readable copyright format has them, or SPDX's
+# where it has none. Swift's Runtime Library Exception is SPDX's Swift-exception.
+DEP5_NAMES = {
+    MIT: "Expat",
+    APACHE: "Apache-2.0",
+    APACHE_RLE: "Apache-2.0 with Swift exception",
+    UNICODE_V3: "Unicode-3.0",
+    # The licenses of BoringSSL's files.
+    "isc": "ISC",
+    "openssl": "OpenSSL",
+    "apache": "Apache-2.0",
+}
+# What the copyright file's paths are for what isn't a package SwiftPM checks out: Reqly's own code, and
+# Swift's toolchain, as swift:6.4.1-noble has it under /usr.
+DEP5_FILES = {
+    "QuickJS-ng": "core/Sources/CQuickJS/*",
+    "Brotli": "core/Sources/CBrotliBundled/*",
+    "Swift": "usr/lib/swift_static/* usr/libexec/swift/linux/swift-backtrace-static",
+    "ICU": "usr/lib/swift_static/linux/lib_FoundationICU.a",
+}
+# Where Swift's Runtime Library Exception starts, after the Apache License 2.0, and ends.
+RUNTIME_EXCEPTION = (r"^As an exception, if you use this Software", r"4\(d\) of the License\.$")
+# The notices whose text is a license paragraph of its own, so it's there once.
+DEP5_LICENSE_NOTICES = {"BoringSSL's LICENSE": "OpenSSL", UNICODE["title"]: "Unicode-3.0"}
+# The rule for Reqly's name and icon, in the words the Mac's and Windows' About have, as TRADEMARKS.md says.
+TRADEMARK = "Reqly-trademark"
+TRADEMARK_RULE = "The Reqly name, icon and wordmark aren't covered by the license."
+TRADEMARK_TEXT = (
+    f"{TRADEMARK_RULE} The Reqly Authors reserve them, so people can always tell the official Reqly apart from"
+    " other versions. Reqly's TRADEMARKS.md says what you're welcome to do with them:"
+    " https://github.com/parsamlm/reqly/blob/main/TRADEMARKS.md"
+)
+# The order of the licenses' own paragraphs, at the end.
+DEP5_LICENSE_ORDER = ["Expat", "Apache-2.0", DEP5_NAMES[APACHE_RLE], "ISC", "OpenSSL", "Unicode-3.0", TRADEMARK]
+
+
+def prose(text):
+    """Sentences of the script's own, wrapped as the file's other lines are."""
+    return textwrap.fill(" ".join(text.split()), width=99)
+
+
+def dep5_field(name, value):
+    """A field, its first line after the name and the others indented, with "." for a blank line."""
+    first, *rest = value.split("\n")
+    return "\n".join([f"{name}: {first}".rstrip()] + [f" {line}" if line.strip() else " ." for line in rest])
+
+
+def same_words(texts, what):
+    """The one text that `texts` all have, compared by their words, or a Problem if they differ."""
+    worded = {" ".join(text.split()): text for text in texts}
+    if len(worded) != 1:
+        raise Problem(f"The packages word {what} differently. Check them, then update the copyright writer.")
+    return next(iter(worded.values()))
+
+
+def license_file(spec):
+    """The title of the notice that is a package's or a runtime's own license."""
+    if "files" in spec:
+        return spec["files"][0]
+    if "texts" in spec:
+        return spec["texts"][0]["title"]
+    return "LICENSE"
+
+
+def license_of_notice(package, spec, notice):
+    """The Debian names of the licenses a notice gives, or [] for one that gives none, such as a NOTICE."""
+    title, text = notice["title"], notice["text"]
+    if title == license_file(spec):
+        return [DEP5_NAMES[package["license"]]]
+    parts = spec.get("copied", []) + spec.get("missing", [])
+    part = next((part for part in parts if part["title"] == title), None)
+    if part:
+        return [DEP5_NAMES[part["license"]]]
+    if title == "BoringSSL":
+        return [DEP5_NAMES[kind] for kind, introduction in BORINGSSL_INTRODUCTIONS.items() if introduction in text]
+    if title == "BoringSSL's LICENSE":
+        return ["OpenSSL"]
+    if title == "fiat-crypto's LICENSE":
+        return ["Expat"] if "Permission is hereby granted, free of charge" in " ".join(text.split()) else ["Apache-2.0"]
+    return []
+
+
+def copyright_file(packages):
+    """Reqly for Linux's copyright file, in Debian's machine-readable format: Reqly's code, its icon, and each
+    package and runtime in the list, with each license once at the end."""
+    specs = dict(PACKAGES)
+    specs.update({"quickjs-ng": {"copied": [UNICODE, ATOMICS]}, "brotli": {}})
+    specs.update({runtime["name"].lower(): runtime for runtime in LINUX_RUNTIMES})
+    reqly = tidy(read(REQLY_LICENSE)).split("\n")
+    reqly_copyright = next(line for line in reqly if line.startswith("Copyright"))
+    expat = tidy("\n".join(reqly[reqly.index(reqly_copyright) + 1 :]))
+    check_license("Reqly", MIT, expat)
+
+    licenses = {
+        "Expat": [expat],
+        "Apache-2.0": ["On Debian systems, the Apache License 2.0 is in /usr/share/common-licenses/Apache-2.0."],
+        TRADEMARK: [prose(TRADEMARK_TEXT)],
+    }
+    paragraphs = [
+        "\n".join(
+            [
+                "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/",
+                "Upstream-Name: Reqly",
+                "Upstream-Contact: https://github.com/parsamlm/reqly/issues",
+                "Source: https://github.com/parsamlm/reqly",
+                dep5_field(
+                    "Comment",
+                    prose(
+                        "Reqly for Linux is built from Reqly's repository, with the packages SwiftPM checks out"
+                        " for it into linux/.build/checkouts, and with Swift's toolchain, whose runtime is linked"
+                        " into usr/lib/reqly/reqly and whose backtracer is usr/lib/reqly/swift-backtrace. The"
+                        " paths below are theirs: the toolchain's are as Swift's images have it, under /usr."
+                        " usr/share/reqly/acknowledgements.json has the same licenses and notices. This file is"
+                        " written by tools/acknowledgements.py."
+                    ),
+                ),
+            ]
+        ),
+        "\n".join(
+            [
+                "Files: *",
+                f"Copyright: {reqly_copyright}",
+                "License: Expat",
+                dep5_field("Comment", TRADEMARK_RULE),
+            ]
+        ),
+        "\n".join(["Files: linux/packaging/icons/*", f"Copyright: {reqly_copyright}", f"License: {TRADEMARK}"]),
+    ]
+    # The runtimes go last, in their own order: a file matches the last paragraph whose paths it's in, and
+    # ICU is a file of Swift's toolchain.
+    runtimes_order = [runtime["name"] for runtime in LINUX_RUNTIMES]
+
+    def place(package):
+        name = package["name"]
+        return (runtimes_order.index(name) if name in runtimes_order else -1, name.lower())
+
+    for package in sorted(packages, key=place):
+        spec = specs[package["name"].lower()]
+        names = [DEP5_NAMES[package["license"]]]
+        holders = list(spec.get("holders", []))
+        comments = []
+        for notice in package["notices"]:
+            for name in license_of_notice(package, spec, notice):
+                if name not in names:
+                    names.append(name)
+            for line in notice["text"].split("\n"):
+                line = " ".join(line.split())
+                if line.startswith("Copyright") and "[yyyy]" not in line and line not in holders:
+                    holders.append(line)
+            kept = DEP5_LICENSE_NOTICES.get(notice["title"])
+            if kept:
+                licenses.setdefault(kept, []).append(notice["text"])
+            elif notice["title"] == license_file(spec) and package["license"] == APACHE:
+                pass  # The Apache License 2.0 itself, which Debian has in common-licenses.
+            elif notice["title"] == license_file(spec) and package["license"] == APACHE_RLE:
+                # The same, with the exception after it.
+                origin = f"{package['name']}'s {notice['title']}"
+                exception = cut(notice["text"], *RUNTIME_EXCEPTION, origin)
+                licenses.setdefault(DEP5_NAMES[APACHE_RLE], []).append(exception)
+            else:
+                comments.append(f"{notice['title']}:\n\n{notice['text']}")
+            if notice["title"] == "BoringSSL" and BORINGSSL_INTRODUCTIONS["isc"] in notice["text"]:
+                origin = f"{package['name']}'s BoringSSL notice"
+                licenses.setdefault("ISC", []).append(cut(notice["text"], *BORINGSSL_LICENSES["isc"], origin))
+        if not holders:
+            raise Problem(f"{package['name']}'s texts name no one who holds its copyright. Add its holders.")
+        where = DEP5_FILES.get(package["name"], f"linux/.build/checkouts/{package['name']}/*")
+        carried = (
+            "linked into usr/lib/reqly/reqly"
+            if package["name"] != "Swift"
+            else "linked into usr/lib/reqly/reqly, with its backtracer as usr/lib/reqly/swift-backtrace"
+        )
+        about = prose(f"{package['name']} {package['version']}, from {package['url']}, {carried}.")
+        paragraphs.append(
+            "\n".join(
+                [
+                    f"Files: {where}",
+                    dep5_field("Copyright", "\n".join(holders)),
+                    f"License: {' and '.join(names)}",
+                    dep5_field("Comment", "\n\n".join([about] + comments)),
+                ]
+            )
+        )
+
+    used = set()
+    for paragraph in paragraphs:
+        for line in paragraph.split("\n"):
+            if line.startswith("License: "):
+                used.update(line[len("License: ") :].split(" and "))
+    unknown = sorted((used - set(licenses)) | (used - set(DEP5_LICENSE_ORDER)))
+    if unknown:
+        raise Problem(f"The copyright file names {', '.join(unknown)}, which the writer has no text for. Add it.")
+    for name in DEP5_LICENSE_ORDER:
+        if name not in used:
+            continue
+        texts = licenses[name]
+        if name == DEP5_NAMES[APACHE_RLE]:
+            exception = same_words(texts, "the Runtime Library Exception")
+            heading = "Runtime Library Exception to the Apache 2.0 License:"
+            texts = [f"{licenses['Apache-2.0'][0]}\n\n{heading}\n\n{exception}"]
+        paragraphs.append(dep5_field("License", f"{name}\n" + same_words(texts, f"the {name} license")))
+    return "\n\n".join(paragraphs) + "\n"
+
+
+def write_text(path, output, checking, what):
+    """Writes `output` to `path`, or with `checking`, says whether the file already has it. True if it's up to
+    date."""
     relative = os.path.relpath(path, ROOT)
     current = read(path) if os.path.exists(path) else None
     if checking:
@@ -734,10 +1006,20 @@ def write(path, packages, checking):
     elif current != output:
         with open(path, "w", encoding="utf-8") as f:
             f.write(output)
-        print(f"Wrote {relative}, with {len(packages)} packages.")
+        print(f"Wrote {relative}, with {what}.")
     else:
         print(f"{relative} was already up to date.")
     return True
+
+
+def write(path, packages, checking):
+    """Writes the list, or with `checking`, says whether the file already has it. True if it's up to date."""
+    packages.sort(key=lambda package: package["name"].lower())
+    output = json.dumps({"packages": packages}, indent=2, ensure_ascii=False) + "\n"
+    ok = write_text(path, output, checking, f"{len(packages)} packages")
+    if path == LINUX_OUTPUT:
+        ok = write_text(LINUX_COPYRIGHT, copyright_file(packages), checking, "the same packages") and ok
+    return ok
 
 
 def main():
@@ -754,7 +1036,10 @@ def main():
         " (default: the newest Reqly folder in Xcode's DerivedData)",
     )
     parser.add_argument(
-        "--app", choices=["mac", "windows", "both"], default="both", help="which app's list to write (default: both)"
+        "--app",
+        choices=["mac", "windows", "linux", "all"],
+        default="all",
+        help="which app's list to write (default: all)",
     )
     parser.add_argument("--check", action="store_true", help="only check that the files are up to date")
     arguments = parser.parse_args()
@@ -763,22 +1048,27 @@ def main():
     lists = []
     try:
         check_c_targets()
-        if arguments.app in ("mac", "both"):
+        if arguments.app in ("mac", "all"):
             lists.append((OUTPUT, mac_list(arguments, warnings)))
-        if arguments.app in ("windows", "both"):
+        if arguments.app in ("windows", "all"):
             lists.append((WINDOWS_OUTPUT, windows_list(arguments, warnings)))
+        if arguments.app in ("linux", "all"):
+            lists.append((LINUX_OUTPUT, linux_list(arguments, warnings)))
     except (Problem, OSError, subprocess.CalledProcessError) as error:
         sys.exit(f"error: {error}")
-    # Only with both lists is it clear that no package needs a text.
-    if arguments.app == "both" and os.path.isdir(EXTRA_TEXTS):
+    # Only with every app's list is it clear that no package needs a text.
+    if arguments.app == "all" and os.path.isdir(EXTRA_TEXTS):
         for filename in sorted(set(os.listdir(EXTRA_TEXTS)) - needed_texts):
             if not filename.startswith("."):
                 warnings.append(f"No package needs tools/licenses/{filename} anymore, so it can go.")
 
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
-    if not all([write(path, packages, arguments.check) for path, packages in lists]):
-        sys.exit(1)
+    try:
+        if not all([write(path, packages, arguments.check) for path, packages in lists]):
+            sys.exit(1)
+    except Problem as error:
+        sys.exit(f"error: {error}")
 
 
 if __name__ == "__main__":
