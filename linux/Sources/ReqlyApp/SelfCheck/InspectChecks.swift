@@ -297,6 +297,7 @@ extension SelfCheck {
                 try await self.checkTheNames(ids)
                 try await self.checkThePageKeys(ids)
                 try await self.checkTheFocusAsPanesChange(ids)
+                try await self.checkTheFocusAsOnlyTheWindowsBreakpointsChange(ids)
                 try await self.checkTabAfterClear(ids)
             }
         } catch {
@@ -685,6 +686,93 @@ extension SelfCheck {
         await settle()
         try await resize(to: 1280)
         note("the focus as the panes change: \(seen.joined(separator: "; "))")
+    }
+
+    /// A row, and then the search's field, keep the keyboard's focus as only the window's
+    /// breakpoints change, where no pane folds, though libadwaita hides all the window holds for
+    /// that frame: beside the details, with the text at 0.8, from 1180 pixels to 1080, past 1400 sp,
+    /// and back; and with the list showing, the sidebar folded away, from 700 pixels to 620, past
+    /// 640 sp, and back. They still have it half a second later. The field's cursor doesn't blink
+    /// meanwhile, as GNOME can have it, so each size settles sooner than after 5 s of its frames.
+    private func checkTheFocusAsOnlyTheWindowsBreakpointsChange(_ ids: [ExchangeID]) async throws {
+        let window = window
+        let search = window.search
+        let settings = gtk_settings_get_default()
+        set(raw(settings), "gtk-cursor-blink", .bool(false))
+        defer {
+            gtk_settings_reset_property(settings, "gtk-xft-dpi")
+            gtk_settings_reset_property(settings, "gtk-cursor-blink")
+        }
+        let names = [(window.listNarrows, "1400 sp"), (window.sidebarFolds, "760 sp"), (window.columnsGo, "640 sp")]
+        let current = {
+            let breakpoint = adw_application_window_get_current_breakpoint(cast(window.window))
+            return names.first { $0.0 == breakpoint }?.1 ?? "none"
+        }
+        let rowFocused = {
+            window.list.rowWidget(of: ids[0]).map { row in self.focusWidget.map { window.isInside($0, row) } } == true
+        }
+        let fieldFocused = { self.focusWidget.map { window.isInside($0, search.entry) } == true }
+        var moves: [String] = []
+        let watch = connect(window.window, "notify::focus-widget") { [weak self] in
+            guard let self else { return }
+            moves.append("\(self.focusType) in the \(self.pane(of: self.focusWidget))")
+        }
+        defer { g_signal_handler_disconnect(raw(window.window), watch) }
+        typealias Width = (pixels: Int32, breakpoint: String)
+        let layouts: [(text: Double, place: String, widths: [Width])] = [
+            (0.8, "beside the details, the text at 0.8", [(1180, "none"), (1080, "1400 sp"), (1180, "none")]),
+            (1, "the list showing, the sidebar folded away", [(700, "760 sp"), (620, "640 sp"), (700, "760 sp")]),
+        ]
+        var seen: [String] = []
+        for layout in layouts {
+            let place = layout.place
+            for (name, isField) in [("a row", false), ("the search's field", true)] {
+                let hasIt = isField ? fieldFocused : rowFocused
+                let first = layout.widths[0]
+                try await resizeWindow(window.window, to: first.pixels, text: layout.text)
+                if window.sidebarIsOver {
+                    adw_overlay_split_view_set_show_sidebar(window.outer, 0)
+                    await settle()
+                }
+                try await focusRow(ids[0])
+                if isField {
+                    search.open()
+                    gtk_widget_grab_focus(search.entry)
+                    try await until("the search's field to show, with the focus", seconds: 3) {
+                        gtk_widget_get_mapped(search.entry) != 0 && fieldFocused()
+                    }
+                }
+                await settle()
+                try require(
+                    current() == first.breakpoint && !window.detailsAreOver && !window.sidebarIsOver,
+                    "at \(first.pixels) px, \(place), the window's breakpoint is \(current()), not "
+                        + "\(first.breakpoint), or the details or the sidebar are over the list")
+                for shown in layout.widths.dropFirst() {
+                    moves = []
+                    try await resizeWindow(window.window, to: shown.pixels, text: layout.text)
+                    try require(
+                        current() == shown.breakpoint,
+                        "at \(shown.pixels) px, \(place), the window's breakpoint is \(current()), not "
+                            + "\(shown.breakpoint)")
+                    try require(
+                        hasIt(),
+                        "at \(shown.pixels) px, \(place), the \(focusType) in the \(pane(of: focusWidget)) has the "
+                            + "focus, not \(name): \(moves)")
+                    try await Task.sleep(for: .milliseconds(500))
+                    try require(
+                        hasIt(),
+                        "500 ms on at \(shown.pixels) px, \(place), the \(focusType) in the \(pane(of: focusWidget)) "
+                            + "has the focus, not \(name): \(moves)")
+                }
+                search.close()
+                await settle()
+            }
+            seen.append("\(place), at \(layout.widths.map { String($0.pixels) }.joined(separator: ", ")) px")
+        }
+        try await resizeWindow(window.window, to: 1280)
+        note(
+            "the focus as only the window's breakpoints change: a row and the search's field kept it "
+                + seen.joined(separator: "; "))
     }
 
     /// Beside the list, at 1280 pixels with the sidebar hidden and the text at three quarters, the

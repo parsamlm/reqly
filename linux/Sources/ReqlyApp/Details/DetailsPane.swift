@@ -176,7 +176,7 @@ final class DetailsPane {
     private var tabMoves = 0
     /// Give the focus back to the widget in the pane that had it, rather than a tab, as the tabs
     /// move, and to the one that had it, a tab too, as the window's own breakpoints change: see
-    /// tabsMoved() and keepFocus(in:).
+    /// tabsMoved(), keepFocus(in:) and keepFocus(with:).
     private var keptFocus: [BreakpointFocus] = []
     /// What the pane hears from its session and HTTPS, until it goes, as a composer's does before
     /// the live session.
@@ -1148,28 +1148,33 @@ final class DetailsPane {
 
     /// As `window`'s own breakpoints change, the focus in the pane goes back to its widget too, as
     /// when the tabs move: the window's breakpoint bin hides all it holds for that frame, the pane
-    /// with it. So does a focus on the chosen tab, unless the tabs moved as the pane was laid out
-    /// for the window's change, just before it, as tabsMoved() has that one. Where the change folds
-    /// the pane away, as when a composer's response goes under its request, the widget doesn't
-    /// show, and what leaving it does happens once the window shows again.
+    /// with it. So does a focus on the chosen tab. A tab that hid as the tabs moved, as the pane
+    /// was laid out for the window's change, just before it, doesn't show in the next frame
+    /// either, and tabsMoved() gives the focus to the one that shows. Where the change folds the
+    /// pane away, as when a composer's response goes under its request, the widget doesn't show,
+    /// and what leaving it does happens once the window shows again.
     func keepFocus(in window: Widget) {
-        guard let bin = BreakpointFocus.bin(of: window) else { return }
-        keepFocus(through: bin) { [weak self] focus in
-            guard let self else { return false }
-            return !(Self.isInside(focus, switcher) && gtk_widget_get_visible(switcher) == 0)
-                && !(Self.isInside(focus, switcherBar) && adw_view_switcher_bar_get_reveal(cast(switcherBar)) == 0)
-        }
+        let pane = widget
+        guard let kept = BreakpointFocus(window: window, keeps: { Self.isInside($0, pane) }) else { return }
+        keepFocus(with: kept)
     }
 
     /// Gives the focus in the pane back to its widget, for which `keeps` is true, as `bin`'s
-    /// breakpoint changes. What the comment field, the paused editor and a live page do as the
-    /// focus leaves them waits while their widget waits to have the focus back, and happens once
-    /// each wait has ended, if the focus didn't come back.
+    /// breakpoint changes.
     private func keepFocus(through bin: Widget, keeps: @escaping (Widget) -> Bool) {
-        let kept = BreakpointFocus(bin) { [weak self] focus in
-            guard let self else { return false }
-            return Self.isInside(focus, widget) && keeps(focus)
-        }
+        keepFocus(
+            with: BreakpointFocus(bin) { [weak self] focus in
+                guard let self else { return false }
+                return Self.isInside(focus, widget) && keeps(focus)
+            })
+    }
+
+    /// What the comment field, the paused editor and a live page do as the focus leaves them waits
+    /// while `kept`, which watches the pane's breakpoint bin or its window's, waits to give their
+    /// widget the focus back, and happens once each wait has ended, if the focus didn't come back.
+    /// The live window gives the pane its own, which keeps a focus anywhere in the window, so that
+    /// no second keeper of the window's takes the focus GTK moves meanwhile for its own.
+    func keepFocus(with kept: BreakpointFocus) {
         kept.onEnd = { [weak self] in
             guard let self else { return }
             if commentLeftAsTabsMoved {
@@ -1188,8 +1193,9 @@ final class DetailsPane {
         keptFocus.contains { $0.keeps(in: ancestor) }
     }
 
-    /// The tab that's on among `tabs`, the button that takes the focus and shows checked.
-    private static func chosenTab(in tabs: Widget) -> Widget? {
+    /// The tab that's on among `tabs`, the button that takes the focus and shows checked, if it
+    /// shows.
+    static func chosenTab(in tabs: Widget) -> Widget? {
         var child = gtk_widget_get_first_child(tabs)
         while let widget = child {
             let isChecked = gtk_widget_get_state_flags(widget).rawValue & GTK_STATE_FLAG_CHECKED.rawValue != 0

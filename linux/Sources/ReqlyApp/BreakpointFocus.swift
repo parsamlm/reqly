@@ -17,8 +17,14 @@ import GtkBinding
 /// holds and the window is laid out, if it shows then, and if you haven't pressed a key or clicked
 /// meanwhile. If the bin still hides what it holds in that frame, the wait ends half a second
 /// later. The widget is held weakly till then, and has the focus as the window gives it, without
-/// selecting the text of a field or a label, as grabbing it would. A widget whose focus controller
-/// hears it leave meanwhile can ask ``keeps(in:)`` whether it comes back, and wait for ``onEnd``.
+/// selecting the text of a field or a label, as grabbing it would; or, if it doesn't show then,
+/// the one a keeper may give in its place, such as the tab that shows for one that hid. A widget
+/// whose focus controller hears it leave meanwhile can ask ``keeps(in:)`` whether it comes back,
+/// and wait for ``onEnd``.
+///
+/// GTK takes the window's default widget away too, as the frame ends, when it's in what the bin
+/// hides, and never gives it back, so Enter in a field that activates it would do nothing: the
+/// window has it again in the next frame, unless it has another by then.
 @MainActor
 final class BreakpointFocus {
     /// Runs as a wait for the bin to show what it holds again ends, whether the focus went back or
@@ -26,6 +32,9 @@ final class BreakpointFocus {
     var onEnd: (() -> Void)?
     private let bin: Widget
     private let keeps: (Widget) -> Bool
+    /// The widget that has the focus in place of the kept one, when that one doesn't show once the
+    /// bin shows what it holds again.
+    private let instead: ((Widget) -> Widget?)?
     /// The widget that has the focus again once the bin shows what it holds.
     private var kept: WeakWidget?
     /// How many times the bin's breakpoint changed, so a wait ends once it changes again.
@@ -34,19 +43,32 @@ final class BreakpointFocus {
     private var counter: OpaquePointer?
     private var inputs = 0
 
-    /// Watches `bin`, an AdwBreakpointBin, keeping a focus in it for which `keeps` is true.
-    init(_ bin: Widget, keeps: @escaping (Widget) -> Bool = { _ in true }) {
+    /// Watches `bin`, an AdwBreakpointBin, keeping a focus in it for which `keeps` is true, and
+    /// giving it, when the widget that had it doesn't show once the bin shows what it holds again,
+    /// to the one `instead` gives for that widget, if any.
+    init(
+        _ bin: Widget, keeps: @escaping (Widget) -> Bool = { _ in true }, instead: ((Widget) -> Widget?)? = nil
+    ) {
         self.bin = bin
         self.keeps = keeps
+        self.instead = instead
         connect(bin, "notify::current-breakpoint") { [weak self] in self?.changed() }
     }
 
     /// Watches the breakpoint bin `window`, an AdwApplicationWindow or an AdwWindow, holds its
     /// content in, whose breakpoints are the window's, keeping a focus in it for which `keeps` is
-    /// true; or none, for a window without one.
-    convenience init?(window: Widget, keeps: @escaping (Widget) -> Bool = { _ in true }) {
+    /// true, as ``init(_:keeps:instead:)`` does; or none, for a window without one.
+    convenience init?(
+        window: Widget, keeps: @escaping (Widget) -> Bool = { _ in true }, instead: ((Widget) -> Widget?)? = nil
+    ) {
         guard let bin = Self.bin(of: window) else { return nil }
-        self.init(bin, keeps: keeps)
+        self.init(bin, keeps: keeps, instead: instead)
+    }
+
+    /// A wait's counter of key presses and clicks goes too, as the window may have gone during the
+    /// wait, which took it away without ending the wait.
+    isolated deinit {
+        stopWaiting()
     }
 
     /// The breakpoint bin libadwaita holds `window`'s content in, on 1.5, 1.7 and 1.9 alike.
@@ -75,6 +97,7 @@ final class BreakpointFocus {
     /// changes again before then, the one that had it first, unless you've since moved it.
     private func changed() {
         changes += 1
+        keepDefault()
         var earlier: Widget?
         if inputs == 0 {
             kept?.with { earlier = $0 }
@@ -132,14 +155,37 @@ final class BreakpointFocus {
             guard let self, changes == change else { return }
             if inputs == 0, let root = gtk_widget_get_root(bin) {
                 kept?.with { kept in
-                    if gtk_root_get_focus(root) != kept, gtk_widget_get_mapped(kept) != 0 {
-                        gtk_root_set_focus(root, kept)
+                    let widget = gtk_widget_get_mapped(kept) != 0 ? kept : instead?(kept)
+                    if let widget, gtk_root_get_focus(root) != widget, gtk_widget_get_mapped(widget) != 0 {
+                        gtk_root_set_focus(root, widget)
                     }
                 }
             }
             end()
         }
         gdk_frame_clock_request_phase(clock, GDK_FRAME_CLOCK_PHASE_LAYOUT)
+    }
+
+    /// As the bin hides what it holds, the window's default widget, if it's in the bin, is the
+    /// window's again in the next frame, after GTK has taken it away as this one ended, unless the
+    /// window has another by then or the widget has left it.
+    private func keepDefault() {
+        guard gtk_widget_get_mapped(bin) != 0, let held = adw_breakpoint_bin_get_child(cast(bin)),
+            gtk_widget_get_child_visible(held) == 0, let root = gtk_widget_get_root(bin),
+            g_type_check_instance_is_a(cast(root), gtk_window_get_type()) != 0,
+            let widget = gtk_window_get_default_widget(cast(root)), gtk_widget_is_ancestor(widget, bin) != 0
+        else { return }
+        let kept = WeakWidget(widget)
+        tick(bin) { [weak self] in
+            guard let self, let root = gtk_widget_get_root(bin), gtk_window_get_default_widget(cast(root)) == nil
+            else { return false }
+            kept.with { widget in
+                if gtk_widget_get_root(widget) == root {
+                    gtk_window_set_default_widget(cast(root), widget)
+                }
+            }
+            return false
+        }
     }
 
     /// Counts your key presses, but for Shift, Ctrl and the like on their own, and your clicks, in

@@ -299,9 +299,17 @@ extension SelfCheck {
 
     /// Allow Devices on This Network keeps the keyboard's focus as the window narrows to 520
     /// pixels, past 550 sp, and widens back to 880, as the window's breakpoint hides all it holds
-    /// for a frame.
+    /// for a frame. On each page, a focus on its tab goes to its tab where the tabs are now, at the
+    /// bottom at 520 pixels and back in the header bar at 880, rather than to a page's widget, or
+    /// to whichever tab libadwaita gives it to, as it gives the focus to the window's first widget
+    /// and moves it on as GTK asked meanwhile: on 1.5, to Android Emulators' tab, the second.
     private func checkDevicesFocusAsItNarrows() async throws {
         let devices = try await openDevicesWindow()
+        devices.pausesRefresh = true
+        defer {
+            devices.pausesRefresh = false
+            devices.present(on: .phones)
+        }
         let phones = devices.phones
         let focus = { gtk_root_get_focus(cast(devices.window)) }
         try await resizeWindow(devices.window, to: 880)
@@ -321,9 +329,37 @@ extension SelfCheck {
                 "at \(pixels) pixels, the \(now.map { typeName(raw($0)) } ?? "nothing") has the focus, not Allow "
                     + "Devices on This Network")
         }
+
+        let pages: [(String, DevicesWindow.Page)] = [
+            ("Android Emulators' tab", .emulators), ("Phones and Tablets' tab", .phones),
+        ]
+        for (name, page) in pages {
+            devices.present(on: page)
+            await settle(devices.window)
+            let tab = try present(DetailsPane.chosenTab(in: devices.switcher), "the header bar shows no chosen tab")
+            gtk_widget_grab_focus(tab)
+            try await until("\(name) to have the focus", seconds: 3) { focus() == tab }
+            for (pixels, isNarrow) in [(Int32(520), true), (880, false)] {
+                try await resizeWindow(devices.window, to: pixels)
+                let narrows = adw_application_window_get_current_breakpoint(cast(devices.window)) == devices.narrow
+                try require(
+                    narrows == isNarrow,
+                    "at \(pixels) pixels, the window's breakpoint \(narrows ? "applies" : "doesn't")")
+                let place = isNarrow ? "at the bottom" : "in the header bar"
+                let chosen = try present(
+                    DetailsPane.chosenTab(in: isNarrow ? devices.switcherBar : devices.switcher),
+                    "at \(pixels) pixels, no chosen tab shows \(place)")
+                let now = focus()
+                try require(
+                    now == chosen && devices.page == page,
+                    "at \(pixels) pixels, the \(now.map { typeName(raw($0)) } ?? "nothing") has the focus, not "
+                        + "\(name) \(place), on the \(devices.page) page")
+            }
+        }
         note(
             "the focus as the window narrows: Allow Devices on This Network kept it at 520 pixels, past 550 sp, and "
-                + "back at 880")
+                + "back at 880; Android Emulators' tab, and Phones and Tablets', went to their tab at the bottom at "
+                + "520, and back in the header bar at 880")
     }
 
     /// The pixels of a PNG that are black, and those that are neither black nor white.

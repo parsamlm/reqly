@@ -968,8 +968,10 @@ extension SelfCheck {
 
     /// The code, and then the host's field, keep the keyboard's focus as the window's breakpoints
     /// change, which hides all it holds for a frame: from 700 pixels to 560, past 600 sp, and back,
-    /// then to 520, and to 420, past 450 sp, and back. The cursor doesn't blink meanwhile, as GNOME
-    /// can have it, so each size settles sooner than after 5 s of the cursor's frames.
+    /// then to 520, and to 420, past 450 sp, and back. Save stays the window's default widget,
+    /// which GTK takes away as it moves the focus, and Enter in the name's field then saves. The
+    /// cursor doesn't blink meanwhile, as GNOME can have it, so each size settles sooner than after
+    /// 5 s of the cursor's frames.
     private func checkScriptFocusAsItNarrows() async throws {
         let settings = gtk_settings_get_default()
         set(raw(settings), "gtk-cursor-blink", .bool(false))
@@ -982,6 +984,7 @@ extension SelfCheck {
             return names.first { $0.0 == breakpoint }?.1 ?? "none"
         }
         let focus = { gtk_root_get_focus(cast(editor.window)) }
+        let saveIsDefault = { gtk_window_get_default_widget(cast(editor.window)) == editor.saveButton }
         let widths: [(pixels: Int32, breakpoint: String)] = [
             (560, "600 sp"), (700, "none"), (520, "600 sp"), (420, "450 sp"), (520, "600 sp"),
         ]
@@ -992,6 +995,7 @@ extension SelfCheck {
                 focus().map { $0 == widget || gtk_widget_is_ancestor($0, widget) != 0 } == true
             }
             let had = try present(focus(), "nothing has the focus")
+            try require(saveIsDefault(), "at 700 pixels, Save isn't the window's default widget")
             for shown in widths {
                 try await resizeWindow(editor.window, to: shown.pixels)
                 try require(
@@ -1002,11 +1006,31 @@ extension SelfCheck {
                     now == had,
                     "at \(shown.pixels) pixels, the \(now.map { typeName(raw($0)) } ?? "nothing") has the focus, not "
                         + name)
+                let isDefault = gtk_window_get_default_widget(cast(editor.window)).map { typeName(raw($0)) }
+                try require(
+                    saveIsDefault(),
+                    "at \(shown.pixels) pixels, with \(name) focused, the window's default widget is "
+                        + "\(isDefault ?? "none"), not Save")
             }
+        }
+        // Enter in the name's field, which activates the default widget, saves the script there.
+        RulesCheckKit.type("Narrowed", in: editor.nameEntry)
+        RulesCheckKit.type("127.0.0.1", in: editor.hostEntry)
+        RulesCheckKit.type("/narrowed", in: editor.pathEntry)
+        try await waitForNoProblems(editor, "the starter code")
+        try await until("Save to be on") { gtk_widget_get_sensitive(editor.saveButton) != 0 }
+        gtk_widget_grab_focus(editor.nameEntry)
+        try await until("the name's field to have the focus", seconds: 3) {
+            focus().map { gtk_widget_is_ancestor($0, editor.nameEntry) != 0 || $0 == editor.nameEntry } == true
+        }
+        try FakeInput.press("Return", in: editor.window)
+        try await until("Enter in the name's field at 520 pixels to save the script", seconds: 10) {
+            editor.isGone && self.model.rules?.set.rules.contains { $0.name == "Narrowed" } == true
         }
         note(
             "the focus as the editor narrows: the code, and the host's field, kept it at 560 pixels, past 600 sp, and "
-                + "back at 700, then at 520, and at 420, past 450 sp, and back at 520")
+                + "back at 700, then at 520, and at 420, past 450 sp, and back at 520, Save the window's default "
+                + "widget at each, and Enter in the name's field then saved the script")
     }
 }
 

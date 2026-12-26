@@ -72,7 +72,8 @@ final class ScriptEditor: SecondaryWindow {
     private var isNarrow = false
     /// Gives the keyboard's focus back to the widget that had it as the window's breakpoints
     /// change, which takes it away for a frame, so you go on typing as the window narrows or
-    /// widens.
+    /// widens, and makes Save the window's default widget again, which GTK takes away then too,
+    /// so Enter in a field still saves.
     private var keptFocus: BreakpointFocus?
     private let header: Widget
     /// One tag for each color, and one for punctuation, under them.
