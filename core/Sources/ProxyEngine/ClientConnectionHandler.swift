@@ -143,6 +143,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         let appKeepsAlive: Bool
         /// The app asked with HEAD, so the response it gets has no body.
         let appAskedForHead: Bool
+        /// The request went to the server as HEAD, so the server's response has no body, whichever
+        /// method the app asked with.
+        var serverAskedForHead = false
         /// What the rules do to this exchange.
         var plan = RulePlan([])
         /// Where the request goes, once the rules have had their say.
@@ -444,6 +447,10 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         _ serverHead: HTTPRequestHead, to destination: Destination, over network: NetworkProfile?,
         for exchange: ExchangeID, context: ChannelHandlerContext
     ) {
+        if case .forwarding(var forwarding) = state {
+            forwarding.serverAskedForHead = serverHead.method == .HEAD
+            state = .forwarding(forwarding)
+        }
         // HTTP/2 can't switch protocols, as WebSocket asks, and plain HTTP is HTTP/1.1.
         let switchesProtocols = serverHead.headers.contains(name: "Upgrade")
         let path = ServerPath(
@@ -845,7 +852,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 context.writeAndFlush(wrapOutboundOut(.head(appHead(head))), promise: nil)
                 return
             }
-            forwarding.serverKeepsAlive = head.version.major >= 2 || head.isKeepAlive
+            forwarding.serverKeepsAlive =
+                head.version.major >= 2 || Self.keepsAlive(head, toHead: forwarding.serverAskedForHead)
             forwarding.switchingProtocols = head.status == .switchingProtocols
             forwarding.webSocket = WebSocketSettings(response: head)
             for applied in RuleActions.rewrite(&head, with: forwarding.plan.responseRewrites) {
@@ -898,6 +906,15 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         }
     }
 
+    /// Whether the server keeps its connection open after the response `head` begins. NIO's decoder
+    /// judges that before it knows a response to HEAD has no body, so to it one with no length ends
+    /// with the connection; a response to HEAD always ends with its head, so its headers alone say.
+    static func keepsAlive(_ head: HTTPResponseHead, toHead: Bool) -> Bool {
+        guard toHead else { return head.isKeepAlive }
+        let headers = HTTPHeaders(head.headers.map { ($0.name, $0.value) })
+        return HTTPResponseHead(version: head.version, status: head.status, headers: headers).isKeepAlive
+    }
+
     /// The head as the app gets it. HTTP/2 has no connection-level headers; its codec rejects
     /// them. An app on HTTP/1.1 gets an HTTP/2 server's response as HTTP/1.1.
     private func appHead(_ head: HTTPResponseHead) -> HTTPResponseHead {
@@ -924,7 +941,17 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         }
         engine.emit(.responseEnd(forwarding.exchange, at: Date()))
         let written = context.eventLoop.makePromise(of: Void.self)
-        context.writeAndFlush(wrapOutboundOut(.end(trailers)), promise: written)
+        if forwarding.appAskedForHead, let encoder,
+            let out = try? context.pipeline.syncOperations.context(handler: encoder)
+        {
+            // A response to HEAD has no body, so it ends with its head. The encoder never learns the
+            // request's method: from a head with no length, or one that says the body is chunked, as
+            // a server's to HEAD may, it would end the response with a last chunk, which the app would
+            // read as the start of the next response. From the encoder's place, nothing more goes out.
+            out.writeAndFlush(NIOAny(ByteBuffer()), promise: written)
+        } else {
+            context.writeAndFlush(wrapOutboundOut(.end(trailers)), promise: written)
+        }
         // An HTTP/2 stream is closed by now, and has nothing more to do.
         guard case .forwarding = state else { return }
         finish(forwarding, written: written.futureResult, context: context)
