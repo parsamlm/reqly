@@ -347,6 +347,81 @@ import Testing
         }
     }
 
+    /// The ways Reqly gives an app on HTTP/2 a response without a body, other than a server's to HEAD.
+    enum NoBodyOverHTTP2: String, CaseIterable, Sendable {
+        /// A 502 to HEAD, for a server Reqly can't reach.
+        case unreachable
+        /// A HEAD a script sends as a GET.
+        case headSentAsGet
+        /// The same, to a server that sends trailers after the GET's body.
+        case headSentAsGetWithTrailers
+        /// A GET a script sends as a HEAD.
+        case getSentAsHead
+        /// A Block rule's 204.
+        case blockedWith204
+        /// A rule that gives the server's response the status 204.
+        case rewrittenTo204
+
+        var request: (method: HTTPMethod, path: String) {
+            switch self {
+            case .unreachable: (.HEAD, "/away")
+            case .headSentAsGet: (.HEAD, "/hello")
+            case .headSentAsGetWithTrailers: (.HEAD, "/trailers")
+            case .getSentAsHead: (.GET, "/hello")
+            case .blockedWith204: (.GET, "/quiet")
+            case .rewrittenTo204: (.GET, "/version")
+            }
+        }
+    }
+
+    @Test(arguments: NoBodyOverHTTP2.allCases) func givesNoBodyOverHTTP2(_ way: NoBodyOverHTTP2) async throws {
+        try await withDecryptingHarness { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(
+                        name: "Away", match: RequestMatch(path: "/away"),
+                        action: .mapRemote(MapRemote(destination: "https://127.0.0.1:\(refusingPort)/"))),
+                    Rule(
+                        name: "Other method", match: RequestMatch(path: "/hello"),
+                        action: .script(
+                            Script(code: "function onRequest(r) { r.method = r.method == 'HEAD' ? 'GET' : 'HEAD' }"))),
+                    Rule(
+                        name: "As GET", match: RequestMatch(path: "/trailers"),
+                        action: .script(Script(code: "function onRequest(r) { r.method = 'GET' }"))),
+                    Rule(name: "Quiet", match: RequestMatch(path: "/quiet"), action: .block(.status(204))),
+                    Rule(name: "Empty", match: RequestMatch(path: "/version"), action: .rewrite([.setStatus(204)]))))
+            let multiplexer = try await harness.openSecureConnection(inside: .http2)
+            let host = harness.origin.authority
+            let response = try await sendOverStream(multiplexer, way.request.method, way.request.path, authority: host)
+            // HTTP/2 resets a stream whose DATA a response to HEAD or a 204 can't have, or that ends
+            // short of its length.
+            #expect(response.data.isEmpty)
+            #expect(response.trailers == nil)
+            let length = response.headers["Content-Length"]
+            switch way {
+            case .unreachable:
+                #expect(response.status == 502)
+                #expect((length.first.flatMap(Int.init) ?? 0) > 0)
+            case .headSentAsGet:
+                #expect(response.status == 200 && length == ["5"])
+            case .headSentAsGetWithTrailers:
+                #expect(response.status == 200)
+            case .getSentAsHead:
+                #expect(response.status == 200 && length == ["0"])
+            case .blockedWith204, .rewrittenTo204:
+                #expect(response.status == 204 && length.isEmpty)
+            }
+            // The stream ended as it should, so the next one on the connection works.
+            let next = try await sendOverStream(multiplexer, .GET, "/chunked", authority: host)
+            #expect(next.body == "abc")
+            // A 502 isn't recorded as a response, only as the failure it explains.
+            let recorded = try await recordedResponses(harness.log, count: way == .unreachable ? 1 : 2)
+            #expect(recorded.dropLast().allSatisfy { $0.body.isEmpty })
+            #expect(harness.log.events.compactMap(\.responseTrailers).isEmpty)
+            #expect(harness.log.events.compactMap(\.failure).count == (way == .unreachable ? 1 : 0))
+        }
+    }
+
     // MARK: - Reqly's own answers
 
     @Test func answersHeadWithTheHeadOfABlockRulesAnswer() async throws {
@@ -481,12 +556,39 @@ import Testing
         }
     }
 
-    @Test func answersHeadWithTheHeadAloneWhenItWouldLoop() async throws {
+    /// How a request comes to be on its way back to Reqly.
+    enum Loop: String, CaseIterable, Sendable {
+        /// The app sends it to one of Reqly's ports.
+        case asked
+        /// A Map Remote rule sends it there.
+        case mapRemote
+        /// A request script sends it there.
+        case script
+    }
+
+    @Test(arguments: Loop.allCases) func answersHeadWithTheHeadAloneWhenItWouldLoop(_ way: Loop) async throws {
         try await withHarness { harness in
             let port = try await freePort()
             await harness.proxy.setReverseProxies([ReverseProxy(localPort: port, serverURL: harness.originURL)])
+            let reverse = "http://127.0.0.1:\(port)"
+            switch way {
+            case .asked:
+                break
+            case .mapRemote:
+                harness.proxy.setRules(
+                    rules(
+                        Rule(
+                            name: "Back", match: RequestMatch(path: "/hello"),
+                            action: .mapRemote(MapRemote(destination: reverse)))))
+            case .script:
+                harness.proxy.setRules(
+                    rules(
+                        Rule(
+                            name: "Back", match: RequestMatch(path: "/hello"),
+                            action: .script(Script(code: "function onRequest(r) { r.url = '\(reverse)/hello' }")))))
+            }
             let reply = try await withRawConnection(port: harness.proxyPort) { app in
-                try await app.send(proxyRequest("HEAD", "http://127.0.0.1:\(port)", "/"))
+                try await app.send(proxyRequest("HEAD", way == .asked ? reverse : harness.originURL, "/hello"))
                 return try await app.readToEnd()
             }
             #expect(reply.hasPrefix("HTTP/1.1 508 Loop Detected\r\n"))
