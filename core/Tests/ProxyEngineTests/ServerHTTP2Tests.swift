@@ -80,6 +80,19 @@ import Testing
         }
     }
 
+    @Test func letsAServerSendMuchMoreOnAConnectionThanOnAStreamBeforeAskingForMore() async throws {
+        // Each stream may bring 64 KB before Reqly asks for more, which over a long way to the server takes a round
+        // trip. Were the connection to bring no more than that either, its streams would share one stream's 64 KB,
+        // and a body no app gets that Reqly leaves to come would slow the responses after it.
+        try await withDecryptingHarness(http2Origin: true) { harness in
+            let multiplexer = try await harness.openSecureConnection(inside: .http2)
+            let response = try await sendOverStream(
+                multiplexer, .GET, "/bytes?n=100000", authority: harness.origin.authority)
+            #expect(response.data.count == 100_000)
+            #expect(harness.origin.largestConnectionWindowIncrease > 8 << 20)
+        }
+    }
+
     @Test func keepsAConnectionWhoseServerAnswersOnAStreamTheAppCancelledBeforeItWentOut() async throws {
         // The server lets a connection have two streams open at once, which two downloads that never end hold, so
         // NIO holds the upload that comes next until one of them ends. The app cancels the upload, and then the first

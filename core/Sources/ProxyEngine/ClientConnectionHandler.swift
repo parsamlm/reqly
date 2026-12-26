@@ -872,6 +872,12 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     /// NIO remembers the streams Reqly resets, for the frames the server sent on them before it heard, and takes
     /// a frame for a stream it has forgotten as the end of the connection. It remembers 32 unless told more, and
     /// Reqly may reset many more than that on a connection at once, as their heads come in the same read.
+    ///
+    /// Each stream may bring HTTP/2's first window, 64 KB, before Reqly asks for more, which holds a slow app's
+    /// body back at the server. The connection as a whole may bring much more, as browsers let it: NIO asks for
+    /// more on it as the bytes come, whether the streams take them or not, so its window holds nothing back, but
+    /// over a long way to the server, where asking takes a round trip, its streams would share the 64 KB of one,
+    /// as a body no app gets that Reqly leaves to come would with the responses after it.
     private static let http2Configuration: NIOHTTP2Handler.ConnectionConfiguration = {
         var configuration = NIOHTTP2Handler.ConnectionConfiguration()
         configuration.initialSettings = [
@@ -880,6 +886,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             HTTP2Setting(parameter: .enablePush, value: 0),
         ]
         configuration.maximumRecentlyResetStreams = 1024
+        configuration.targetWindowSize = 16 << 20
         return configuration
     }()
 

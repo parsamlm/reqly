@@ -576,6 +576,7 @@ final class SecureOriginServer: Sendable {
     private let channel: any Channel
     private let accepted: Counter
     private let open: Counter
+    private let windowIncrease: Counter
 
     final class Counter: Sendable {
         let value = Atomic<Int>(0)
@@ -589,11 +590,15 @@ final class SecureOriginServer: Sendable {
     /// How many of its connections are still open.
     var openConnectionCount: Int { open.value.load(ordering: .relaxed) }
 
-    private init(channel: any Channel, root: RootIdentity, accepted: Counter, open: Counter) {
+    /// The most an app added at once to how much the website may send on an HTTP/2 connection.
+    var largestConnectionWindowIncrease: Int { windowIncrease.value.load(ordering: .relaxed) }
+
+    private init(channel: any Channel, root: RootIdentity, accepted: Counter, open: Counter, windowIncrease: Counter) {
         self.channel = channel
         self.root = root
         self.accepted = accepted
         self.open = open
+        self.windowIncrease = windowIncrease
         self.port = channel.localAddress!.port!
     }
 
@@ -642,6 +647,7 @@ final class SecureOriginServer: Sendable {
         }()
         let accepted = Counter()
         let open = Counter()
+        let windowIncrease = Counter()
         let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
@@ -675,6 +681,7 @@ final class SecureOriginServer: Sendable {
                                             ])
                                         }
                                     }
+                                    try pipeline.addHandler(ConnectionWindowWatcher(largestIncrease: windowIncrease))
                                 } else {
                                     try pipeline.configureHTTPServerPipeline()
                                     try pipeline.addHandler(OriginHandler())
@@ -685,11 +692,32 @@ final class SecureOriginServer: Sendable {
             }
             .bind(host: "127.0.0.1", port: 0)
             .get()
-        return SecureOriginServer(channel: channel, root: root, accepted: accepted, open: open)
+        return SecureOriginServer(
+            channel: channel, root: root, accepted: accepted, open: open, windowIncrease: windowIncrease)
     }
 
     func stop() async {
         try? await channel.close()
+    }
+}
+
+/// Notes the most an app adds at once to how much the test website may send on an HTTP/2 connection.
+final class ConnectionWindowWatcher: ChannelInboundHandler {
+    typealias InboundIn = HTTP2Frame
+    typealias InboundOut = HTTP2Frame
+
+    private let largestIncrease: SecureOriginServer.Counter
+
+    init(largestIncrease: SecureOriginServer.Counter) {
+        self.largestIncrease = largestIncrease
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let frame = unwrapInboundIn(data)
+        if case .windowUpdate(let increment) = frame.payload, frame.streamID == .rootStream {
+            largestIncrease.value.max(increment, ordering: .relaxed)
+        }
+        context.fireChannelRead(data)
     }
 }
 
