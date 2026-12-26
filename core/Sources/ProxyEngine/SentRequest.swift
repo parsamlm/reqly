@@ -121,6 +121,8 @@ final class SentExchange {
     var clientCertificate = ClientCertificateUse.noCertificate
     /// The request as it went to the server, kept for scripts' `onResponse`.
     private var scriptRequest: ScriptRequest?
+    /// The request went to the server as HEAD, so its response has no body.
+    private var askedForHead = false
 
     init(
         exchange: ExchangeID, connection: ConnectionID, engine: EngineContext, loop: any EventLoop, plan: RulePlan,
@@ -243,6 +245,7 @@ final class SentExchange {
         if !plan.responseScripts.isEmpty {
             scriptRequest = ScriptRequest(head, destination: destination, body: body)
         }
+        askedForHead = head.method == .HEAD
         var head = head
         head.headers.remove(name: "Transfer-Encoding")
         head.headers.remove(name: "Content-Length")
@@ -261,8 +264,11 @@ final class SentExchange {
             // The exchange names the client certificate only once the server has asked for it.
             clientCertificate = chosen.certificateUse
         }
+        // Reqly is an app on this computer too, so 10.0.2.2 is this computer for its own requests,
+        // as it is for an emulator's: Resend sends an emulator's request where it went.
         let path = ServerPath(
-            to: authority, needsTunnel: destination.usesTLS || head.headers.contains(name: "Upgrade"), engine: engine)
+            to: authority, needsTunnel: destination.usesTLS || head.headers.contains(name: "Upgrade"),
+            fromThisComputer: true, engine: engine)
         if case .forwardingProxy(let proxy) = path {
             // A proxy takes plain HTTP requests with the full URL.
             head.uri = "http://\(destination.hostHeader)\(head.uri)"
@@ -321,19 +327,27 @@ final class SentExchange {
     func release(_ head: HTTPResponseHead, body: Data, channel: any Channel) {
         var head = head
         var body = body
-        // The server may compress the body anyway. Unpacked, its text can be changed.
-        if let encoding = head.headers.first(name: "Content-Encoding"), encoding.lowercased() != "identity",
-            let unpacked = BodyDecoder.decode(body, contentEncoding: encoding)
+        // The server may compress the body anyway. Unpacked, its text can be changed, and its length
+        // is the unpacked one. A response with no body, to HEAD or a 304, has nothing to unpack, so
+        // it keeps the encoding its length is for.
+        let code = head.status.code
+        let hasNoBody = askedForHead || (100..<200).contains(code) || code == 204 || code == 304
+        let kept = hasNoBody ? RuleActions.KeptEncoding(head, body: body) : nil
+        if !hasNoBody, let encoding = head.headers.first(name: "Content-Encoding"),
+            encoding.lowercased() != "identity", let unpacked = BodyDecoder.decode(body, contentEncoding: encoding)
         {
             body = unpacked
             head.headers.remove(name: "Content-Encoding")
+            if head.headers.contains(name: "Content-Length") {
+                head.headers.replaceOrAdd(name: "Content-Length", value: String(body.count))
+            }
         }
         for applied in RuleActions.rewrite(&body, part: .response, with: plan.responseRewrites) {
             engine.emit(.ruleApplied(exchange, applied))
         }
         let scripts = plan.responseScripts
         guard !scripts.isEmpty, let request = scriptRequest else {
-            pauseOrDeliver(head, body: body, channel: channel)
+            pauseOrDeliver(head, body: body, kept: kept, channel: channel)
             return
         }
         let sent = NIOLoopBound(self, eventLoop: loop)
@@ -343,15 +357,18 @@ final class SentExchange {
         Task {
             let changed = await engine.runResponseScripts(scripts, on: response, to: request, for: exchange)
             loop.execute {
-                sent.value.pauseOrDeliver(changed.applied(to: received), body: changed.body, channel: channel)
+                sent.value.pauseOrDeliver(
+                    changed.applied(to: received), body: changed.body, kept: kept, channel: channel)
             }
         }
     }
 
     /// Pauses the whole response at its breakpoint, if it has one, or records it.
-    private func pauseOrDeliver(_ head: HTTPResponseHead, body: Data, channel: any Channel) {
+    private func pauseOrDeliver(
+        _ head: HTTPResponseHead, body: Data, kept: RuleActions.KeptEncoding?, channel: any Channel
+    ) {
         guard let rule = plan.responseBreakpoint else {
-            deliver(head, body: body)
+            deliver(head, body: body, kept: kept)
             channel.close(promise: nil)
             return
         }
@@ -362,10 +379,10 @@ final class SentExchange {
                 note(from: message, to: .response(edited, body: editedBody), at: rule)
                 var head = head
                 head.status = HTTPResponseStatus(statusCode: edited.status, reasonPhrase: edited.reason)
-                head.headers = HTTPHeaders(edited.headers.map { ($0.name, $0.value) })
-                deliver(head, body: editedBody)
+                head.headers = RuleActions.resumed(edited.headers, framedAs: head.headers)
+                deliver(head, body: editedBody, kept: kept)
             case .resume(.request):
-                deliver(head, body: body)
+                deliver(head, body: body, kept: kept)
             case .cancel:
                 fail(.cancelledAtBreakpoint(part: .response))
             }
@@ -373,15 +390,24 @@ final class SentExchange {
         }
     }
 
-    /// Records a whole response, framed for its body as it is now.
-    private func deliver(_ head: HTTPResponseHead, body: Data) {
+    /// Records a whole response, framed for its body as it is now. A response to HEAD or a 304 has
+    /// no body, so it keeps the server's Content-Length, and the Content-Encoding `kept` names until
+    /// it goes on with a body.
+    private func deliver(_ head: HTTPResponseHead, body: Data, kept: RuleActions.KeptEncoding? = nil) {
         guard !isFinished else { return }
         var head = head
+        let code = head.status.code
+        let hasNoLength = (100..<200).contains(code) || code == 204
+        let hasBody = !askedForHead && !hasNoLength && code != 304
         head.headers.remove(name: "Transfer-Encoding")
-        head.headers.remove(name: "Content-Length")
-        let hasBody = !(100..<200).contains(head.status.code) && head.status.code != 204 && head.status.code != 304
         if hasBody {
-            head.headers.add(name: "Content-Length", value: String(body.count))
+            kept?.remove(from: &head.headers, goingWith: body)
+        }
+        if hasNoLength {
+            // A 1xx or a 204 never has a length.
+            head.headers.remove(name: "Content-Length")
+        } else if hasBody {
+            head.headers.replaceOrAdd(name: "Content-Length", value: String(body.count))
         }
         engine.emit(.responseHead(exchange, ResponseHead(head), at: Date()))
         if hasBody, !body.isEmpty {

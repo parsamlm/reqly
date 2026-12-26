@@ -16,12 +16,12 @@ extension SelfCheck {
     ]
 
     /// The shortcuts have their actions; the Rules button and Shift+Ctrl+B turn Breakpoints on and
-    /// off, and the button says so, and Shift+Ctrl+B and Shift+Ctrl+T to screen readers too;
-    /// Keyboard Shortcuts opens over the window Ctrl+? is pressed in, focused, and closes; the new
-    /// actions wait behind a dialog; Shift+Ctrl+D runs Devices, not GTK's Inspector; a file's window
-    /// has no capture switch or Rules button, the Request menu's entries in its rows' menu, and Show
-    /// Live Traffic; Ctrl+W closes it, but not the live window; the new events reach the app's model.
-    /// GTK warns of nothing meanwhile.
+    /// off, and the button says so, and Shift+Ctrl+B, Shift+Ctrl+T and Space in the Rules menu to
+    /// screen readers too; Keyboard Shortcuts opens over the window Ctrl+? is pressed in, focused,
+    /// and closes; the new actions wait behind a dialog; Shift+Ctrl+D runs Devices, not GTK's
+    /// Inspector; a file's window has no capture switch or Rules button, the Request menu's entries
+    /// in its rows' menu, and Show Live Traffic; Ctrl+W closes it, but not the live window; the new
+    /// events reach the app's model. GTK warns of nothing meanwhile.
     func checkFrame() async throws {
         let window = window
         _ = try await session()
@@ -79,7 +79,7 @@ extension SelfCheck {
     /// Shift+Ctrl+B turn the kind on and off in the live session, and the button's name and icon
     /// follow. With no breakpoints, turning them on opens the Rules window on them. Screen readers
     /// hear what Shift+Ctrl+B did, and Shift+Ctrl+T, which turns Slow Network on and off without
-    /// opening the Rules window.
+    /// opening the Rules window, and Space on Slow Network in the open Rules menu.
     private func checkRulesButton(_ window: MainWindow) async throws {
         try await until("the live session's rules") { model.rules != nil }
         try require(
@@ -144,6 +144,40 @@ extension SelfCheck {
         try require(switched.allSatisfy { slowSaid.contains($0) }, "Shift+Ctrl+T said \(slowSaid), not \(switched)")
         try require(app.rulesWindow == nil, "Shift+Ctrl+T opened the Rules window")
         note("Shift+Ctrl+T: “\(switched.joined(separator: "”, then “"))”")
+        // And Space on Slow Network in the open Rules menu, which stays open, as the menu's entry
+        // says nothing of its change.
+        let button = window.rulesButton
+        gtk_menu_button_popup(cast(button))
+        // Closed, if the step fails, as later parts would find it open.
+        defer { gtk_menu_button_popdown(cast(button)) }
+        let menu = try present(gtk_menu_button_get_popover(cast(button)), "the Rules button has no menu")
+        try await until("the Rules menu to open", seconds: 3) { gtk_widget_get_mapped(cast(menu)) != 0 }
+        await settle(window.window)
+        let entry = try present(
+            allWidgets(under: cast(menu)).first {
+                typeName(raw($0)) == "GtkModelButton" && shownLabels(under: $0).contains(RuleKind.slowNetwork.title)
+            }, "the Rules menu has no Slow Network")
+        try require(gtk_widget_grab_focus(entry) != 0, "Slow Network in the Rules menu won't take the focus")
+        let spaced = try await AccessibilityTree.events(["object:announcement"], seconds: 6) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            try? FakeInput.press("space", in: window.window)
+            try? await until("Space to turn Slow Network on") { slowOn() }
+            try? await Task.sleep(for: .milliseconds(700))
+            try? FakeInput.press("space", in: window.window)
+            try? await until("Space to turn Slow Network off") { !slowOn() }
+            try? await Task.sleep(for: .milliseconds(1000))
+        }
+        try require(!slowOn(), "Space in the Rules menu didn't turn Slow Network on and off again")
+        try require(gtk_widget_get_mapped(cast(menu)) != 0, "Space closed the Rules menu")
+        let spacedSaid = spaced.compactMap(\.detail)
+        try require(
+            switched.allSatisfy { spacedSaid.contains($0) },
+            "Space in the Rules menu said \(spacedSaid), not \(switched)")
+        gtk_menu_button_popdown(cast(button))
+        try await until("the Rules menu to close", seconds: 3) { gtk_widget_get_mapped(cast(menu)) == 0 }
+        await settle(window.window)
+        note("Space on Slow Network in the open Rules menu: “\(switched.joined(separator: "”, then “"))”")
     }
 
     /// Keyboard Shortcuts, Ctrl+?, opens over the live window, and again, made anew each time,
@@ -217,7 +251,28 @@ extension SelfCheck {
             try require(
                 rows.contains { $0.description == "Ctrl+N" },
                 "screen readers hear New Request in Keyboard Shortcuts as \(rows.map(\.line)), not with Ctrl+N")
-            note("Keyboard Shortcuts' rows say their keys: New Request, Ctrl+N")
+            // Only by those words: Orca 48 said the keys' caps in the row instead, "Ctrl" without
+            // the "?", and left the words out as too like them. And a mark by its name, which
+            // Orca otherwise leaves out at its usual punctuation level.
+            let row = tree.subtree { $0.role == "list item" && $0.name == "Keyboard Shortcuts" }
+            let caps = row.dropFirst().filter { !$0.name.isEmpty && $0.name != "Keyboard Shortcuts" }
+            try require(
+                row.first?.description == "Ctrl+Question Mark" && caps.isEmpty,
+                "screen readers hear Keyboard Shortcuts in Keyboard Shortcuts as \(row.map(\.line))")
+            let settings = tree.nodes.filter { $0.role == "list item" && $0.name == "Settings" }
+            try require(
+                settings.contains { $0.description == "Ctrl+Comma" },
+                "screen readers hear Settings in Keyboard Shortcuts as \(settings.map(\.line))")
+            let titles = Set(ShortcutList.sections.flatMap(\.items).map(\.title))
+            let marked = tree.nodes.filter {
+                $0.role == "list item" && titles.contains($0.name)
+                    && $0.description.contains { !($0.isLetter || $0.isNumber || " +".contains($0)) }
+            }
+            try require(
+                marked.isEmpty, "screen readers hear marks in Keyboard Shortcuts' rows: \(marked.map(\.line))")
+            note(
+                "Keyboard Shortcuts' rows say their keys: New Request, Ctrl+N; Keyboard Shortcuts, Ctrl+Question "
+                    + "Mark, with no key caps; Settings, Ctrl+Comma")
         }
         if closingWithControlW {
             try FakeInput.press("Control_L", "w", in: window)
@@ -350,8 +405,10 @@ extension SelfCheck {
     /// Wayland wants: here on the X screen, where GTK and GLib must take the calls without a word,
     /// though only Wayland's display keeps the token. The file's window comes back to the front. A
     /// notification's action, run as the desktop runs it, brings the live window forward with the
-    /// desktop's own token, which GtkApplication gives the display: none is asked for. So does a
-    /// notification Reqly sends to the desktop's server itself: see ``checkDesktopNotifications``.
+    /// desktop's own token, which GtkApplication gives the display: none is asked for. A
+    /// notification Reqly sends to the desktop's server itself comes forward with the token that
+    /// server sent, or on X11, when there's none X11 can take, with X's time: see
+    /// ``checkDesktopNotifications``.
     private func checkLiveTrafficInFront(_ window: MainWindow, from file: MainWindow) async throws {
         gtk_window_present(cast(file.window))
         try await until("the file's window in front") { gtk_window_is_active(cast(file.window)) != 0 }
@@ -408,9 +465,12 @@ extension SelfCheck {
     /// each from Reqly, by its name and desktop entry, with its default action, of normal
     /// urgency, a paused request's until it's answered and a device's as long as the desktop's
     /// others. Clicked, with Plasma's token first, the live window comes to the front from behind
-    /// the file's, the token kept on the display and none asked for. Each is closed as it's
-    /// withdrawn, even once it has expired, but not once you've dismissed it. Once the server
-    /// starts again, its IDs mean nothing: a notification sent again takes the place of none.
+    /// the file's, the token kept on the display and none asked for, and clicked with none, as on
+    /// Cinnamon, or with one with no time in it, which X11 can't take, it comes forward with X's
+    /// time, though the file's window has had X's focus since the last input Reqly saw. Each is
+    /// closed as it's withdrawn, even once it has expired, but not once you've dismissed it. Once
+    /// the server starts again, its IDs mean nothing: a notification sent again takes the place of
+    /// none.
     private func checkDesktopNotifications(_ window: MainWindow, from file: MainWindow) async throws {
         let bus = try await ChildServer.bus(in: try scratchFolder("notifications"), activatable: [])
         defer { bus.kill() }
@@ -480,6 +540,42 @@ extension SelfCheck {
         gtk_window_present(cast(file.window))
         try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
         await settle()
+
+        // Cinnamon's click, with no token, then a click with a token with no time in it, which X11
+        // can't take, as a Wayland desktop's server would send Reqly running on XWayland, each
+        // once the file's window has had X's focus since your last key or click in Reqly, as the
+        // window Cinnamon picks for the click has: X, as Muffin, ignores a request for the focus
+        // with a time before that.
+        let tokens: [String?] = [nil, "reqly-self-check-wayland-token"]
+        for (index, token) in tokens.enumerated() {
+            let how = token == nil ? "with no token" : "with a token with no time"
+            let tokenless = Attention(
+                .paused(ExchangeID(rawValue: UInt64.max - 5 - UInt64(index)), breakpoint: "API", message: ""))
+            let tokenlessSent = try await sent(tokenless)
+            try FakeInput.focus(file.window)
+            await settle()
+            try require(gtk_window_is_active(cast(file.window)) != 0, "the file's window lost the focus X gave it")
+            let (askedBefore, keptBefore) = (ActivationToken.asked, ActivationToken.kept)
+            server.click(tokenlessSent.id, token: token)
+            try await until("the notification's click \(how) to bring the live window to the front", seconds: 5) {
+                gtk_window_is_active(cast(window.window)) != 0
+            }
+            let tokenlessAsks = ActivationToken.asked - askedBefore
+            try require(tokenlessAsks == 0, "the notification's click \(how) asked for \(tokenlessAsks) tokens")
+            if typeName(raw(display)) == "GdkX11Display" {
+                let kept = ActivationToken.kept ?? "no token"
+                try require(
+                    kept.hasPrefix("reqly-notification_TIME") && ActivationToken.kept != keptBefore,
+                    "the display was given \(kept), not X's time now, for the click \(how)")
+            }
+            notifications.withdraw(tokenless.id)
+            try await until("the notification clicked \(how) to close", seconds: 5) {
+                server.closed.contains(tokenlessSent.id)
+            }
+            gtk_window_present(cast(file.window))
+            try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
+            await settle()
+        }
 
         // A device's, which expires, then is withdrawn: Plasma's list keeps it until it's closed.
         let device = Attention(deviceWaiting: "self-check", address: "192.0.2.1")
@@ -552,9 +648,10 @@ extension SelfCheck {
         try require(taker.closed.isEmpty, "the server that took the name was asked to close \(taker.closed)")
         note(
             "the desktop's notification server: from Reqly with its desktop entry, a paused request's until it's "
-                + "answered; clicked with a token, the live window came forward with it, none asked; each closed as "
-                + "withdrawn, an expired one too, a dismissed one not again; once the server started again, sent "
-                + "again in place of none; answered late by a server that gave up the name, closed there")
+                + "answered; clicked with a token, the live window came forward with it, none asked, and with none "
+                + "or one with no time, with X's time; each closed as withdrawn, an expired one too, a dismissed one "
+                + "not again; once the server started again, sent again in place of none; answered late by a server "
+                + "that gave up the name, closed there")
     }
 
     /// Show Live Traffic chosen by Enter in the file window's main menu: nothing's asked for, and
@@ -705,7 +802,12 @@ extension SelfCheck {
     /// Getting your attention, as a breakpoint holds a request: with no Reqly window active, a
     /// notification, which a test run writes to its log, as GLib warns of a real one with no
     /// notification server, as a copy of Reqly finds; with the live window active, nothing more, as
-    /// it shows the request itself; with a file's window active, a toast there, with Show.
+    /// it shows the request itself, with About over it too; with a file's window active, a toast
+    /// there, with Show; and with a window active that has no toast overlay, a notification, rather
+    /// than nothing. With a dialog over the live window's details over its list, or over a file's
+    /// window, as About and Keyboard Shortcuts, the toast is in the dialog, and in the window once
+    /// it closes, or a notification says it where the dialog has no toasts, as Export as HAR… has
+    /// none: never a toast under it.
     private func checkAttention(_ window: MainWindow) async throws {
         let probe = try await runInCopy(["notification-probe"], options: [], seconds: 45)
         for line in probe where !line.hasSuffix("parts passed") {
@@ -741,11 +843,28 @@ extension SelfCheck {
             DetailsBlocks.lastToastWords == attention.title,
             "the live window's toast says \(DetailsBlocks.lastToastWords ?? "nothing"), not \(attention.title)")
         await settle()
+        var underDialogs: [String] = []
+        let overTheList = "the live window, its details over its list"
+        underDialogs.append(
+            try await checkAttention(attention, in: window, overTheList, under: "About") {
+                window.showAbout()
+                return window.about
+            })
         adw_navigation_split_view_set_show_content(window.inner, 0)
         try await until("the list to show again") { gtk_widget_get_mapped(window.listPane) != 0 }
         await settle()
         let back = app.getAttention(attention, activeWindow: window.window)
         try require(back == .nothing, "with the live window's list back, the way was \(back)")
+        // Under a dialog too, as the Mac's window under a sheet: what needs you shows behind it.
+        window.showAbout()
+        try await until("About to open over the live window") {
+            window.about.map { visibleDialog(over: window.window) == $0 } ?? false
+        }
+        await settle()
+        let underAbout = app.getAttention(attention, activeWindow: window.window)
+        adw_dialog_close(cast(window.about))
+        try await until("About to close") { window.about == nil }
+        try require(underAbout == .nothing, "with About over the live window's list, the way was \(underAbout)")
         gtk_window_set_default_size(cast(window.window), width, height)
         await settle()
         app.open([try Self.macSession()])
@@ -756,13 +875,94 @@ extension SelfCheck {
         try require(
             DetailsBlocks.lastToastWords == attention.title,
             "the toast says \(DetailsBlocks.lastToastWords ?? "nothing"), not \(attention.title)")
+        await settle()
+        underDialogs.append(
+            try await checkAttention(attention, in: file, "a file's window", under: "Keyboard Shortcuts") {
+                ShortcutsDialog.present(over: file.window)
+                return ShortcutsDialog.showing
+            })
+        underDialogs.append(
+            try await checkAttention(attention, in: file, "a file's window", under: "About") {
+                file.showAbout()
+                return file.about
+            })
+        // One with no toasts with every libadwaita, where a notification says it.
+        underDialogs.append(
+            try await checkAttention(attention, in: file, "a file's window", under: "Export as HAR…") {
+                try await self.openExportDialog(file).dialog
+            })
+        let bare = gtk_window_new()!
+        let (elsewhere, elsewhereLines) = try await standardError { app.getAttention(attention, activeWindow: bare) }
+        gtk_window_destroy(cast(bare))
+        try require(
+            elsewhere == .notification && elsewhereLines.contains(logged),
+            "with a window active that has no toast overlay, the way was \(elsewhere), and Reqly wrote "
+                + "\(elsewhereLines)")
         note(
-            "attention: no window active, the log's “\(logged)”; the live window, nothing, or a toast with its "
-                + "details over its list; a file's, a toast")
+            "attention: no window active, the log's “\(logged)”; the live window, nothing, also under About, or a "
+                + "toast with its details over its list; a file's, a toast; one with no toast overlay, a notification; "
+                + underDialogs.joined(separator: "; "))
         await settle()
         app.closeWindow(file)
         try await until("the file's window to close") { app.fileWindows.isEmpty }
         await settle()
+    }
+
+    /// Gets your attention for `attention`, made up, while `window`, called `name`, is the window
+    /// you're in, with the dialog `open` shows over it, called `dialogName`: a toast with Show in
+    /// the dialog, which has the keyboard, where it has toasts of its own, as a preferences dialog
+    /// and About do, and none under it, in the window's toast overlay; and once the dialog closes,
+    /// the toast in the window, as it was still up. A notification where the dialog has no toasts,
+    /// with no toast under it either. Says which.
+    private func checkAttention(
+        _ attention: Attention, in window: MainWindow, _ name: String, under dialogName: String,
+        open: () async throws -> Widget?
+    ) async throws -> String {
+        let title = attention.title
+        gtk_window_present(cast(window.window))
+        try FakeInput.focus(window.window)
+        try await until("\(name) in front") { gtk_window_is_active(cast(window.window)) != 0 }
+        // Without the toast before, which may still be going.
+        if let toast = app.attentionToasts[attention.id] {
+            DetailsBlocks.dismiss(toast)
+        }
+        try await until("the toast before to go from \(name)", seconds: 5) {
+            !self.toastWords(in: window.window).contains(title)
+        }
+        app.notified.removeAll { $0 == attention }
+        let dialog = try present(try await open(), "\(dialogName) didn't open over \(name)")
+        try await until("\(dialogName) to show over \(name)", seconds: 5) {
+            visibleDialog(over: window.window) == dialog && gtk_widget_get_mapped(dialog) != 0
+        }
+        await settle(window.window)
+        let hasToasts =
+            g_type_check_instance_is_a(cast(dialog), adw_preferences_dialog_get_type()) != 0
+            || allWidgets(under: dialog).contains { typeName(raw($0)) == "AdwToastOverlay" }
+        let way = app.getAttention(attention, activeWindow: window.window)
+        let said: String
+        if hasToasts {
+            try require(way == .toast, "with \(dialogName) over \(name), the way was \(way)")
+            try await until("the toast in \(dialogName) over \(name)", seconds: 2) {
+                self.toastWords(in: dialog).contains(title) && RulesCheckKit.toastButton("Show", in: dialog) != nil
+            }
+            said = "\(dialogName) over \(name): a toast in it"
+        } else {
+            try require(
+                way == .notification && app.notified.contains(attention),
+                "with \(dialogName), which has no toasts, over \(name), the way was \(way)")
+            said = "\(dialogName) over \(name): a notification, as it has no toasts"
+        }
+        try require(
+            !toastWords(in: window.toasts).contains(title),
+            "with \(dialogName) over \(name), the toast is in \(name), under the dialog")
+        adw_dialog_close(cast(dialog))
+        try await until("\(dialogName) over \(name) to close") { visibleDialog(over: window.window) == nil }
+        guard hasToasts else { return said }
+        try await until("the toast in \(name) once \(dialogName) closed", seconds: 2) {
+            self.toastWords(in: window.toasts).filter { $0 == title }.count == 1
+                && RulesCheckKit.toastButton("Show", in: window.toasts) != nil
+        }
+        return said + ", then in the window once it closed"
     }
 
     /// A window that belongs to the live window, as Rules, Devices and composers do: not
@@ -1069,13 +1269,14 @@ private final class DestroyCount {
 @MainActor
 private final class FrameTestWindow: SecondaryWindow {
     let window: Widget
+    let toasts: Widget
 
     init(app: App, width: Int32 = 480, height: Int32 = 320) {
         window = adw_application_window_new(cast(app.application))
         gtk_window_set_title(cast(window), "A Window of the Live Window's")
         gtk_window_set_default_size(cast(window), width, height)
-        let overlay = adw_toast_overlay_new()!
-        adw_toast_overlay_set_child(cast(overlay), adw_status_page_new())
-        adw_application_window_set_content(cast(window), overlay)
+        toasts = adw_toast_overlay_new()
+        adw_toast_overlay_set_child(cast(toasts), adw_status_page_new())
+        adw_application_window_set_content(cast(window), toasts)
     }
 }

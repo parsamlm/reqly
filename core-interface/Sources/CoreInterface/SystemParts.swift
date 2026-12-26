@@ -44,6 +44,10 @@ public struct SystemParts: Sendable {
     /// The lowest port an app may listen on without an administrator, such as 1024 on Linux, or
     /// 1 where it may use any. Reverse proxies below it are refused.
     public var lowestPort: @Sendable () -> Int
+    /// Reqly itself, as the app that sent the requests you write and resend, named as the system
+    /// names apps, so their row has Reqly's icon: by its desktop ID on Linux, and by its program
+    /// elsewhere, as on Windows.
+    public var reqly: Source
 
     public init(
         rootStore: (@Sendable (_ file: URL) -> any RootStore)? = nil,
@@ -55,7 +59,8 @@ public struct SystemParts: Sendable {
         networkAddresses: @escaping @Sendable () -> [Address] = { [] },
         hardwareAddress: @escaping @Sendable (_ ip: String) -> String? = { _ in nil },
         findAdb: @escaping @Sendable () -> AndroidDebugBridge? = { AndroidDebugBridge.find() },
-        lowestPort: @escaping @Sendable () -> Int = { 1 }
+        lowestPort: @escaping @Sendable () -> Int = { 1 },
+        reqly: Source = Source(name: "Reqly", path: CommandLine.arguments.first)
     ) {
         self.rootStore = rootStore
         self.proxySwitch = proxySwitch
@@ -65,6 +70,7 @@ public struct SystemParts: Sendable {
         self.hardwareAddress = hardwareAddress
         self.findAdb = findAdb
         self.lowestPort = lowestPort
+        self.reqly = reqly
     }
 }
 

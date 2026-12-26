@@ -52,7 +52,7 @@ While Reqly decrypts a host, a request can fail because the app didn't accept Re
 - **On Android 7 and later,** apps trust a certificate you installed only if they opt in. Debug builds of your own apps can: see [Your Android app](/docs/android-apps/).
 
 **"The server's certificate isn't valid, so Reqly didn't send the request."**
-Your computer doesn't trust the certificate the server sent. If it's your own server, with a certificate of its own, make your computer trust that certificate: on the Mac, in Keychain Access; on Windows, in its certificate manager, `certmgr.msc`, under **Trusted Root Certification Authorities**.
+Reqly says why after that. If it says your computer doesn't trust the certificate the server sent, and it's your own server, with a certificate of its own, make your computer trust that certificate: on the Mac, in Keychain Access; on Windows, in its certificate manager, `certmgr.msc`, under **Trusted Root Certification Authorities**. If Reqly says the certificate isn't for this host, and it's a server on your computer that an emulator calls at `10.0.2.2`, the certificate has to be for `127.0.0.1`, where Reqly sends the request. One only for `10.0.2.2` or `localhost` isn't enough.
 
 **"The server asked for a client certificate, and Reqly has none for this host."**
 Add the certificate in **Settings › Client Certificates** on the Mac, or **Settings › Client certificates** on Windows. See [Connections](/docs/connections/#client-certificates).

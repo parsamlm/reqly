@@ -22,6 +22,7 @@ extension SelfCheck {
         try await withoutComplaints("Allow Devices on This Network") { try await checkAllowSwitch() }
         try await withoutComplaints("a device you let in") { try await checkKnownDevice() }
         try await withoutComplaints("the setup code") { try await checkSetupCode() }
+        try await withoutComplaints("the focus as the window narrows") { try await checkDevicesFocusAsItNarrows() }
         try await withoutComplaints("a device that asks") { try await checkDeviceQuestion() }
         try await withoutComplaints("a question whose device stops waiting") { try await checkQuestionFollows() }
         try await withoutComplaints("Waiting for You") { try await checkWaitingInDevices() }
@@ -296,6 +297,71 @@ extension SelfCheck {
                 + narrow.joined(separator: "; "))
     }
 
+    /// Allow Devices on This Network keeps the keyboard's focus as the window narrows to 520
+    /// pixels, past 550 sp, and widens back to 880, as the window's breakpoint hides all it holds
+    /// for a frame. On each page, a focus on its tab goes to its tab where the tabs are now, at the
+    /// bottom at 520 pixels and back in the header bar at 880, rather than to a page's widget, or
+    /// to whichever tab libadwaita gives it to, as it gives the focus to the window's first widget
+    /// and moves it on as GTK asked meanwhile: on 1.5, to Android Emulators' tab, the second.
+    private func checkDevicesFocusAsItNarrows() async throws {
+        let devices = try await openDevicesWindow()
+        devices.pausesRefresh = true
+        defer {
+            devices.pausesRefresh = false
+            devices.present(on: .phones)
+        }
+        let phones = devices.phones
+        let focus = { gtk_root_get_focus(cast(devices.window)) }
+        try await resizeWindow(devices.window, to: 880)
+        gtk_widget_grab_focus(phones.allowRow)
+        try await until("Allow Devices on This Network to have the focus", seconds: 3) {
+            focus().map { $0 == phones.allowRow || gtk_widget_is_ancestor($0, phones.allowRow) != 0 } == true
+        }
+        let had = try present(focus(), "nothing has the focus")
+        for (pixels, isNarrow) in [(Int32(520), true), (880, false)] {
+            try await resizeWindow(devices.window, to: pixels)
+            let narrows = adw_application_window_get_current_breakpoint(cast(devices.window)) == devices.narrow
+            try require(
+                narrows == isNarrow, "at \(pixels) pixels, the window's breakpoint \(narrows ? "applies" : "doesn't")")
+            let now = focus()
+            try require(
+                now == had,
+                "at \(pixels) pixels, the \(now.map { typeName(raw($0)) } ?? "nothing") has the focus, not Allow "
+                    + "Devices on This Network")
+        }
+
+        let pages: [(String, DevicesWindow.Page)] = [
+            ("Android Emulators' tab", .emulators), ("Phones and Tablets' tab", .phones),
+        ]
+        for (name, page) in pages {
+            devices.present(on: page)
+            await settle(devices.window)
+            let tab = try present(DetailsPane.chosenTab(in: devices.switcher), "the header bar shows no chosen tab")
+            gtk_widget_grab_focus(tab)
+            try await until("\(name) to have the focus", seconds: 3) { focus() == tab }
+            for (pixels, isNarrow) in [(Int32(520), true), (880, false)] {
+                try await resizeWindow(devices.window, to: pixels)
+                let narrows = adw_application_window_get_current_breakpoint(cast(devices.window)) == devices.narrow
+                try require(
+                    narrows == isNarrow,
+                    "at \(pixels) pixels, the window's breakpoint \(narrows ? "applies" : "doesn't")")
+                let place = isNarrow ? "at the bottom" : "in the header bar"
+                let chosen = try present(
+                    DetailsPane.chosenTab(in: isNarrow ? devices.switcherBar : devices.switcher),
+                    "at \(pixels) pixels, no chosen tab shows \(place)")
+                let now = focus()
+                try require(
+                    now == chosen && devices.page == page,
+                    "at \(pixels) pixels, the \(now.map { typeName(raw($0)) } ?? "nothing") has the focus, not "
+                        + "\(name) \(place), on the \(devices.page) page")
+            }
+        }
+        note(
+            "the focus as the window narrows: Allow Devices on This Network kept it at 520 pixels, past 550 sp, and "
+                + "back at 880; Android Emulators' tab, and Phones and Tablets', went to their tab at the bottom at "
+                + "520, and back in the header bar at 880")
+    }
+
     /// The pixels of a PNG that are black, and those that are neither black nor white.
     private static func darkPixels(in file: URL) throws -> (dark: Int, other: Int) {
         var error: UnsafeMutablePointer<GError>?
@@ -453,7 +519,10 @@ extension SelfCheck {
 
     /// A made-up device in the Devices window's Waiting for You, with Don't Allow, which turns it
     /// away, and the way Reqly gets your attention there: nothing on Phones and Tablets, which
-    /// shows it, and a toast with Review… on Android Emulators.
+    /// shows it, unless Your Android App… shows over it, when a toast with Review… does, in the
+    /// dialog, gone as the dialog closes; and a toast with Review… on Android Emulators, and in
+    /// Your Android App… over them, which, once it has gone by itself, doesn't come back in the
+    /// window as the dialog closes.
     private func checkWaitingInDevices() async throws {
         let devices = try await openDevicesWindow()
         devices.pausesRefresh = true
@@ -472,6 +541,23 @@ extension SelfCheck {
         await settle(devices.window)
         let shown = app.getAttention(attention, activeWindow: devices.window)
         try require(shown == .nothing, "with Phones and Tablets showing, the way was \(shown)")
+        // Your Android App… over the page hides it: a toast in the dialog, with Review…, which goes
+        // as the dialog closes, with none in its place, as the page shows the device again.
+        devices.showAndroidApp()
+        try await until("Your Android App to open", seconds: 5) { devices.androidApp?.isShowing == true }
+        let androidApp = try present(devices.androidApp, "no Your Android App").dialog
+        await settle(devices.window)
+        let under = app.getAttention(attention, activeWindow: devices.window)
+        try require(under == .toast, "under Your Android App…, the way was \(under)")
+        try await until("the toast in Your Android App", seconds: 2) {
+            self.toastWords(in: androidApp).contains(attention.title)
+                && RulesCheckKit.toastButton(attention.button, in: androidApp) != nil
+        }
+        adw_dialog_close(cast(androidApp))
+        try await until("Your Android App to close, and its toast to go, with none in the window", seconds: 2) {
+            !showsDialog(devices.window) && !self.toastWords(in: androidApp).contains(attention.title)
+                && !self.toastWords(in: devices.window).contains(attention.title)
+        }
         devices.present(on: .emulators)
         await settle(devices.window)
         let toasted = app.getAttention(attention, activeWindow: devices.window)
@@ -479,6 +565,35 @@ extension SelfCheck {
         try await until("the toast in the Devices window") {
             self.toastWords(in: devices.window).contains("A device wants to use Reqly")
         }
+        // A toast in Your Android App… over them that has gone by itself, after its time, said it
+        // in full: none comes back in the window as the dialog closes, though the page doesn't
+        // show the device. With a screen reader, it stays until it's used or closed: closed here,
+        // as its close button does.
+        devices.showAndroidApp()
+        try await until("Your Android App to open over Android Emulators", seconds: 5) {
+            devices.androidApp?.isShowing == true
+        }
+        let overEmulators = try present(devices.androidApp, "no Your Android App").dialog
+        await settle(devices.window)
+        let inDialog = app.getAttention(attention, activeWindow: devices.window)
+        try require(inDialog == .toast, "under Your Android App… over Android Emulators, the way was \(inDialog)")
+        try await until("the toast in Your Android App over Android Emulators", seconds: 2) {
+            self.toastWords(in: overEmulators).contains(attention.title)
+        }
+        let started = monotonicMicroseconds()
+        if DetailsBlocks.lastToastTimeout == 0, let toast = app.attentionToasts[attention.id] {
+            adw_toast_dismiss(toast)
+        }
+        try await until("the toast in Your Android App over Android Emulators to go", seconds: 8) {
+            !self.toastWords(in: devices.window).contains(attention.title)
+        }
+        let went = String(format: "%.1f", Double(monotonicMicroseconds() - started) / 1_000_000)
+        adw_dialog_close(cast(overEmulators))
+        try await until("Your Android App over Android Emulators to close") { !showsDialog(devices.window) }
+        try? await Task.sleep(for: .milliseconds(1500))
+        try require(
+            !toastWords(in: devices.window).contains(attention.title),
+            "the toast that went in Your Android App… after \(went) s came back in Devices as the dialog closed")
         devices.present(on: .phones)
         await settle(devices.window)
         let waiting = try present(devices.phones.waitingRow("made-up-3"), "Waiting for You has no row for the device")
@@ -506,7 +621,8 @@ extension SelfCheck {
         note(
             "Waiting for You: “A device at 192.0.2.23”, heard as it came, Don't Allow by the keyboard turned it "
                 + "away, the focus went to the switch, and Ctrl+W closed the window; attention: nothing on Phones and "
-                + "Tablets, a toast on Android Emulators")
+                + "Tablets, a toast in Your Android App… over it, gone as it closed, and a toast on Android Emulators, "
+                + "and in Your Android App… over them, gone after \(went) s, with none in the window as it closed")
     }
 
     /// " · Devices can connect", while Reqly captures and devices may connect, as made up in the

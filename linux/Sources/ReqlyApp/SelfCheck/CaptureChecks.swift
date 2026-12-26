@@ -66,7 +66,9 @@ extension SelfCheck {
     /// The switch, reached with Tab and turned on from the keyboard, points the stand-in for your
     /// desktop's proxy, GNOME's and KDE's, at Reqly and keeps a restore file. A request from this
     /// process goes through Reqly to a server on 127.0.0.1, and its row names this process, with a
-    /// program's icon. Turning the switch off puts the stand-in back exactly as it was.
+    /// program's icon, or Reqly, with Reqly's icon, when Reqly's desktop entry is installed, as
+    /// any copy of Reqly is Reqly then. Turning the switch off puts the stand-in back exactly as
+    /// it was.
     func checkCapture() async throws {
         let captureSwitch = try await switchReady()
         let standIn = try standInFile()
@@ -121,8 +123,14 @@ extension SelfCheck {
         let row = try present(found, "there's no row")
         let text = RowText(row)
         let process = try present(Processes.read(getpid()), "this process can't be read")
+        let entries = list.icons.entries
+        // Reqly's name, when its entry is the one this process matches.
+        let reqly = await onOwnThread {
+            entries.entry(for: process).flatMap { $0.id == Crediting.reqlyID ? $0.name : nil }
+        }
+        let app = reqly ?? process.name
         note("row: \(text.app) · \(text.method) · \(text.host) · \(text.path) · \(text.status) · \(text.size)")
-        try require(text.app == process.name, "the row's app is \(text.app), not \(process.name)")
+        try require(text.app == app, "the row's app is \(text.app), not \(app)")
         try require(row.source?.path == process.path, "the row's program is \(row.source?.path ?? "none")")
         try require(text.method == "GET" && text.host == origin && text.path == "/self-check/capture", "\(text)")
         try require(text.status == "200" && text.size == "2 B", "the row's status is \(text.status), size \(text.size)")
@@ -134,7 +142,11 @@ extension SelfCheck {
         }
         let names = themedNames(try present(icon, "there's no icon"))
         note("app icon: \(names.joined(separator: ", "))")
-        try require(names.first == AppIcon.genericName, "the app's icon isn't a program's")
+        if reqly != nil {
+            try require(names.first == Crediting.reqlyID, "the app's icon isn't Reqly's")
+        } else {
+            try require(names.first == AppIcon.genericName, "the app's icon isn't a program's")
+        }
 
         // An encrypted connection, which Reqly passes through untouched before HTTPS is set up.
         let tunnel = try await onOwnThread { Result { try Loopback.connect(to: port) } }.get()
@@ -934,7 +946,7 @@ extension SelfCheck {
     }
 
     /// An app's icon, once it's found.
-    private func icon(for source: Source, in icons: AppIcons) async throws -> OpaquePointer {
+    func icon(for source: Source, in icons: AppIcons) async throws -> OpaquePointer {
         var icon: OpaquePointer?
         try await until("\(source.name)'s icon") {
             icon = icons.icon(for: source)
@@ -944,7 +956,7 @@ extension SelfCheck {
     }
 
     /// A themed icon's names, in the order GTK tries them, or none for another kind of icon.
-    private func themedNames(_ icon: OpaquePointer) -> [String] {
+    func themedNames(_ icon: OpaquePointer) -> [String] {
         guard typeName(raw(icon)) == "GThemedIcon", var names = g_themed_icon_get_names(cast(icon)) else { return [] }
         var found: [String] = []
         while let name = names.pointee {

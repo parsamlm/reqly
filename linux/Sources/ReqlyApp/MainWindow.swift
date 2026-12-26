@@ -74,8 +74,8 @@ final class MainWindow {
     let menu: OpaquePointer
     /// Under the list's header bar, in the live window: a request a breakpoint holds, while the
     /// details don't show it, and a device that waits to be let in.
-    let pausedBanner = Banner()
-    let deviceBanner = Banner()
+    let pausedBanner = Banner(quietOutOfView: true)
+    let deviceBanner = Banner(quietOutOfView: true)
     let sidebar: Sidebar
     let search: SearchBar
     let filters: FilterBar
@@ -102,7 +102,9 @@ final class MainWindow {
     let headerNarrows: OpaquePointer
     let sizeGoes: OpaquePointer
     private let statusDot: Widget
-    private let toasts: Widget
+    /// Its AdwToastOverlay, around its content, where its toasts show, as what needs you does
+    /// while it's the window you're in: see ``App/getAttention(_:activeWindow:)``.
+    let toasts: Widget
     /// The panes, or, in a file's window, what shows while the file opens or once it couldn't,
     /// each under a header bar of its own, as the panes' don't show meanwhile.
     private let content: Widget
@@ -384,6 +386,14 @@ final class MainWindow {
         for breakpoint in [columnsGo, headerNarrows, sizeGoes] {
             adw_application_window_add_breakpoint(cast(window), breakpoint)
         }
+        // As each changes, libadwaita hides all the window holds for a frame, as it hides the
+        // details as their tabs move: whatever had the keyboard's focus has it again, a row or the
+        // search's field as well as a widget in the details, whose leaving waits for it. One
+        // keeper for the whole window, so no second one takes the focus GTK moves meanwhile for
+        // its own.
+        if let kept = BreakpointFocus(window: window) {
+            details.keepFocus(with: kept)
+        }
         self.detailsOver = detailsOver
         self.sidebarFolds = sidebarFolds
         self.listNarrows = listNarrows
@@ -548,12 +558,13 @@ final class MainWindow {
     }
 
     /// Shows a short message at the bottom of the window, which goes by itself, and screen readers
-    /// hear it: see ``DetailsBlocks/toast(_:from:button:isUrgent:onButton:)``.
+    /// hear it: see ``DetailsBlocks/toast(_:from:button:isUrgent:onButton:)``, which gives the toast.
+    @discardableResult
     func toast(
         _ text: String, button: String? = nil, isUrgent: Bool = false, onButton: (@MainActor () -> Void)? = nil
-    ) {
-        guard !isClosed else { return }
-        DetailsBlocks.toast(text, from: toasts, button: button, isUrgent: isUrgent, onButton: onButton)
+    ) -> OpaquePointer? {
+        guard !isClosed else { return nil }
+        return DetailsBlocks.toast(text, from: toasts, button: button, isUrgent: isUrgent, onButton: onButton)
     }
 
     /// AdwWindowTitle keeps room for 5 characters of its title and subtitle at the least, which a
@@ -821,11 +832,6 @@ final class MainWindow {
             gtk_widget_set_tooltip_text(button, name)
             setAccessibleLabel(button, name)
         }
-    }
-
-    /// Whether the Rules menu shows, from either of its buttons.
-    var showsRulesMenu: Bool {
-        [rulesButton, narrowRulesButton].contains { gtk_menu_button_get_active(cast($0)) != 0 }
     }
 
     /// Add or Edit Comment…, from a row's menu: its request, selected, on the details' Overview,

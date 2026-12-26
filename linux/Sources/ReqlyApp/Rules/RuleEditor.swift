@@ -1,4 +1,5 @@
 import CGtk
+import CGtkShim
 import CoreInterface
 import Foundation
 import GtkBinding
@@ -321,6 +322,32 @@ final class RuleEditor {
             let status = Self.statusRow()
             adw_preferences_group_add(cast(group), status)
             kindRows["block-status"] = status
+            // The list's Down keys that Status's field leaves, such as Ctrl+Down and Shift+Page
+            // Down, do nothing in the list's last row, rather than move the focus down from the
+            // chosen way above, where Tab left the list's cursor, to the next way, which gives it
+            // back to the chosen one, so a Down key took the focus up. Its Up keys, such as
+            // Ctrl+Up, go straight to the chosen way: once a click on Status's title puts the
+            // list's cursor there, the list would move the focus to the way above Status, which
+            // gives it on to the chosen one.
+            let keys = gtk_event_controller_key_new()!
+            let firstWay = ways[0].row
+            connect(keys, "key-pressed") { (arguments: Arguments) in
+                let downs = [GDK_KEY_Down, GDK_KEY_KP_Down, GDK_KEY_Page_Down, GDK_KEY_KP_Page_Down]
+                let ups = [GDK_KEY_Up, GDK_KEY_KP_Up, GDK_KEY_Page_Up, GDK_KEY_KP_Page_Up]
+                let others =
+                    GDK_ALT_MASK.rawValue | GDK_SUPER_MASK.rawValue | GDK_HYPER_MASK.rawValue | GDK_META_MASK.rawValue
+                let key = arguments.uint(1)
+                guard arguments.flags(3) & others == 0 else { return }
+                if downs.contains(where: { UInt32($0) == key }) {
+                    arguments.returns(true)
+                } else if ups.contains(where: { UInt32($0) == key }),
+                    let chosen = reqly_choice_row_get_chosen(firstWay)
+                {
+                    gtk_widget_grab_focus(chosen)
+                    arguments.returns(true)
+                }
+            }
+            gtk_widget_add_controller(status, keys)
         case .script, .slowNetwork:
             break
         }

@@ -57,6 +57,14 @@ struct Authority: Hashable, Sendable {
         ["127.0.0.1", "localhost", "::1", "0.0.0.0"].contains(host)
     }
 
+    /// Where this is for an app on this computer. An Android emulator's apps reach the computer
+    /// at 10.0.2.2, and the emulator's connections come from the computer itself, so for a
+    /// connection from this computer, 10.0.2.2 is this computer, on the same port. A device on
+    /// the network gets every address as it is.
+    func reached(fromThisComputer: Bool) -> Authority {
+        fromThisComputer && host == "10.0.2.2" ? Authority(host: "127.0.0.1", port: port) : self
+    }
+
     /// TLS needs to know whether to ask the server for a name or an address.
     var isIPAddress: Bool {
         var v4 = in_addr()

@@ -11,10 +11,10 @@ extension SystemParts {
     /// Linux's own parts: your desktop's proxy setting, GNOME's and KDE's, from LinuxDesktop;
     /// Reqly's certificate, its key in your keyring and the places apps trust it, and the other
     /// secrets, from LinuxTrust; which app opened each connection, this computer's network
-    /// addresses and its neighbors' hardware addresses, from LinuxApps; and the lowest port Linux
-    /// lets an ordinary user listen on. adb is found where the core looks. The app names the files,
-    /// in the folders ``LinuxFolders`` gives. Test runs ask for stand-ins, which never touch the
-    /// computer's settings, certificates or keyring.
+    /// addresses and its neighbors' hardware addresses, from LinuxApps; the lowest port Linux
+    /// lets an ordinary user listen on; and Reqly itself, as its own requests' app. adb is found
+    /// where the core looks. The app names the files, in the folders ``LinuxFolders`` gives. Test
+    /// runs ask for stand-ins, which never touch the computer's settings, certificates or keyring.
     public static let linux = linux()
 
     /// Linux's parts, with the root helper that trusts the certificate in the computer's list at
@@ -44,8 +44,13 @@ extension SystemParts {
             },
             hardwareAddress: { NetworkNeighbors.hardwareAddress(of: $0) },
             findAdb: { adb.map { AndroidDebugBridge(executable: URL(filePath: $0)) } ?? AndroidDebugBridge.find() },
-            lowestPort: { lowestPort() })
+            lowestPort: { lowestPort() }, reqly: linuxReqly)
     }
+
+    /// Reqly itself, as the app that sent the requests you write and resend: by its desktop ID, as
+    /// apps are credited, so their row in the sidebar has Reqly's icon, and by its program.
+    public static let linuxReqly = Source(
+        name: "Reqly", bundleID: Crediting.reqlyID, path: Crediting.runningReqly ?? CommandLine.arguments.first)
 
     /// The lowest port Linux lets an ordinary user listen on, which reverse proxies keep to:
     /// `net.ipv4.ip_unprivileged_port_start`, from `file`. It's 1024 unless the system lowered

@@ -153,6 +153,10 @@ final class DetailsPane {
     /// The request the comment field's words are about, and whether it has the focus.
     private var commentOf: ExchangeID?
     private var isInComment = false
+    /// Whether the focus left the comment field only as the tabs moved, or a breakpoint of the
+    /// window's changed, to have it back once the pane shows what it holds again, so you're still
+    /// writing.
+    private var commentLeftAsTabsMoved = false
     /// The menu's entries as they read now, so each changes only when its words do.
     private var menuEntries = ["Pin Request", "Add Comment…", ""]
     /// Each request shown counts up, so a read for one that's gone is dropped. One read at a time,
@@ -167,6 +171,13 @@ final class DetailsPane {
     /// The page a live request changed on while the keyboard's focus was in it, which is built
     /// again once the focus leaves it.
     private var waiting: Page?
+    /// How many times the tabs moved between the header bar and the bottom of the pages, so a wait
+    /// for them to show ends once they move again.
+    private var tabMoves = 0
+    /// Give the focus back to the widget in the pane that had it, rather than a tab, as the tabs
+    /// move, and to the one that had it, a tab too, as the window's own breakpoints change: see
+    /// tabsMoved(), keepFocus(in:) and keepFocus(with:).
+    private var keptFocus: [BreakpointFocus] = []
     /// What the pane hears from its session and HTTPS, until it goes, as a composer's does before
     /// the live session.
     private var listener: Int?
@@ -318,6 +329,14 @@ final class DetailsPane {
         for tabs in [switcher, switcherBar] {
             focusTabOnClick(tabs)
         }
+        // The tabs move as the breakpoint's setters show and hide them.
+        connect(switcher, "notify::visible") { [weak self] in self?.tabsMoved() }
+        connect(switcherBar, "notify::reveal") { [weak self] in self?.tabsMoved() }
+        // A focus on a tab goes to the tab that shows, as the tabs move: see tabsMoved().
+        keepFocus(through: widget) { [weak self] focus in
+            guard let self else { return false }
+            return !Self.isInside(focus, switcher) && !Self.isInside(focus, switcherBar)
+        }
         listener = model.listen { [weak self] event in
             guard let self, let shown, case .rows(_, _, _, let steps) = event else { return }
             // A live request changes as it goes, and one a filter hides sends no change.
@@ -428,17 +447,19 @@ final class DetailsPane {
         }
         bodies = [:]
         messagesPage = nil
+        gtk_widget_set_visible(commentSection, 0)
+        gtk_widget_set_visible(heading, 0)
+        gtk_widget_set_sensitive(menuButton, cBool(id != nil))
+        showChosenPage()
+        // The paused editor takes the pages' place before they empty, so a focus in them goes to
+        // it, rather than going with what they held.
+        showPaused()
         for box in contents.values {
             DetailsBlocks.empty(box)
         }
         for widget in leaving {
             g_object_unref(raw(widget))
         }
-        gtk_widget_set_visible(commentSection, 0)
-        gtk_widget_set_visible(heading, 0)
-        gtk_widget_set_sensitive(menuButton, cBool(id != nil))
-        showChosenPage()
-        showPaused()
         updateActions()
         if id != nil {
             read()
@@ -476,13 +497,20 @@ final class DetailsPane {
         let goes = [content, heading, switcher, switcherBar]
         let wasInWhatGoes = focus.map { focus in goes.contains { Self.isInside(focus, $0) } } ?? false
         var hadEditorsFocus = false
+        // The editor that goes is taken away last, once the focus has left it: GTK forgets a focus
+        // taken away with its widget only in the widget's parent, so the pages' stack would keep
+        // the editor's slot as where its focus is, and Tab would pass the pages by.
+        var leaving: (any PausedEditing)?
         if let editor = pausedEditor, !isHeld || editor.id != shown {
             hadEditorsFocus = focus.map { gtk_widget_is_ancestor($0, editor.widget) != 0 } ?? false
             pausedEditor = nil
-            gtk_box_remove(cast(pausedSlot), editor.widget)
+            leaving = editor
         }
         var made = false
-        if isHeld, pausedEditor == nil, let id = shown, let editor = makePausedEditor(for: id) {
+        let comesBack: (Widget) -> Bool = { [weak self] in self?.focusComesBack(to: $0) == true }
+        if isHeld, pausedEditor == nil, let id = shown,
+            let editor = makePausedEditor(for: id, focusComesBack: comesBack)
+        {
             pausedEditor = editor
             gtk_box_append(cast(pausedSlot), editor.widget)
             made = true
@@ -493,6 +521,9 @@ final class DetailsPane {
         if showsPages {
             showPagesBars(true)
         }
+        let hasTabsFocus = hadEditorsFocus && !made && focusTab()
+        // GtkStack gives a focus still in the editor to the widget the pages last had it on, or to
+        // their first, if no tab shows yet to take it.
         gtk_stack_set_visible_child(cast(content), showing)
         if made, let editor = pausedEditor {
             // A focus still in the pane follows it, and so does none, or one on a widget that has
@@ -503,12 +534,16 @@ final class DetailsPane {
             }
             editorLeftWithFocus = nil
         } else if hadEditorsFocus {
-            // The pages' first widget, if no tab shows yet to take it, or More, so it stays in the
-            // pane rather than going to the window's first widget a frame later.
-            if !focusTab(), gtk_widget_child_focus(content, GTK_DIR_TAB_FORWARD) == 0 {
+            // Or More, so it stays in the pane rather than going to the window's first widget a
+            // frame later.
+            let now = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
+            if !hasTabsFocus, let leaving, now.map({ gtk_widget_is_ancestor($0, leaving.widget) != 0 }) ?? true {
                 gtk_widget_grab_focus(menuButton)
             }
             editorLeftWithFocus = shown
+        }
+        if let leaving {
+            gtk_box_remove(cast(pausedSlot), leaving.widget)
         }
         if !showsPages {
             showPagesBars(false)
@@ -660,7 +695,9 @@ final class DetailsPane {
     }
 
     /// The keyboard's focus moved, as the window hears: a page that waited for it to leave is built
-    /// now, and a message's row it left says its place.
+    /// now, and a message's row it left says its place. GTK and libadwaita move the focus out of the
+    /// pane for a frame as the tabs move, or a breakpoint of the window's changes, and a page whose
+    /// widget has it again then still waits.
     func focusMoved() {
         messagesPage?.focusMoved()
         guard let page = waiting else { return }
@@ -670,15 +707,18 @@ final class DetailsPane {
             return
         }
         let focus = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
-        guard focus.map({ gtk_widget_is_ancestor($0, box) == 0 }) ?? true else { return }
+        guard focus.map({ gtk_widget_is_ancestor($0, box) == 0 }) ?? true, !focusComesBack(to: box)
+        else { return }
         waiting = nil
         refresh(page)
     }
 
     /// Builds `page` with `build` from `what`, unless it showed `what` already, or unless it
-    /// `waitsForFocus` while the live request it shows has the keyboard's focus in it. Built again
-    /// for the same request, the page stays where it was scrolled to, and the widget in the place
-    /// of the one that had the focus has it. A body's view stays as it was, as `build` puts it back.
+    /// `waitsForFocus` while the live request it shows has the keyboard's focus in it, or will have
+    /// it again once the pane shows what it holds as the tabs move, or as a breakpoint of the
+    /// window's changes. Built again for the same request, the page stays where it was scrolled
+    /// to, and the widget in the place of the one that had the focus has it. A body's view stays as
+    /// it was, as `build` puts it back.
     private func rebuild<What: Hashable>(
         _ page: Page, showing what: What, _ build: (What, Widget) -> Void, _ waitsForFocus: Bool
     ) {
@@ -687,7 +727,7 @@ final class DetailsPane {
         let isSameRequest = built[page] != nil
         let focus = gtk_widget_get_root(widget).flatMap { gtk_root_get_focus($0) }
         if waitsForFocus, isSameRequest, summary?.state.isFinished == false,
-            let focus, gtk_widget_is_ancestor(focus, box) != 0
+            focus.map({ gtk_widget_is_ancestor($0, box) != 0 }) == true || focusComesBack(to: box)
         {
             waiting = page
             return
@@ -871,9 +911,16 @@ final class DetailsPane {
     /// field, as while the menu Add Comment… came from closes, so you're still writing. So does
     /// leaving it before the request's row is read, as libadwaita gives it the focus it had in
     /// the details as they open over the list, and takes it away: you haven't written in it yet.
+    /// As the tabs move, or a breakpoint of the window's changes, GTK and libadwaita take the focus
+    /// out of the field for a frame, and the pane gives it back: what leaving does waits till then,
+    /// and happens only if it didn't.
     private func commentLeft() {
         let focus = gtk_widget_get_root(commentField).flatMap { gtk_root_get_focus($0) }
         if let focus, focus == commentField || gtk_widget_is_ancestor(focus, commentField) != 0 {
+            return
+        }
+        if focusComesBack(to: commentField) {
+            commentLeftAsTabsMoved = true
             return
         }
         isInComment = false
@@ -1068,8 +1115,87 @@ final class DetailsPane {
         return false
     }
 
-    /// The tab that's on among `tabs`, the button that takes the focus and shows checked.
-    private static func chosenTab(in tabs: Widget) -> Widget? {
+    /// The tabs moved to the header bar or under the pages, as the pane widened or narrowed. As the
+    /// pane is first laid out after it shows, a focus on a tab that hid goes at once to the tab
+    /// that shows, rather than to wherever GTK would move it a frame later, as when a composer's
+    /// response first comes over the request wider than it was beside it, just after its tab took
+    /// the focus. Laid out again, as its window narrows or widens, the pane hides what it holds for
+    /// the frame in which the tabs move, as libadwaita's breakpoint bin does, and GTK and libadwaita
+    /// move the focus that was in it meanwhile, in the pane or out of it: a focus that was on a tab
+    /// goes wherever they move it, and then to the tab that shows, once it shows, if that's within
+    /// half a second of the next frame and the tabs haven't moved again; and one elsewhere in the
+    /// pane goes back to its widget once the pane shows again, as ``BreakpointFocus`` has it.
+    private func tabsMoved() {
+        tabMoves += 1
+        guard let focus = gtk_widget_get_root(widget).flatMap({ gtk_root_get_focus($0) }),
+            Self.isInside(focus, switcher) || Self.isInside(focus, switcherBar)
+        else { return }
+        let hid =
+            (Self.isInside(focus, switcher) && gtk_widget_get_visible(switcher) == 0)
+            || (Self.isInside(focus, switcherBar) && adw_view_switcher_bar_get_reveal(cast(switcherBar)) == 0)
+        guard hid, !focusTab(), gtk_widget_get_mapped(widget) != 0 else { return }
+        let move = tabMoves
+        // From the next frame, however late it comes.
+        var until: Int?
+        tick(widget) { [weak self] in
+            guard let self, tabMoves == move, !focusTab() else { return false }
+            let now = monotonicMicroseconds()
+            let deadline = until ?? now + 500_000
+            until = deadline
+            return now < deadline
+        }
+    }
+
+    /// As `window`'s own breakpoints change, the focus in the pane goes back to its widget too, as
+    /// when the tabs move: the window's breakpoint bin hides all it holds for that frame, the pane
+    /// with it. So does a focus on the chosen tab. A tab that hid as the tabs moved, as the pane
+    /// was laid out for the window's change, just before it, doesn't show in the next frame
+    /// either, and tabsMoved() gives the focus to the one that shows. Where the change folds the
+    /// pane away, as when a composer's response goes under its request, the widget doesn't show,
+    /// and what leaving it does happens once the window shows again.
+    func keepFocus(in window: Widget) {
+        let pane = widget
+        guard let kept = BreakpointFocus(window: window, keeps: { Self.isInside($0, pane) }) else { return }
+        keepFocus(with: kept)
+    }
+
+    /// Gives the focus in the pane back to its widget, for which `keeps` is true, as `bin`'s
+    /// breakpoint changes.
+    private func keepFocus(through bin: Widget, keeps: @escaping (Widget) -> Bool) {
+        keepFocus(
+            with: BreakpointFocus(bin) { [weak self] focus in
+                guard let self else { return false }
+                return Self.isInside(focus, widget) && keeps(focus)
+            })
+    }
+
+    /// What the comment field, the paused editor and a live page do as the focus leaves them waits
+    /// while `kept`, which watches the pane's breakpoint bin or its window's, waits to give their
+    /// widget the focus back, and happens once each wait has ended, if the focus didn't come back.
+    /// The live window gives the pane its own, which keeps a focus anywhere in the window, so that
+    /// no second keeper of the window's takes the focus GTK moves meanwhile for its own.
+    func keepFocus(with kept: BreakpointFocus) {
+        kept.onEnd = { [weak self] in
+            guard let self else { return }
+            if commentLeftAsTabsMoved {
+                commentLeftAsTabsMoved = false
+                commentLeft()
+            }
+            pausedEditor?.focusWaitEnded()
+            focusMoved()
+        }
+        keptFocus.append(kept)
+    }
+
+    /// Whether the focus goes back to a widget in `ancestor` once the pane, or its window, shows
+    /// what it holds again.
+    private func focusComesBack(to ancestor: Widget) -> Bool {
+        keptFocus.contains { $0.keeps(in: ancestor) }
+    }
+
+    /// The tab that's on among `tabs`, the button that takes the focus and shows checked, if it
+    /// shows.
+    static func chosenTab(in tabs: Widget) -> Widget? {
         var child = gtk_widget_get_first_child(tabs)
         while let widget = child {
             let isChecked = gtk_widget_get_state_flags(widget).rawValue & GTK_STATE_FLAG_CHECKED.rawValue != 0

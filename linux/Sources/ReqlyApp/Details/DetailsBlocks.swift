@@ -9,11 +9,50 @@ import GtkBinding
 /// a secret, its Show button.
 @MainActor
 enum DetailsBlocks {
-    /// The toast ``toast(_:from:button:isUrgent:onButton:)`` added last, held, and its words.
-    private static var lastToast: (words: String, toast: OpaquePointer)?
+    /// The toast ``toast(_:from:button:isUrgent:onButton:)`` added last in each place, an overlay,
+    /// or a preferences dialog such as Settings, held: its words, whether it has a button, and
+    /// whether it showed at once. Each place keeps its own, as a toast in another window or in
+    /// Settings changes nothing of the toasts that wait in this one, until its next toast takes its
+    /// place, or the place goes, as its window closes.
+    private static var lastToasts: [Widget: LastToast] = [:]
+    private typealias LastToast = (words: String, toast: OpaquePointer, hasButton: Bool, showedAtOnce: Bool)
+
+    /// The words of the toast added last, anywhere, and how long it shows, in seconds, or 0 for
+    /// until it's used or closed.
+    private static var lastAdded: (words: String, timeout: UInt32)?
 
     /// The words of the toast added last, for the self-check.
-    static var lastToastWords: String? { lastToast?.words }
+    static var lastToastWords: String? { lastAdded?.words }
+
+    /// How long the toast added last shows, in seconds, or 0 for until it's used or closed, for
+    /// the self-check.
+    static var lastToastTimeout: UInt32? { lastAdded?.timeout }
+
+    /// The place each toast is in, from when it's added until it goes: see ``dismiss(_:)``.
+    private static var places: [OpaquePointer: Widget] = [:]
+
+    /// Each place where a toast showed at once moments ago, while libadwaita may still slide the
+    /// toasts there, with the toasts to dismiss once it can't: see ``dismiss(_:)``.
+    private static var settling: [Widget: Settling] = [:]
+
+    /// How long after a toast that shows at once is added libadwaita may still slide toasts in its
+    /// place, in its frame clock's microseconds: the toast it takes the place of slides away for
+    /// 300 ms, and may have slid in for up to 500 ms from moments before; with a little to spare.
+    private static let slideTime = 550_000
+
+    /// A place where libadwaita may still slide toasts.
+    private final class Settling {
+        /// The frame time by which every slide there has ended.
+        var until: Int
+        /// Whether a frame has reached `until`, so every slide ended in it or before.
+        var reached = false
+        /// The toasts to dismiss once a frame has, each held.
+        var toasts: [OpaquePointer] = []
+
+        init(until: Int) {
+            self.until = until
+        }
+    }
 
     /// A section: its title, how many it holds, and `end`, such as Copy Headers, beside them, over
     /// `content`, each piece under the one before.
@@ -179,45 +218,154 @@ enum DetailsBlocks {
     /// AdwPreferencesDialog, has its own. libadwaita says a toast to screen readers itself from
     /// 1.7, with its button, as the self-check hears, but 1.5 doesn't, so there they hear it from
     /// here, with the button too, as they do when no toast can show. A toast with the same words
-    /// as the one before takes its place, so quick copies show one "Copied", said once, rather
-    /// than one after another. With `button`, such as Undo or Show, the toast has a button that
-    /// runs `onButton`; an urgent one shows at once, before toasts that wait.
+    /// as the one before in its window takes its place, so quick copies show one "Copied", said
+    /// once, rather than one after another. With `button`, such as Undo or Show, the toast has a
+    /// button that runs `onButton`, and stays while a screen reader runs until it's used or
+    /// closed, as Tab may take longer to reach it than libadwaita's 5 s; an urgent one shows at
+    /// once, before toasts that wait, as every toast does while a screen reader runs. A toast with
+    /// a button that one showing at once takes the place of shows again after it; one without,
+    /// which has shown and been heard, goes, rather than come back out of turn, maybe minutes
+    /// later, once a toast that stays is closed, whatever toasts other windows showed meanwhile.
+    /// Gives the toast, which its overlay holds, or nil when none could show.
+    @discardableResult
     static func toast(
         _ words: String, from widget: Widget, button: String? = nil, isUrgent: Bool = false,
         onButton: (@MainActor () -> Void)? = nil
-    ) {
+    ) -> OpaquePointer? {
         let isSettings = g_type_check_instance_is_a(cast(widget), adw_preferences_dialog_get_type()) != 0
         let overlay = isSettings ? nil : gtk_widget_get_ancestor(widget, adw_toast_overlay_get_type())
-        if isSettings || overlay != nil, let toast = adw_toast_new(words) {
+        var shown: OpaquePointer?
+        if let place = isSettings ? widget : overlay, let toast = adw_toast_new(words) {
             adw_toast_set_use_markup(toast, 0)
+            let screenReaderRuns = ScreenReader.isRunning
             if let button {
                 adw_toast_set_button_label(toast, button)
                 if let onButton {
                     connect(raw(toast), "button-clicked") { onButton() }
                 }
+                if screenReaderRuns {
+                    adw_toast_set_timeout(toast, 0)
+                }
             }
-            if isUrgent {
+            // One that stays would keep the toasts after it waiting, out of view, and unheard from
+            // libadwaita 1.7, which says a toast as it shows: each shows at once, and the one it
+            // takes the place of shows again after it.
+            let showsAtOnce = isUrgent || screenReaderRuns
+            if showsAtOnce {
                 adw_toast_set_priority(toast, ADW_TOAST_PRIORITY_HIGH)
             }
-            if let last = lastToast {
-                // Gone already, it changes nothing.
-                if last.words == words {
-                    adw_toast_dismiss(last.toast)
-                }
-                g_object_unref(raw(last.toast))
-            }
             g_object_ref(raw(toast))
-            lastToast = (words, toast)
+            places[toast] = place
+            connect(raw(toast), "dismissed") {
+                if places[toast] == place {
+                    places[toast] = nil
+                }
+            }
             if isSettings {
                 adw_preferences_dialog_add_toast(cast(widget), toast)
             } else {
                 adw_toast_overlay_add_toast(cast(overlay), toast)
             }
+            if let last = lastToasts[place] {
+                // The one before here goes only once this one is in: dismissed first, it would let
+                // a toast that waits, such as one that stays while a screen reader runs, show for a
+                // moment, and from libadwaita 1.7 be said again. Where this one shows at once, the
+                // one before waits behind it now, so it goes at once, as nothing shows as it goes;
+                // and one without a button that showed at once, and so was heard, goes too, rather
+                // than show again after this one. Either way it's still sliding away, if it showed,
+                // and libadwaita lets it go once it has. Gone already, it changes nothing.
+                if showsAtOnce, last.words == words || (last.showedAtOnce && !last.hasButton) {
+                    adw_toast_dismiss(last.toast)
+                } else if last.words == words {
+                    dismiss(last.toast)
+                }
+                g_object_unref(raw(last.toast))
+            } else {
+                // Once the place goes, so does what it kept; and once it's hidden, nothing slides
+                // there, as libadwaita ends every slide as it hides, before this runs.
+                connect(place, "destroy") { forget(place) }
+                connect(place, "unmap", after: true) { settled(place) }
+            }
+            if showsAtOnce {
+                settle(place)
+            }
+            lastToasts[place] = (words, toast, button != nil, showsAtOnce)
+            lastAdded = (words, adw_toast_get_timeout(toast))
+            shown = toast
         }
         if !(isSettings || overlay != nil) {
             announce(widget, words)
         } else if !LibraryVersion.adwaita(atLeast: 7) {
             announce(widget, spokenToast(words, button: button))
+        }
+        return shown
+    }
+
+    /// Lets go of the toast `place` added last, and of those it was to dismiss, as the place goes,
+    /// and with it every toast in it.
+    private static func forget(_ place: Widget) {
+        if let last = lastToasts.removeValue(forKey: place) {
+            g_object_unref(raw(last.toast))
+        }
+        for toast in settling.removeValue(forKey: place)?.toasts ?? [] {
+            g_object_unref(raw(toast))
+        }
+        places = places.filter { $0.value != place }
+    }
+
+    /// Whether `toast`, which ``toast(_:from:button:isUrgent:onButton:)`` gave, and which you hold,
+    /// is still up: showing, or waiting to, in its place, rather than gone, by itself after its
+    /// time, as its button was used or it was closed, or with its place.
+    static func isUp(_ toast: OpaquePointer) -> Bool {
+        places[toast] != nil
+    }
+
+    /// Dismisses `toast`: at once, unless a toast showed at once in its place moments ago, while
+    /// libadwaita may still slide the toasts there: then once it can't. libadwaita 1.5 ends Reqly
+    /// when a toast comes back while it's still sliding away, as it would if the one that showed in
+    /// its place went too soon; and libadwaita 1.5 to 1.9 lose track of a toast's slide in once
+    /// that toast is moved aside, sliding still: dismissed before the slide in ends, the toast
+    /// goes, and as it ends libadwaita writes to what it freed, which may end Reqly. Gone already,
+    /// it changes nothing.
+    static func dismiss(_ toast: OpaquePointer) {
+        guard let place = places[toast], let state = settling[place] else {
+            adw_toast_dismiss(toast)
+            return
+        }
+        g_object_ref(raw(toast))
+        state.toasts.append(toast)
+    }
+
+    /// Has `place`'s toasts dismissed only once libadwaita can't be sliding any there, as a toast
+    /// has just shown at once there: once a frame has reached ``slideTime`` from now, as libadwaita
+    /// times its slides by the frames, in the frame after it, so every slide that ends by then has
+    /// ended. Nothing slides in a place that's hidden, as libadwaita ends each slide at once there.
+    private static func settle(_ place: Widget) {
+        guard gtk_widget_get_mapped(place) != 0, let clock = gtk_widget_get_frame_clock(place) else { return }
+        let until = gdk_frame_clock_get_frame_time(clock) + slideTime
+        if let state = settling[place] {
+            state.until = max(state.until, until)
+            state.reached = false
+            return
+        }
+        let state = Settling(until: until)
+        settling[place] = state
+        tick(place) { clock in
+            guard settling[place] === state else { return false }
+            guard state.reached else {
+                state.reached = clock.map { gdk_frame_clock_get_frame_time($0) >= state.until } ?? false
+                return true
+            }
+            settled(place)
+            return false
+        }
+    }
+
+    /// Dismisses the toasts that waited in `place`, as nothing slides there now.
+    private static func settled(_ place: Widget) {
+        for toast in settling.removeValue(forKey: place)?.toasts ?? [] {
+            adw_toast_dismiss(toast)
+            g_object_unref(raw(toast))
         }
     }
 

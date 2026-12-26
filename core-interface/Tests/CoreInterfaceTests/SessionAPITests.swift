@@ -583,6 +583,28 @@ final class SessionEvents: Sendable {
         await host.close()
     }
 
+    /// The requests you write and resend are Reqly's, as the system's parts name it, such as by
+    /// its desktop ID on Linux, so their row has Reqly's icon there. Elsewhere it's its program.
+    @Test func creditsTheRequestsYouWriteToReqlyAsTheSystemNamesIt() async throws {
+        let folder = Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(SystemParts.standIns.reqly == Source(name: "Reqly", path: CommandLine.arguments.first))
+        let reqly = Source(name: "Reqly", bundleID: "net.reqly.Reqly", path: "/opt/reqly/reqly")
+        var system = SystemParts.standIns
+        system.reqly = reqly
+        let events = SessionEvents()
+        let host = try await SessionHost.open(
+            OpenOptions(sessionsFolder: folder.appending(path: "Sessions").path, findsApps: false), system: system,
+            events: events.record)
+        // .invalid never resolves, so nothing leaves the computer.
+        let sent = try await host.send(RequestDraft(url: "weather.invalid/v2/forecast"))
+        #expect(await events.waitForRows(shown: 1))
+        let again = try await host.resend(sent)
+        #expect(await events.waitForRows(shown: 2))
+        #expect(await host.rows([sent, again]).map(\.source) == [reqly, reqly])
+        await host.close()
+    }
+
     /// What an app's model would be, holding the session that hands it events.
     final class Model: Sendable {
         let events = SessionEvents()

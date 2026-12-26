@@ -30,6 +30,7 @@ import ReqlyModel
 final class ScriptEditor: SecondaryWindow {
     unowned let app: App
     let window: Widget
+    let toasts: Widget
     private(set) var draft: RuleDraft
     let cancelButton: Widget
     let saveButton: Widget
@@ -69,6 +70,11 @@ final class ScriptEditor: SecondaryWindow {
     /// Whether the window is 600 sp wide or less, where the fields stack and the header bar has
     /// no Minimize, Maximize or window icon.
     private var isNarrow = false
+    /// Gives the keyboard's focus back to the widget that had it as the window's breakpoints
+    /// change, which takes it away for a frame, so you go on typing as the window narrows or
+    /// widens, and makes Save the window's default widget again, which GTK takes away then too,
+    /// so Enter in a field still saves.
+    private var keptFocus: BreakpointFocus?
     private let header: Widget
     /// One tag for each color, and one for punctuation, under them.
     private var tags: [CodeText.Color?: UnsafeMutablePointer<GtkTextTag>] = [:]
@@ -299,7 +305,11 @@ final class ScriptEditor: SecondaryWindow {
         adw_toolbar_view_add_top_bar(cast(toolbar), header)
         adw_toolbar_view_add_top_bar(cast(toolbar), searchBar)
         adw_toolbar_view_set_content(cast(toolbar), page)
-        adw_window_set_content(cast(window), toolbar)
+        // Toasts over it all, as in Reqly's other windows: a request that pauses while you're here
+        // says so in one.
+        toasts = adw_toast_overlay_new()
+        adw_toast_overlay_set_child(cast(toasts), toolbar)
+        adw_window_set_content(cast(window), toasts)
         gtk_window_set_default_widget(cast(window), saveButton)
 
         // Up to 600 sp, the match's fields one over the other, and Try It's request over its words.
@@ -307,6 +317,7 @@ final class ScriptEditor: SecondaryWindow {
         adw_window_add_breakpoint(cast(window), narrow)
         narrowest = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 450sp"))
         adw_window_add_breakpoint(cast(window), narrowest)
+        keptFocus = BreakpointFocus(window: window)
 
         searchSettings = cast(gtk_source_search_settings_new())
         gtk_source_search_settings_set_wrap_around(cast(searchSettings), 1)

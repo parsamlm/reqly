@@ -86,6 +86,51 @@ import Testing
         await host.close()
     }
 
+    /// The requests you write and resend are Reqly's, as Linux names apps: by its desktop ID,
+    /// which names its icon, as the app it's credited as, and its program. A request the running
+    /// Reqly sends through its own port is credited the same, so they share a row, whether
+    /// Reqly's entry names its program with no folder, as the package's does, or a link to it.
+    @Test func creditsTheRequestsYouWriteToReqlyByItsDesktopID() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = try OkServer()
+        defer { server.stop() }
+        let program = try FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe")
+        let reqly = Source(name: "Reqly", bundleID: "net.reqly.Reqly", path: program)
+        #expect(SystemParts.linux.reqly == reqly)
+        #expect(SystemParts.linux(adb: "/nowhere/adb").reqly == reqly)
+        let link = folder.appending(path: "bin/reqly")
+        try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: program)
+        let running = try #require(Processes.read(getpid()))
+        for (index, exec) in [URL(filePath: program).lastPathComponent, link.path].enumerated() {
+            let applications = folder.appending(path: "applications-\(index)")
+            try FileManager.default.createDirectory(at: applications, withIntermediateDirectories: true)
+            try "[Desktop Entry]\nType=Application\nName=Reqly\nExec=\"\(exec)\" %F\n".write(
+                to: applications.appending(path: "net.reqly.Reqly.desktop"), atomically: true, encoding: .utf8)
+            let entries = DesktopEntries(folders: [.init(path: applications.path)], locales: [], searchPath: [])
+            #expect(Crediting.source(of: running, entries: entries) == SystemParts.linux.reqly, "\(exec)")
+        }
+        let options = OpenOptions(sessionsFolder: folder.appending(path: "Sessions").path, findsApps: false)
+        let host = try await SessionHost.open(options, system: .linux, send: { _ in })
+        // Each shows in the list once it's recorded.
+        func shown(_ ids: [ExchangeID]) async throws -> [Source?] {
+            for _ in 0..<500 {
+                let rows = await host.rows(ids)
+                if rows.count == ids.count {
+                    return rows.map(\.source)
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return []
+        }
+        let sent = try await host.send(RequestDraft(url: "http://127.0.0.1:\(server.port)/forecast"))
+        #expect(try await shown([sent]) == [reqly])
+        let again = try await host.resend(sent)
+        #expect(try await shown([sent, again]) == [reqly, reqly])
+        await host.close()
+    }
+
     /// Without a stand-in, the switch is the desktop's own, with the guard that puts your
     /// settings back if Reqly ends while it captures. Making it changes nothing.
     @Test func switchesTheDesktopsOwnSettingsWithTheGuard() throws {

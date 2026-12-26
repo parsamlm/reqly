@@ -114,9 +114,10 @@ protocol ShowsAttention: AnyObject {
 extension MainWindow: ShowsAttention {
     /// Whether the live window shows `attention` itself: its banners do, under the list's header
     /// bar, while the list's pane shows, and so does the paused editor, while the details show the
-    /// request held. A narrow window's details over the list hide the banners.
+    /// request held, or are about to, as its row is selected once it shows. A narrow window's
+    /// details over the list hide the banners.
     func shows(_ attention: Attention) -> Bool {
-        if case .paused(let id, _, _) = attention.subject, details.shown == id,
+        if case .paused(let id, _, _) = attention.subject, details.shown == id || list.awaitedID == id,
             gtk_widget_get_mapped(details.widget) != 0
         {
             return true
@@ -145,6 +146,7 @@ extension App {
         let ids = Set(now.map(\.id))
         for gone in attended.subtracting(ids) {
             withdrawNotification(gone)
+            dismissToast(gone)
         }
         for attention in now where !attended.contains(attention.id) {
             getAttention(attention, activeWindow: activeReqlyWindow)
@@ -160,32 +162,56 @@ extension App {
     }
 
     /// Gets your attention for `attention`, as ``AttentionWay`` says for `activeWindow`, the Reqly
-    /// window that's active, or none. Says which way it took, for the self-check.
+    /// window that's active, or none: a toast in the live window or a file's, or in one of the
+    /// windows that belong to the live window, each of which has a toast overlay, or in the dialog
+    /// over it, and once the dialog closes, again where you are then: see
+    /// ``toastPlace(in:toasts:)``. A dialog over one of the live window's own windows hides what it
+    /// shows; the live window still shows it under a dialog, as the Mac's window does under a
+    /// sheet. Where no toast could show, a notification, so it's never lost. Says which way it
+    /// took, for the self-check.
     @discardableResult
     func getAttention(_ attention: Attention, activeWindow: Widget?) -> AttentionWay {
         let showsIt = activeWindow.map { active -> Bool in
+            // Under a dialog too: the row it selects, and its banner or its paused editor, show
+            // behind the dialog, are said as they show, and stay once it closes, where a toast in
+            // the dialog would go after its 5 s.
             if let liveWindow, active == liveWindow.window {
                 return liveWindow.shows(attention)
             }
             let secondary = secondaries.first { $0.window == active }
-            return (secondary as? ShowsAttention)?.shows(attention) ?? false
+            // A dialog over it hides what it shows.
+            return !showsDialog(active) && ((secondary as? ShowsAttention)?.shows(attention) ?? false)
         }
-        let way = AttentionWay.choose(activeWindowShowsIt: showsIt)
+        var way = AttentionWay.choose(activeWindowShowsIt: showsIt)
         switch way {
         case .notification:
             sendNotification(attention)
         case .toast:
             guard let active = activeWindow else { break }
-            let show: @MainActor () -> Void = { [weak self] in self?.show(attention) }
-            if let window = ([liveWindow].compactMap { $0 } + fileWindows).first(where: { $0.window == active }) {
-                window.toast(attention.title, button: attention.button, isUrgent: true, onButton: show)
-            } else if let devices = devicesWindow, devices.window == active {
-                // Its toasts are over its pages, inside its content.
-                devices.toast(attention.title, button: attention.button, isUrgent: true, onButton: show)
-            } else {
+            // In a dialog over the live window, Show closes the dialog, which hides the request,
+            // unless that would drop something of yours.
+            let over = active == liveWindow?.window ? visibleDialog(over: active).map(WeakWidget.init) : nil
+            let show: @MainActor () -> Void = { [weak self] in self?.show(attention, closing: over) }
+            // Its toast overlay: the live window's or a file's, while it's open, or that of one of
+            // the live window's own windows.
+            let toasts: Widget? =
+                if let window = ([liveWindow].compactMap { $0 } + fileWindows).first(where: { $0.window == active }) {
+                    window.isClosed ? nil : window.toasts
+                } else {
+                    secondaries.first { $0.window == active }?.toasts
+                }
+            let toast = toasts.flatMap { toastPlace(in: active, toasts: $0) }.flatMap { place in
                 DetailsBlocks.toast(
-                    attention.title, from: windowContent(active), button: attention.button, isUrgent: true,
-                    onButton: show)
+                    attention.title, from: place, button: attention.button, isUrgent: true, onButton: show)
+            }
+            guard let toast else {
+                way = .notification
+                sendNotification(attention)
+                break
+            }
+            keepToast(toast, for: attention.id)
+            if let dialog = visibleDialog(over: active) {
+                sayAgain(attention, as: dialog, closes: toast)
             }
         case .nothing:
             break
@@ -193,26 +219,65 @@ extension App {
         return way
     }
 
-    /// A window's content, which is in its toast overlay, or is it.
-    private func windowContent(_ window: Widget) -> Widget {
-        let content: Widget? =
-            if g_type_check_instance_is_a(cast(window), adw_application_window_get_type()) != 0 {
-                adw_application_window_get_content(cast(window))
-            } else if g_type_check_instance_is_a(cast(window), adw_window_get_type()) != 0 {
-                adw_window_get_content(cast(window))
-            } else {
-                nil
-            }
-        return content ?? window
+    /// Gets your attention for `id`, held, after all, unless a toast or a notification said it
+    /// already: the live window counted it as shown as it paused, as its row was about to be
+    /// selected, and then it wasn't, as another that paused since took its place, or you chose
+    /// another. As it would have as it paused, for where you are now: nothing when the window
+    /// you're in shows it, as the live window's banner does beside its list, and a toast there
+    /// while its details over the list show another request.
+    func getAttentionIfUnsaid(_ id: ExchangeID) {
+        guard let held = model.paused.first(where: { $0.id == id }) else { return }
+        let attention = Attention(paused: held.id, held.edit)
+        guard attended.contains(attention.id), attentionToasts[attention.id] == nil,
+            !notified.contains(where: { $0.id == attention.id })
+        else { return }
+        getAttention(attention, activeWindow: activeReqlyWindow)
+    }
+
+    /// Once `dialog`, over the window you're in, closes, with `toast` in it, which says
+    /// `attention`, gets your attention for it again where you are then, unless it's answered by
+    /// then: the toast would go with the dialog, or stay out of sight in it until it shows again,
+    /// as Your Android App… does, while what it says still waits for you. Not once the toast has
+    /// gone, by itself after its time, or as its button was used or it was closed: it said it in
+    /// full, and doesn't come back, as a toast in the window doesn't.
+    private func sayAgain(_ attention: Attention, as dialog: Widget, closes toast: OpaquePointer) {
+        let handler = ClosedHandler()
+        handler.id = connect(dialog, "closed") { [weak self] in
+            g_signal_handler_disconnect(raw(dialog), handler.id)
+            guard let self, attentionToasts[attention.id] == toast, DetailsBlocks.isUp(toast) else { return }
+            dismissToast(attention.id)
+            getAttention(attention, activeWindow: activeReqlyWindow)
+        }
+    }
+
+    /// Keeps `toast`, which says what `id` is about, until that's answered, when it goes, in place
+    /// of one that said it before, which goes now.
+    private func keepToast(_ toast: OpaquePointer, for id: String) {
+        dismissToast(id)
+        g_object_ref(raw(toast))
+        attentionToasts[id] = toast
+    }
+
+    /// Dismisses the toast that says what `id` is about, as it's answered: a toast that's kept up
+    /// while a screen reader runs would otherwise stay after it. Gone already, it changes nothing.
+    private func dismissToast(_ id: String) {
+        guard let toast = attentionToasts.removeValue(forKey: id) else { return }
+        DetailsBlocks.dismiss(toast)
+        g_object_unref(raw(toast))
     }
 
     /// Shows what needs you, in the live window, presented first: the request, or the question.
-    /// `fromDesktop` for the notification's action, which keeps the desktop's token: see
-    /// ``presentLive(fromDesktop:)``.
-    func show(_ attention: Attention, fromDesktop: Bool = false) {
+    /// `fromDesktop` for the notification's action, as the display keeps what the desktop gave for
+    /// it, if anything: the token the desktop sent with the click, or for a notification Reqly sent
+    /// to the desktop's own server, on X11, when there's none X11 can take, X's time as the click
+    /// comes. See ``presentLive(fromDesktop:)``. `dialog`, for Show in a toast in a dialog over the
+    /// live window, closes as the request shows, unless that would drop something of yours: see
+    /// ``MainWindow/showPaused(_:closing:)``. Review… asks its question over the dialog, where it
+    /// has the keyboard.
+    func show(_ attention: Attention, fromDesktop: Bool = false, closing dialog: WeakWidget? = nil) {
         guard let window = presentLive(fromDesktop: fromDesktop) else { return }
         switch attention.subject {
-        case .paused(let id, _, _): window.showPaused(id)
+        case .paused(let id, _, _): window.showPaused(id, closing: dialog)
         case .deviceWaiting: window.reviewWaitingDevice(fromDesktop: fromDesktop)
         }
     }
@@ -328,4 +393,9 @@ extension App {
             show(Attention(deviceWaiting: id, address: model.waitingDevice?.address ?? ""), fromDesktop: true)
         }
     }
+}
+
+/// The handler ``App/sayAgain(_:as:closes:)`` connects, which disconnects itself as it runs.
+private final class ClosedHandler {
+    var id: UInt = 0
 }

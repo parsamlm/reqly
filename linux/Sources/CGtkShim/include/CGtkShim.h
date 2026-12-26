@@ -1,6 +1,8 @@
 // What Swift can't write itself on top of GTK's C API: GObject's macros as functions, one
-// marshaller that hands every signal to Swift, and the hook that runs Swift's main queue, and with
-// it the main actor, from GLib's main loop.
+// marshaller that hands every signal to Swift, the hook that runs Swift's main queue, and with it
+// the main actor, from GLib's main loop, and the types with an interface or a method of their own,
+// which Swift can't give a GObject type: a list of numbers (numbers.c) and ChoiceRows' rows
+// (choice.c).
 
 #ifndef CGTKSHIM_H
 #define CGTKSHIM_H
@@ -49,6 +51,16 @@ GListModel *reqly_numbers_new(guint count);
 
 /// Makes the list `count` long, adding or taking numbers at its end.
 void reqly_numbers_set_count(GListModel *numbers, guint count);
+
+/// A new row that chooses one of a few, as ChoiceRows makes them: an AdwActionRow that screen
+/// readers call a radio button, whose activatable widget is its check, and one of the rows of
+/// `group`, the group's first row, or NULL for the first itself. Tab and Shift+Tab stop once in
+/// the group, on the row whose check is on (choice.c).
+GtkWidget *reqly_choice_row_new(GtkWidget *group);
+
+/// The row of `row`'s group whose check is on, found among the rows of the list `row` is in, or
+/// NULL, as when `row` is in none.
+GtkWidget *reqly_choice_row_get_chosen(GtkWidget *row);
 
 /// Whether this is the process's main thread: its thread ID is the process's.
 gboolean reqly_is_main_thread(void);

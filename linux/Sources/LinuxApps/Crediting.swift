@@ -1,4 +1,5 @@
 import DeviceBridge
+import Glibc
 import ReqlyModel
 
 /// Decides where a connection's traffic is credited, from the unit it was made in and the process
@@ -39,13 +40,18 @@ public enum Crediting {
         case .app, .flatpak, .snap:
             guard let id = unit.desktopID else { return nil }
             let entry = entry(of: unit, id: id, entries: entries)
-            // A terminal's own units hold the commands you run in it. So does Reqly's: its own
-            // requests never come through its port, so what comes from its unit is what it
-            // started, such as the shell of a terminal that stayed there.
+            // A terminal's own units hold the commands you run in it. So does Reqly's: the
+            // requests you write never come through its port, so what else comes from its unit is
+            // what it started, such as the shell of a terminal that stayed there.
             if entry?.isTerminalEmulator ?? SystemdUnit.terminals.contains(id) || id == reqlyID {
                 return process.map { source(of: $0, entries: entries, flatpakID: flatpakID) }
             }
-            if let process, countsAsItself(process, in: unit, entry: entry, leader: leader) {
+            // A copy of Reqly is Reqly in another app's unit too, as VS Code's holds what you run
+            // in its terminal.
+            if let process,
+                countsAsItself(process, in: unit, entry: entry, leader: leader)
+                    || isReqly(process, entries: entries, flatpakID: flatpakID)
+            {
                 return source(of: process, entries: entries, flatpakID: flatpakID)
             }
             return app(entry, id: id, unit: unit, process: process, leader: leader)
@@ -60,16 +66,56 @@ public enum Crediting {
     }
 
     /// Reqly's own desktop ID, which names its units.
-    static let reqlyID = "net.reqly.Reqly"
+    public static let reqlyID = "net.reqly.Reqly"
 
-    /// The process's app, from the desktop entry it matches, or the tool it is.
+    /// The process's app, from the desktop entry it matches, or the tool it is. Reqly is only its
+    /// own program: the requests you write never come through Reqly's port, so another program or
+    /// script in Reqly's folder is one you keep there, credited by itself. Reqly's program is the
+    /// one it runs, with links followed, as the requests you write name it, so they share a row.
+    /// Any copy of Reqly is Reqly, as on the Mac, even one its entry doesn't name.
     public static func source(of process: RunningProcess, entries: DesktopEntries, flatpakID: String? = nil) -> Source {
         if let entry = entries.entry(for: process, flatpakID: flatpakID) {
-            return Source(name: entry.name, bundleID: entry.id, path: path(of: entry) ?? process.path)
+            if entry.id != reqlyID {
+                return Source(name: entry.name, bundleID: entry.id, path: path(of: entry) ?? process.path)
+            }
+            if runsTheProgram(of: entry, process) || isCopyOfReqly(process, entry: entry) {
+                return Source(name: entry.name, bundleID: entry.id, path: process.path ?? path(of: entry))
+            }
         }
         // A process that hides its program still shows the path it was started from.
         return Source(name: process.name, path: process.path ?? process.programs.first)
     }
+
+    /// Whether a process is a copy of Reqly, by the entry it matches.
+    private static func isReqly(_ process: RunningProcess, entries: DesktopEntries, flatpakID: String?) -> Bool {
+        guard let entry = entries.entry(for: process, flatpakID: flatpakID), entry.id == reqlyID else { return false }
+        return runsTheProgram(of: entry, process) || isCopyOfReqly(process, entry: entry)
+    }
+
+    /// Whether a process's own program is the one an entry names with its folder, as written or
+    /// with links followed. A script an interpreter runs doesn't count, as Reqly is never one, so
+    /// `python3 -m reqly` is itself when the entry names `reqly` with no folder. A program with
+    /// that name is a copy of Reqly, by `isCopyOfReqly`.
+    private static func runsTheProgram(of entry: DesktopEntry, _ process: RunningProcess) -> Bool {
+        guard let program = entry.program, program.hasPrefix("/"),
+            let own = process.path ?? process.arguments.first.flatMap({ $0.hasPrefix("/") ? $0 : nil })
+        else { return false }
+        return own == program || own == LinuxFile.resolved(program)
+    }
+
+    /// Whether a process is a copy of Reqly other than the one its entry names: the Reqly that's
+    /// running, or a program with the name of the entry's, such as a build folder's, or
+    /// `~/.local/bin`'s when the entry names `reqly` with no folder, as the package's does, and
+    /// the search path has none, as a desktop's may not. Only the process's own program counts,
+    /// so a script you keep in Reqly's folder, which an interpreter runs, is still itself.
+    private static func isCopyOfReqly(_ process: RunningProcess, entry: DesktopEntry) -> Bool {
+        guard let path = process.path else { return false }
+        return path == runningReqly || entry.program.map(LinuxFile.fileName) == LinuxFile.fileName(path)
+    }
+
+    /// The program of the Reqly that's running, with links followed, which names the requests you
+    /// write too.
+    public static let runningReqly = Processes.program(of: getpid())
 
     /// The desktop entry of the app a unit is for.
     private static func entry(of unit: SystemdUnit, id: String, entries: DesktopEntries) -> DesktopEntry? {

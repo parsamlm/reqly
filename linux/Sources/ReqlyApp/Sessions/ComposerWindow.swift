@@ -68,8 +68,11 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
     private var said: ExchangeID?
     /// Whether the header rows are one over the other, as the request's page is narrow.
     private var rowsAreNarrow = false
+    /// Gives the focus back to the widget in the request's page that had it as its rows narrow or
+    /// widen, which takes it away for a frame.
+    private let requestFocus: BreakpointFocus
     private var listener: Int?
-    private let toasts: Widget
+    let toasts: Widget
     /// Whether the window has gone: its tasks that finish later do nothing.
     private(set) var isGone = false
 
@@ -216,6 +219,7 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         adw_breakpoint_bin_set_child(cast(requestBin), requestView)
         let rowsNarrow = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 500sp"))!
         adw_breakpoint_bin_add_breakpoint(cast(requestBin), rowsNarrow)
+        requestFocus = BreakpointFocus(requestBin)
 
         // The response's page.
         let nothing = namedStatusPage("Response")
@@ -250,6 +254,9 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         let splitView = split
         Value.bool(true).with { adw_breakpoint_add_setter(collapses, cast(splitView), "collapsed", $0) }
         adw_application_window_add_breakpoint(cast(window), collapses)
+        // As it changes, libadwaita hides all the window holds for a frame, as it hides the
+        // details as their tabs move.
+        details.keepFocus(in: window)
 
         let text = ComposerWords.editableText(draft.body)
         let isTooBig = text != nil && ComposerWords.isTooBigToEdit(draft.body)

@@ -7,6 +7,9 @@ import ReqlyModel
 enum ServerPath: Hashable, Sendable {
     /// Straight to the server.
     case direct
+    /// Straight to this computer, at 127.0.0.1 on the server's port, for an app on this computer
+    /// that asked for 10.0.2.2: see ``Authority/reached(fromThisComputer:)``.
+    case thisComputer
     /// Through a tunnel the upstream proxy opens with `CONNECT`: once it's open, what's sent
     /// reaches the server.
     case tunnel(UpstreamProxy)
@@ -14,8 +17,14 @@ enum ServerPath: Hashable, Sendable {
     case forwardingProxy(UpstreamProxy)
 
     /// The way to `authority` for traffic that's encrypted or switches protocols, which needs a
-    /// tunnel, or for plain HTTP, which the proxy can forward.
-    init(to authority: Authority, needsTunnel: Bool, engine: EngineContext) {
+    /// tunnel, or for plain HTTP, which the proxy can forward. `fromThisComputer` says whether
+    /// the app's connection came from this computer, as an Android emulator's do.
+    init(to authority: Authority, needsTunnel: Bool, fromThisComputer: Bool, engine: EngineContext) {
+        if authority.reached(fromThisComputer: fromThisComputer) != authority {
+            // This computer, which the upstream proxy is never asked for.
+            self = .thisComputer
+            return
+        }
         guard let proxy = engine.upstreamProxy(for: authority.host) else {
             self = .direct
             return
@@ -25,7 +34,7 @@ enum ServerPath: Hashable, Sendable {
 
     var proxy: UpstreamProxy? {
         switch self {
-        case .direct: nil
+        case .direct, .thisComputer: nil
         case .tunnel(let proxy), .forwardingProxy(let proxy): proxy
         }
     }
@@ -44,7 +53,12 @@ enum ServerDialer {
         configure: @escaping @Sendable (any Channel) throws -> Void
     ) -> EventLoopFuture<any Channel> {
         let proxy = path.proxy
-        let target = proxy.map { Authority(host: $0.host, port: $0.port) } ?? authority
+        let target =
+            switch path {
+            case .direct: authority
+            case .thisComputer: authority.reached(fromThisComputer: true)
+            case .tunnel(let proxy), .forwardingProxy(let proxy): Authority(host: proxy.host, port: proxy.port)
+            }
         let resolver = ClientConnectionHandler.timedResolver(for: target, on: loop, resolved: resolved)
         let isTunnel = if case .tunnel = path { true } else { false }
         let connected = ClientBootstrap(group: loop)

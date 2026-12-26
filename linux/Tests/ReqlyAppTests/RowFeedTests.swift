@@ -291,20 +291,59 @@ import Testing
         #expect(steps == [.wait, .move(to: 1_000), .wait, .wait, .wait, .wait, .move(to: 2_050), .wait, .stop])
     }
 
-    /// It gives up 2 s after the list last asked for its newest row, however many frames that is.
+    /// It gives up 2 s after the first frame since the list last asked for its newest row, however
+    /// many frames that is.
     @Test func givesUpAfterAWhile() {
         var ending = GoingToTheEnd()
         _ = ending.ask(now: 0)
-        var steps = [ending.frame(0, 500, at: 16_000), ending.frame(0, 500, at: 1_000_000)]
-        // Asked again, it goes on 2 s from then.
-        let startedAgain = ending.ask(now: 1_500_000)
-        steps += [ending.frame(500, 600, at: 1_516_000), ending.frame(500, 600, at: 3_000_000)]
-        steps.append(ending.frame(600, 700, at: 3_500_000))
+        var steps = [ending.frame(0, 500, at: 16_000), ending.frame(0, 500, at: 500_000)]
+        // Asked again, it goes on 2 s from the frame after, while the end moves on.
+        let startedAgain = ending.ask(now: 900_000)
+        steps.append(ending.frame(500, 600, at: 916_000))
+        steps.append(ending.frame(500, 600, at: 1_400_000))
+        steps.append(ending.frame(600, 650, at: 1_900_000))
+        steps.append(ending.frame(650, 700, at: 2_400_000))
+        steps.append(ending.frame(700, 750, at: 2_900_000))
+        steps.append(ending.frame(750, 800, at: 2_916_000))
         let wasGoing = ending.isGoing
         // The next time, it starts again.
         let startsNextTime = ending.ask(now: 4_000_000)
         #expect(!startedAgain && !wasGoing && startsNextTime)
-        #expect(steps == [.wait, .move(to: 500), .wait, .move(to: 600), .stop])
+        #expect(
+            steps == [
+                .wait, .move(to: 500), .wait, .move(to: 600), .move(to: 650), .move(to: 700), .move(to: 750), .stop,
+            ])
+    }
+
+    /// A frame that comes long after the one before, as the desktop drew none for the window
+    /// while others covered it whole, counts only half a second of the wait: once the frames come
+    /// again, it goes on to the end, with the paused request's row in view.
+    @Test func goesOnAfterTheFramesStall() {
+        var ending = GoingToTheEnd()
+        _ = ending.ask(now: 0)
+        var steps = [ending.frame(0, 500, at: 16_000)]
+        // Covered from then until 15 s later, with the new last row's top on the bottom edge.
+        steps.append(ending.frame(479, 500, at: 15_000_000))
+        steps.append(ending.frame(500, 500, at: 15_016_000))
+        steps.append(ending.frame(500, 500, at: 15_033_000))
+        #expect(!ending.isGoing)
+        #expect(steps == [.wait, .move(to: 500), .wait, .stop])
+    }
+
+    /// Asked while the desktop drew no frames for the window, as for the live window covered
+    /// whole by others as a request paused there, it waits for the frames, however late: once they
+    /// come, it goes to the end GTK's layout has then, with the paused request's row in view.
+    @Test func goesOnOnceTheFramesComeLate() {
+        var ending = GoingToTheEnd()
+        let started = ending.ask(now: 0)
+        // The window shows 15 s later: the first frame lays the list out, and GTK leaves the new
+        // last row's top on the bottom edge.
+        var steps = [ending.frame(0, 500, at: 15_000_000)]
+        steps.append(ending.frame(479, 500, at: 15_016_000))
+        steps.append(ending.frame(500, 500, at: 15_033_000))
+        steps.append(ending.frame(500, 500, at: 15_050_000))
+        #expect(started && !ending.isGoing)
+        #expect(steps == [.wait, .move(to: 500), .wait, .stop])
     }
 
     /// Scrolled up from where it left the list, as a finger drags it, or no longer following, as

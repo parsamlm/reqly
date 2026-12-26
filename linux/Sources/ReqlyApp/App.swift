@@ -64,6 +64,8 @@ final class App {
     /// notifications sent for it, or a test run's log lines in their place: see ``Attention``.
     var attended: Set<String> = []
     var notified: [Attention] = []
+    /// The toast that said each of them, held, by the same ID, to dismiss once it's answered.
+    var attentionToasts: [String: OpaquePointer] = [:]
     /// Who sends the notifications, chosen as the first is sent, and the desktop's server, where
     /// Reqly sends to it itself: see ``NotificationServer``.
     var notificationServer: NotificationServer?
@@ -114,6 +116,7 @@ final class App {
         // Before GTK's startup, so the filter is there before GTK asks the portal anything.
         guard let bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nil, nil) else { return }
         sessionBus = bus
+        ScreenReader.follow(on: bus)
         // The portal's word that the session ends never reaches GTK: GTK 4.18 hands GApplication
         // the wrong object then and logs a critical, 4.22 quits with the display about to go, and
         // a portal left from an earlier session, as Cinnamon's can be, says so to each app as it
@@ -265,10 +268,14 @@ final class App {
     /// Shows the live window, made the first time, brought back once it was closed, or brought to
     /// the front, as every command for the live session does first, and returns it; while Reqly
     /// quits, nothing. Shown behind another Reqly window, which asked for it, it gets a token to
-    /// come to the front with first: see ``ActivationToken``. A launch or a notification's action,
-    /// `fromDesktop`, brings the desktop's own token, which GtkApplication has given the display
-    /// before it: that one is kept, as one asked for here would name a Reqly window you didn't
-    /// click, whichever is active.
+    /// come to the front with first: see ``ActivationToken``. For a launch or a notification's
+    /// action, `fromDesktop`, the display keeps what the desktop gave for it, if anything, so no
+    /// token is asked for here, as one would name a Reqly window you didn't click, whichever is
+    /// active. GtkApplication gives the display a launch's token, and the token of a click on a
+    /// notification GLib sent. For a click on one Reqly sent to the desktop's own server,
+    /// ``DesktopNotifications`` keeps the token that server sent, as Plasma's does. On X11, when
+    /// it sent none, as Cinnamon's, or one with no time in it, it keeps X's time as the click
+    /// comes instead: see ``ActivationToken/keepTimeNow()``.
     @discardableResult
     func presentLive(fromDesktop: Bool = false) -> MainWindow? {
         guard !isQuitting else { return nil }

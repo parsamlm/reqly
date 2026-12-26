@@ -26,6 +26,10 @@
 #   --time-limit MIN    stop the build after this many minutes (default 60)
 #   --pictures DIR      keep the self-check's pictures of the window in this folder, made if it's
 #                       missing, rather than in its scratch folder, which goes
+#   --poison-freed-memory
+#                       run the self-check with all the memory Reqly frees filled, glibc's
+#                       per-thread cache off, so using memory after it's freed crashes Reqly
+#                       (self-check.sh)
 #   --in-place          build in this checkout with this computer's Swift, even where Docker is
 # The build uses 6 jobs unless the swift options say otherwise. If this script is stopped, its
 # container stops too; if it's killed, `docker kill <volume>-run` stops the container, and
@@ -44,6 +48,7 @@ volume=reqly-linux-build
 seed=
 minutes=60
 pictures=
+poison=
 inPlace=false
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -51,6 +56,7 @@ while [[ $# -gt 0 ]]; do
         --seed) [[ $# -ge 2 ]] || usage; seed=$2; shift 2 ;;
         --time-limit) [[ $# -ge 2 && $2 =~ ^[0-9]+$ ]] || usage; minutes=$2; shift 2 ;;
         --pictures) [[ $# -ge 2 ]] || usage; pictures=$2; shift 2 ;;
+        --poison-freed-memory) poison=1; shift ;;
         --in-place) inPlace=true; shift ;;
         -h | --help) usage ;;
         *) break ;;
@@ -72,6 +78,7 @@ if $inPlace || ! command -v docker >/dev/null; then
         timeout --kill-after=30s "${minutes}m" swift build --package-path "$root/linux" --product reqly
         program=$(swift build --package-path "$root/linux" --show-bin-path)/reqly
         [[ -z $pictures ]] || export REQLY_PICTURES=$pictures
+        [[ -z $poison ]] || export REQLY_POISON_FREED_MEMORY=1
         exec timeout --kill-after=30s "${minutes}m" "$root/linux/scripts/self-check.sh" "$program" \
             ${rest[@]+"${rest[@]}"}
     fi
@@ -150,6 +157,7 @@ if [[ $command == self-check ]]; then
     sessions=core/Tests/TrafficStoreTests/Sessions
     kept=()
     [[ -z $pictures ]] || kept=(-v "$pictures:/pictures" -e REQLY_PICTURES=/pictures)
+    [[ -z $poison ]] || kept+=(-e REQLY_POISON_FREED_MEMORY=1)
     exec docker run --rm --init "${tty[@]+"${tty[@]}"}" --name "$volume-self-check" \
         --network none --user 1000:1000 \
         -v "$root/linux/scripts:/src/linux/scripts:ro" -v "$root/$sessions:/src/$sessions:ro" \
