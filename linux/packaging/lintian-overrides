@@ -12,9 +12,11 @@ reqly: maintainer-script-ignores-errors [postrm]
 # Reqly isn't in Debian's archive, so there's no bug asking for it to close.
 reqly: initial-upload-closes-no-bugs [usr/share/doc/reqly/changelog.Debian.gz:1]
 
-# The copyright file passes on each package's notices as they are, as their licenses ask.
+# The copyright file passes on each package's notices as they are, as their licenses ask, and
 # swift-foundation's NOTICE.txt quotes the Apache License in full, for the code it took from
-# Base64.swift, and ICU's license has pkg.m4's notice, with the Free Software Foundation's old
-# address.
+# Base64.swift.
 reqly: copyright-file-contains-full-apache-2-license
+
+# The copyright file passes on ICU's license as it is, and it has pkg.m4's notice, with the Free
+# Software Foundation's old address.
 reqly: old-fsf-address-in-copyright-file
