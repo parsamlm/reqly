@@ -4,11 +4,12 @@
 # read from a file, with file: addresses, and from GitHub's pages and files through a stand-in for
 # curl, with a stand-in for gh's attestations, so nothing reaches the network; that build --github
 # stops before it downloads anything with a gh like Ubuntu's and Debian's own, which has no gh
-# attestation; what it refuses; the keyrings the packages carry, with a subkey revoked; the
-# subkey's and the main key's dates, and that no agent signs once it's done; the by-hash files it
-# carries forward, and for how long; that apt reads what it builds, through check; and that check,
-# and apt, refuse a tree that's been changed. Run it as root in a throwaway container of a system
-# Reqly supports, as CI does, with apt-utils, gpg, gpg-agent, gpgv, xz-utils, curl and jq installed:
+# attestation; what it refuses; the keyrings the packages carry, with a subkey revoked, and that a
+# .deb left out for its keyring isn't in the pool either; the subkey's and the main key's dates, and
+# that no agent signs once it's done; the by-hash files it carries forward, and for how long; that
+# apt reads what it builds, through check; and that check, and apt, refuse a tree that's been
+# changed. Run it as root in a throwaway container of a system Reqly supports, as CI does, with
+# apt-utils, gpg, gpg-agent, gpgv, xz-utils, curl and jq installed:
 #   linux/scripts/check-apt-repository.sh [gpgv|sqv]
 # The argument is what apt must check signatures with there: gpgv on Ubuntu, sqv on Debian 13.
 set -euo pipefail
@@ -341,6 +342,7 @@ tooOld "build --github with a gh whose gh attestation verify has no --source-ref
 
 build --folder "$A" "$work/tree-a" >"$work/said" 2>&1 || bad "build --folder failed: $(cat "$work/said")"
 packages() { sed -n 's/^Version: //p' "$1/dists/$2/main/binary-$3/Packages" | tr '\n' ' ' | sed 's/ $//'; }
+poolOf() { (cd "$1/pool/main/r/reqly" && LC_ALL=C ls | tr '\n' ' ' | sed 's/ $//'); }
 for arch in amd64 arm64; do
     [[ $(packages "$work/tree-a" stable $arch) == '1.1.0-1 1.0.1-1 1.0.0-1' ]] ||
         bad "stable's $arch Packages has $(packages "$work/tree-a" stable $arch)"
@@ -523,8 +525,9 @@ grep -qF "Leaving reqly 1.0.0-1 for amd64 out of stable: its keyring hasn't the 
     bad "build said: $(cat "$work/said")"
 [[ $(packages "$work/tree-odd" stable arm64) == '1.1.0-1 1.0.1-1' ]] ||
     bad "stable has $(packages "$work/tree-odd" stable arm64)"
+[[ $(poolOf "$work/tree-odd") != *reqly_1.0.0-1_* ]] || bad "The pool has $(poolOf "$work/tree-odd")"
 rm -rf "$work/tree-odd"
-ok "an older .deb whose keyring hasn't the subkey is left out, with a warning"
+ok "an older .deb whose keyring hasn't the subkey is left out of Packages and the pool, with a warning"
 release "$work/odd" linux-v1.1.0 1.1.0-1 "$work/other.pgp"
 refuses "a suite's newest .deb whose keyring hasn't the subkey" "stable's newest, carries a keyring that won't do" \
     build --folder "$work/odd" "$work/out"
@@ -535,8 +538,9 @@ release "$work/odd" linux-v1.0.0 1.0.0-1 "$work/both.pgp"
 build --folder "$work/odd" "$work/tree-odd" >"$work/said" 2>&1 || bad "build failed: $(cat "$work/said")"
 grep -qF "Leaving reqly 1.0.0-1 for arm64 out of stable: its keyring has 2 main keys, not 1." "$work/said" ||
     bad "build said: $(cat "$work/said")"
+[[ $(poolOf "$work/tree-odd") != *reqly_1.0.0-1_* ]] || bad "The pool has $(poolOf "$work/tree-odd")"
 rm -rf "$work/tree-odd"
-ok "an older .deb whose keyring has another main key is left out, with a warning"
+ok "an older .deb whose keyring has another main key is left out of Packages and the pool, with a warning"
 release "$work/odd" linux-v1.1.0 1.1.0-1 "$work/both.pgp"
 refuses "a suite's newest .deb whose keyring has another main key" "its keyring has 2 main keys" \
     build --folder "$work/odd" "$work/out"
@@ -561,7 +565,10 @@ grep -qF "Leaving reqly 1.0.0-1 for amd64 out of stable: its keyring trusts the 
     "$work/said" || bad "build said: $(cat "$work/said")"
 [[ $(packages "$work/tree-leak" stable arm64) == 1.0.1-1 && $(packages "$work/tree-leak" beta amd64) == 1.0.1-1 ]] ||
     bad "With a revoked subkey, stable has $(packages "$work/tree-leak" stable arm64)"
-ok "an older .deb whose keyring trusts a subkey --keyring has revoked is left out, with a warning"
+# Not in the pool either, where apt could still fetch it from the address an older Packages gives.
+[[ $(poolOf "$work/tree-leak") == 'reqly_1.0.1-1_amd64.deb reqly_1.0.1-1_arm64.deb' ]] ||
+    bad "With a revoked subkey, the pool has $(poolOf "$work/tree-leak")"
+ok "an older .deb whose keyring trusts a subkey --keyring has revoked is left out of Packages and the pool"
 release "$L" linux-v1.0.1 1.0.1-1 "$work/leak-before.pgp"
 refuses "a suite's newest .deb whose keyring trusts a revoked subkey" \
     "stable's newest, carries a keyring that won't do" env GNUPGHOME="$work/leak" bash "$script" build \

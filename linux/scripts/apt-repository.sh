@@ -29,17 +29,18 @@
 # copy of the keys, or a computer that installs it couldn't read the repository. Nor may it trust
 # a subkey to sign that --keyring has revoked, as after a leak, or let end, or that it trusts for
 # longer than --keyring does, or a computer that installs it would trust that subkey again. An
-# older version whose keyring won't do is left out, with a warning, and a suite's newest for an
-# architecture stops the run. So does a .deb whose pool file in --previous has other bytes, since
-# apt would then refuse it. With --github, build also asks gh attestation verify for each .deb it
-# takes: GitHub's attestation must say that the repository's .github/workflows/linux-release.yml
-# built it, for the release's tag, on one of GitHub's own runners, or the run stops. So a release
-# that anything else published, such as another workflow with the repository's token, never gets
-# signed. That needs GitHub's own gh, from https://cli.github.com: Ubuntu's and Debian's own, 2.45
-# and 2.46, have no gh attestation. Before it downloads anything, build checks that gh attestation
-# verify has --signer-workflow, --source-ref and --deny-self-hosted-runners, and stops, saying so,
-# when it hasn't. --github-json and --folder take a release's files as they are: they're for
-# checks, and for a tree built from files you've checked yourself.
+# older version whose keyring won't do is left out of the indexes and the pool, with a warning, so
+# the tree doesn't serve it at all, and a suite's newest for an architecture stops the run. So does
+# a .deb whose pool file in --previous has other bytes, since apt would then refuse it. With
+# --github, build also asks gh attestation verify for each .deb it takes: GitHub's attestation must
+# say that the repository's .github/workflows/linux-release.yml built it, for the release's tag, on
+# one of GitHub's own runners, or the run stops. So a release that anything else published, such
+# as another workflow with the repository's token, never gets signed. That needs GitHub's own gh,
+# from https://cli.github.com: Ubuntu's and Debian's own, 2.45 and 2.46, have no gh attestation.
+# Before it downloads anything, build checks that gh attestation verify has --signer-workflow,
+# --source-ref and --deny-self-hosted-runners, and stops, saying so, when it hasn't. --github-json
+# and --folder take a release's files as they are: they're for checks, and for a tree built from
+# files you've checked yourself.
 # build writes this, newer files in a scratch folder first, then moves it to <out-dir>, which must
 # be empty or missing:
 #   index.html                           what this is, and a link to the install page
@@ -488,9 +489,9 @@ releaseFiles() {
     done < <(grep -v '^[[:space:]]*$' "$dir/SHA256SUMS" || true)
 }
 
-# Checks a release's files, and puts its .debs in the pool. Adds a line to debsOf for each, its tag
-# and its architecture, with what's wrong with its keyring in issueOf, and soonOf, as checkCarried
-# says.
+# Checks a release's files, and puts in the pool each .deb whose keyring will do. Adds a line to
+# debsOf for each .deb, its tag and its architecture, with what's wrong with its keyring in issueOf,
+# and soonOf, as checkCarried says.
 debsOf=()
 declare -A issueOf=() soonOf=()
 takeRelease() {
@@ -525,7 +526,6 @@ takeRelease() {
             fail "$poolName in $previous has other bytes than the release $tag's $name." \
                 "apt has its old sums, and would refuse it: a release's files mustn't change."
         fi
-        cp "$deb" "$tree/$pool/$poolName"
         # The keyring it carries, which postinst copies into place.
         if dpkg-deb --fsys-tarfile "$deb" | tar -xOf - ./usr/share/reqly/reqly-archive-keyring.pgp \
             >"$scratch/carried.pgp" 2>/dev/null; then
@@ -533,6 +533,9 @@ takeRelease() {
         else
             issue="it has no /usr/share/reqly/reqly-archive-keyring.pgp." soon=
         fi
+        # writeIndexes leaves a .deb whose keyring won't do out of every Packages, so it stays out of
+        # the pool too, where apt could still fetch it from the address an older Packages gives.
+        [[ -n $issue ]] || cp "$deb" "$tree/$pool/$poolName"
         debsOf+=("$tag $arch")
         issueOf["$tag $arch"]=$issue
         soonOf["$tag $arch"]=$soon
