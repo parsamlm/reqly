@@ -17,7 +17,7 @@ Copyright: Copyright (c) 2026 The Reqly Authors
 License: Expat
 Comment: The Reqly name, icon and wordmark aren't covered by the license.
 
-Files: design/logo/* linux/packaging/icons/* usr/share/icons/*/apps/net.reqly.Reqly.*
+Files: design/logo/* linux/packaging/icons/* usr/share/icons/*/apps/net.reqly.Reqly*
 Copyright: Copyright (c) 2026 The Reqly Authors
 License: Reqly-trademark
 

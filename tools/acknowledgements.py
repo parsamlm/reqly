@@ -950,7 +950,9 @@ TRADEMARK_TEXT = (
     " other versions. Reqly's TRADEMARKS.md says what you're welcome to do with them:"
     " https://github.com/parsamlm/reqly/blob/main/TRADEMARKS.md"
 )
-DEP5_TRADEMARK_FILES = "design/logo/* linux/packaging/icons/* usr/share/icons/*/apps/net.reqly.Reqly.*"
+# The icons in the repository, and as the package installs them: the app's, at each size, and the
+# notification area's glyph, net.reqly.Reqly-symbolic.svg.
+DEP5_TRADEMARK_FILES = "design/logo/* linux/packaging/icons/* usr/share/icons/*/apps/net.reqly.Reqly*"
 # The order of the licenses' own paragraphs, at the end.
 DEP5_LICENSE_ORDER = [
     "Expat",
