@@ -484,11 +484,13 @@ import Testing
         }
     }
 
-    @Test(arguments: [1000, 100_000])
+    @Test(arguments: [1000, 70_000])
     func keepsAnHTTP2ServersConnectionThroughManyResponsesWithNoBodyForTheApp(bodySize: Int) async throws {
         // Servers limit how many streams a client may reset, as NIO's do, to 200 in 30 seconds, and close
         // the connection past that, with what's on it. The app gets no body of these, a short one that comes
-        // with its head, or one longer than a server on HTTP/2 may send before Reqly asks for more.
+        // with its head, or one a little longer than a server on HTTP/2 may send before Reqly asks for more,
+        // so the rest comes soon after. A longer one may still be coming as the next comes, and past a few of
+        // those Reqly resets the stream, which after 100 has the next requests go over another connection.
         try await withDecryptingHarness(http2Origin: true) { harness in
             let port = try await freePort()
             await harness.proxy.setReverseProxies([
@@ -518,8 +520,9 @@ import Testing
         // A stream is reset once it brings more of a body the app doesn't get than Reqly lets it, or takes
         // longer than Reqly lets it, or at once while Reqly has let go of as many as it may, which with
         // bodies that never end it has. A server closes the connection once more of its streams are reset
-        // than it allows, with the request on it.
-        try await withDecryptingHarness(http2Origin: true) { harness in
+        // than it allows, with the request on it, this one past 120: Reqly resets 100 on a connection before
+        // the requests that come next go over another, and a few more that were still open on it.
+        try await withDecryptingHarness(http2Origin: true, originResetLimit: 120) { harness in
             let port = try await freePort()
             await harness.proxy.setReverseProxies([
                 ReverseProxy(localPort: port, serverURL: "https://\(harness.origin.authority)")
@@ -527,7 +530,7 @@ import Testing
             harness.proxy.setRules(
                 rules(
                     Rule(name: "No body", match: RequestMatch(path: "/endless"), action: .rewrite([.setStatus(204)]))))
-            let count = 450
+            let count = 250
             let statuses = try await withProxyConnection(port: port) { app in
                 var statuses: [Int] = []
                 while statuses.count < count,
