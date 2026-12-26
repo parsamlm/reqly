@@ -86,11 +86,28 @@ extension SelfCheck {
         note("pictures: \(taken.joined(separator: ", "))")
     }
 
-    /// Runs `step`, and fails, naming it, if GTK, libadwaita or GLib warned meanwhile.
-    func withoutGTKWarnings(_ name: String, _ step: () async throws -> Void) async throws {
+    /// Runs `step`, and fails, naming it, if GTK, libadwaita or GLib warned meanwhile, apart from
+    /// GTK's as Settings, which Reqly keeps, opened again after a screen reader read it, while
+    /// `settingsOpened` gives once `step` is done, by the times GLib's messages give, which it
+    /// notes.
+    func withoutGTKWarnings(
+        _ name: String, settingsOpened: () -> ClosedRange<String>? = { nil }, _ step: () async throws -> Void
+    ) async throws {
         let (_, lines) = try await standardError { try await step() }
         let complaints = lines.filter { $0.contains("-WARNING **") || $0.contains("-CRITICAL **") }
-        try require(complaints.isEmpty, "with \(name), GTK said \(complaints.prefix(3).joined(separator: " | "))")
+        let opening = settingsOpened()
+        func asSettingsOpened(_ line: String) -> Bool {
+            guard let opening, line.contains(Self.settingsOpenedAgain) else { return false }
+            return Self.time(of: line).map(opening.contains) ?? false
+        }
+        let reopened = complaints.filter(asSettingsOpened)
+        if !reopened.isEmpty {
+            note(
+                "with \(name), GTK said \(reopened.count) times as Settings opened again: "
+                    + "“\(Self.settingsOpenedAgain)”")
+        }
+        let others = complaints.filter { !asSettingsOpened($0) }
+        try require(others.isEmpty, "with \(name), GTK said \(others.prefix(3).joined(separator: " | "))")
     }
 
     /// The live session's rules emptied, every kind off, and the network as it starts.
