@@ -569,14 +569,13 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         let owners = NIOLoopBound((client: self, connection: connection), eventLoop: context.eventLoop)
         let opened = context.eventLoop.makePromise(of: (any Channel).self)
         // The stream is open from now, as it's made a moment later, so the requests that come at once see it.
-        // A connection the pool no longer shares, or never did, closes after its last stream.
+        // A connection the pool no longer shares, or never did, closes after its last stream, as does one to a
+        // server the pool has another to with nothing on it.
         let pool = engine.serverPool(on: context.eventLoop)
         shared.openStreams += 1
         let closed = {
             shared.openStreams -= 1
-            if shared.openStreams == 0, !pool.contains(shared) {
-                shared.channel.close(promise: nil)
-            }
+            pool.closeIfIdle(shared)
         }
         shared.multiplexer.createStreamChannel(promise: opened) { stream in
             stream.eventLoop.makeCompletedFuture {
@@ -839,10 +838,11 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 HTTP2ConnectionWatcher(connection: shared, pool: owningPool, framesSent: framesSent))
             negotiation.finish(pool == nil ? nil : shared, serverChoseHTTP1: false)
             pipeline.removeHandler(negotiation, promise: nil)
-            // A connection opened outside the pool is shared too, if the pool has none to the server.
+            // A connection opened outside the pool is shared too, if the pool has none to the server with room.
             owningPool.adopt(shared)
             guard isCurrent else {
-                if !owningPool.contains(shared) { channel.close(promise: nil) }
+                // The requests waiting for it may have streams on it already.
+                owningPool.closeIfIdle(shared)
                 return
             }
             serverSecured(version, from: connection)

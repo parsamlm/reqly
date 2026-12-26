@@ -236,6 +236,27 @@ final class OriginServer: Sendable {
 /// by the `id` its request named.
 let endlessResponsesClosed = Mutex<[String: Int]>([:])
 
+/// The `/held` responses the test website hasn't sent yet, by the `id` their requests named, in the order the
+/// requests came.
+private let heldResponses = Mutex<[String: [@Sendable () -> Void]]>([:])
+
+/// How many `/held` responses for `id` wait to be sent.
+func heldResponseCount(_ id: String) -> Int {
+    heldResponses.withLock { $0[id]?.count ?? 0 }
+}
+
+/// Has the test website send the first `count` of the `/held` responses for `id` that wait.
+func releaseHeldResponses(_ count: Int, of id: String) {
+    let released = heldResponses.withLock { held in
+        let first = held[id, default: []].prefix(count)
+        held[id]?.removeFirst(first.count)
+        return first
+    }
+    for send in released {
+        send()
+    }
+}
+
 final class OriginHandler: ChannelInboundHandler {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
@@ -343,6 +364,12 @@ final class OriginHandler: ChannelInboundHandler {
             let responseHead = HTTPResponseHead(version: .http1_1, status: .ok)
             context.writeAndFlush(wrapOutboundOut(.head(responseHead)), promise: nil)
             sendEndlessPiece(of: value("piece").flatMap(Int.init) ?? 16 << 10, every: pause, context: context)
+        case "/held":
+            // Answers only once the test has `releaseHeldResponses(_:of:)` send it, by the `id` its request named.
+            let id = URLComponents(string: head.uri)?.queryItems?.first { $0.name == "id" }?.value ?? ""
+            let loop = context.eventLoop
+            let send = NIOLoopBound({ self.send("held", context: context) }, eventLoop: loop)
+            heldResponses.withLock { $0[id, default: []].append { loop.execute { send.value() } } }
         case "/trailers":
             // Answers as gRPC does: the body, then the status in trailers.
             context.write(wrapOutboundOut(.head(HTTPResponseHead(version: head.version, status: .ok))), promise: nil)

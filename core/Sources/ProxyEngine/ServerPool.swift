@@ -107,6 +107,8 @@ final class HTTP2Connection {
 /// Requests to the same server share one connection. While the first request's connection
 /// opens, the others wait for it: if the server speaks HTTP/2 they share it, as many as it has
 /// room for, and the rest wait for another, and otherwise they open connections of their own.
+/// A connection with no room left stays for the requests that come once it has room again, and
+/// of those with nothing on them, the pool keeps one to each server.
 final class ServerPool {
     enum Claim {
         case ready(HTTP2Connection)
@@ -118,17 +120,15 @@ final class ServerPool {
         case openAlone
     }
 
-    private var ready: [PoolKey: HTTP2Connection] = [:]
+    /// The connections to each server that take new requests, oldest first.
+    private var ready: [PoolKey: [HTTP2Connection]] = [:]
     private var waiting: [PoolKey: [(HTTP2Connection?) -> Void]] = [:]
     /// Servers that chose HTTP/1.1 when HTTP/2 was offered.
     private var http1Servers: Set<Authority> = []
 
     func claim(_ key: PoolKey) -> Claim {
-        if let connection = ready[key] {
-            if connection.isUsable {
-                return .ready(connection)
-            }
-            ready[key] = nil
+        if let connection = ready[key]?.first(where: \.isUsable) {
+            return .ready(connection)
         }
         if waiting[key] != nil {
             return .wait
@@ -148,7 +148,7 @@ final class ServerPool {
     /// chose HTTP/1.1 or the connection failed. The requests waiting for it go on.
     func opened(_ key: PoolKey, _ connection: HTTP2Connection?, serverChoseHTTP1: Bool) {
         if let connection {
-            ready[key] = connection
+            ready[key, default: []].append(connection)
         }
         if serverChoseHTTP1 {
             if http1Servers.count > 10_000 {
@@ -162,27 +162,41 @@ final class ServerPool {
     }
 
     /// Shares a connection that opened outside the pool, unless the pool has one to the server
-    /// already.
+    /// with room already.
     func adopt(_ connection: HTTP2Connection) {
-        if ready[connection.key]?.isUsable != true {
-            ready[connection.key] = connection
-        }
+        guard connection.isUsable, !contains(connection), ready[connection.key]?.contains(where: \.isUsable) != true
+        else { return }
+        ready[connection.key, default: []].append(connection)
     }
 
     func contains(_ connection: HTTP2Connection) -> Bool {
-        ready[connection.key] === connection
+        ready[connection.key]?.contains { $0 === connection } == true
     }
 
     func remove(_ connection: HTTP2Connection) {
-        if ready[connection.key] === connection {
+        ready[connection.key]?.removeAll { $0 === connection }
+        if ready[connection.key]?.isEmpty == true {
             ready[connection.key] = nil
         }
+    }
+
+    /// Closes a connection with no streams left that the pool doesn't share, or shares with another
+    /// to the server that has none either. While the others have streams on them, it stays for the
+    /// requests that come once they have no room.
+    func closeIfIdle(_ connection: HTTP2Connection) {
+        guard connection.openStreams == 0 else { return }
+        if contains(connection) {
+            let other = ready[connection.key]?.first { $0 !== connection && $0.openStreams == 0 && $0.isUsable }
+            guard other != nil else { return }
+            remove(connection)
+        }
+        connection.channel.close(promise: nil)
     }
 
     /// Takes no new requests on any connection: they go another way now. A connection closes
     /// once the requests on it are done.
     func retireAll() {
-        for connection in ready.values {
+        for connection in ready.values.joined() {
             connection.isGoingAway = true
             if connection.openStreams == 0 {
                 connection.channel.close(promise: nil)
@@ -194,7 +208,7 @@ final class ServerPool {
 
     /// Closes every connection, as when the proxy stops.
     func closeAll() {
-        for connection in ready.values {
+        for connection in ready.values.joined() {
             connection.channel.close(promise: nil)
         }
         ready.removeAll()

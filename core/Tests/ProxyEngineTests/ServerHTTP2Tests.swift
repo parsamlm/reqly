@@ -54,8 +54,11 @@ import Testing
         // Two apps on HTTP/2, whose connections share one event loop, and so the connection to the server, send 100
         // requests each at once while that connection opens over a slow network, more than Reqly lets one have
         // streams on. Those it has no room for wait for one more connection to share, rather than open one each.
-        try await withDecryptingHarness(http2Origin: true, proxyOnOneLoop: true) { harness in
-            let far = NetworkProfile(name: "Far", downloadBytesPerSecond: nil, uploadBytesPerSecond: nil, latency: 100)
+        // On TLS 1.2, that one takes longer to open than the first takes to bring the responses to the others.
+        try await withDecryptingHarness(
+            http2Origin: true, originMaximumTLSVersion: .tlsv12, proxyOnOneLoop: true
+        ) { harness in
+            let far = NetworkProfile(name: "Far", downloadBytesPerSecond: nil, uploadBytesPerSecond: nil, latency: 300)
             harness.proxy.setRules(
                 RuleSet(rules: [], kindsOn: [.slowNetwork], network: NetworkConditions(profile: far)))
             let origin = harness.origin.authority
@@ -77,6 +80,51 @@ import Testing
             let events = try await harness.log.wait { $0.filter(\.isResponseEnd).count == count }
             #expect(events.filter(\.isServerConnecting).count <= 2)
             #expect(events.compactMap(\.failure).isEmpty)
+            // With nothing on them, one stays open for the requests that come next, until the proxy stops.
+            try await waitUntil { harness.origin.openConnectionCount == 1 }
+            await harness.proxy.stop()
+            try await waitUntil { harness.origin.openConnectionCount == 0 }
+        }
+    }
+
+    @Test func takesNewRequestsOnAConnectionThatHadNoRoomLeftOnceItHasRoomAgain() async throws {
+        // Two apps on HTTP/2, whose connections share one event loop, and so the connection to the server, send 180
+        // requests that the server holds, as many as Reqly lets one connection have streams on. The next request goes
+        // over another connection, which the server breaks. Once the server has answered 100 of the first, the
+        // first connection has room again, and the request after them goes over it, rather than over a third.
+        try await withDecryptingHarness(http2Origin: true, originStreamLimit: 200, proxyOnOneLoop: true) { harness in
+            let origin = harness.origin.authority
+            let apps = [
+                try await harness.openSecureConnection(inside: .http2),
+                try await harness.openSecureConnection(inside: .http2),
+            ]
+            let (id, count) = (UUID().uuidString, 180)
+            try await withThrowingTaskGroup(of: String.self) { group in
+                for request in 0..<count {
+                    group.addTask {
+                        try await sendOverStream(apps[request % 2], .GET, "/held?id=\(id)", authority: origin).body
+                    }
+                }
+                try await waitUntil { heldResponseCount(id) == count }
+                let broken = try await sendOverStream(apps[0], .GET, "/no-such-stream", authority: origin)
+                #expect(broken.status == 502)
+                #expect(harness.origin.connectionCount == 2)
+                releaseHeldResponses(100, of: id)
+                for _ in 0..<100 {
+                    #expect(try await group.next() == "held")
+                }
+                let next = try await sendOverStream(apps[1], .GET, "/hello", authority: origin)
+                #expect(next.body == "hello")
+                #expect(harness.origin.connectionCount == 2)
+                releaseHeldResponses(count - 100, of: id)
+                for try await body in group {
+                    #expect(body == "held")
+                }
+            }
+            // Every exchange but the one on the connection that broke ends as it should.
+            let events = try await harness.log.wait { $0.filter(\.isResponseEnd).count == count + 1 }
+            #expect(events.filter(\.isServerConnecting).count == 2)
+            #expect(events.compactMap(\.failure).count == 1)
         }
     }
 
