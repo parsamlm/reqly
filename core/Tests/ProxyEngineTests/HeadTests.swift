@@ -954,6 +954,35 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func closesTheConnectionAfterAHeldResponseWhoseHeadSaysToClose(as204: Bool, serverCloses: Bool) async throws {
+        // A response script holds the response whole, so it goes on with its length, or as a 204 with none,
+        // and ends on its own, but its head says the connection closes after it, which the app goes by: a
+        // request it sent after this one, it sends again on another connection.
+        let server = try await CannedOriginServer.start { _, _ in
+            ("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 5\r\n\r\nhello", serverCloses)
+        }
+        defer { Task { await server.stop() } }
+        try await withHarness { harness in
+            let code = as204 ? "function onResponse(r) { r.status = 204 }" : "function onResponse(r) { }"
+            harness.proxy.setRules(
+                rules(Rule(name: "Held", match: RequestMatch(path: "/held"), action: .script(Script(code: code)))))
+            let origin = "http://127.0.0.1:\(server.port)"
+            let (got, closed) = try await withCollectingConnection(port: harness.proxyPort) { app in
+                try await app.send(proxyRequest("GET", origin, "/held"))
+                let got = await app.received.wait { $0.text.hasSuffix(as204 ? "\r\n\r\n" : "\r\n\r\nhello") }.text
+                let channel = app.channel
+                let closed = (try? await waitUntil(timeout: .seconds(10)) { !channel.isActive }) != nil
+                return (got, closed)
+            }
+            #expect(got.hasPrefix(as204 ? "HTTP/1.1 204 No Content\r\n" : "HTTP/1.1 200 OK\r\n"))
+            #expect(got.lowercased().contains("connection: close"))
+            #expect(closed)
+            let recorded = try await recordedResponses(harness.log, count: 1)
+            #expect(recorded.map(\.body) == [as204 ? Data() : Data("hello".utf8)])
+        }
+    }
+
     @Test(arguments: [false, true]) func recordsNoTrailersAfterAStatusThatHasNoBody(held: Bool) async throws {
         try await withHarness { harness in
             // A rule gives the server's response the status 204, or a script does, once it's held whole.
