@@ -72,6 +72,8 @@ import Testing
             let events = try await harness.log.wait { $0.filter(\.isResponseEnd).count == 3 }
             #expect(events.compactMap(\.responseData).reduce(Data(), +) == Data("hello".utf8))
             #expect(events.compactMap(\.failure).isEmpty)
+            // The server's connection stays open after its response to HEAD too, and the GET goes over it.
+            #expect(events.compactMap(\.reusedAddress).count == 1)
         }
     }
 
@@ -202,6 +204,38 @@ import Testing
             #expect(both.1.hasPrefix("HTTP/1.1 200 OK\r\n"))
             let recorded = try await recordedResponses(harness.log, count: 2)
             #expect(recorded.first?.head.headers["Content-Length"] == "0")
+        }
+    }
+
+    @Test func givesAGetAScriptSendsAsAHeadAnEmptyBodyWhenTheServerGivesNoLength() async throws {
+        let server = try await CannedOriginServer.start { method, path in
+            switch (method, path) {
+            case ("HEAD", "/no-length"):
+                ("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n", false)
+            default:
+                ("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", false)
+            }
+        }
+        defer { Task { await server.stop() } }
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(
+                        name: "As HEAD", match: RequestMatch(path: "/no-length"),
+                        action: .script(Script(code: "function onRequest(r) { r.method = 'HEAD' }")))))
+            let origin = "http://127.0.0.1:\(server.port)"
+            let (head, rest) = try await headThenGet(
+                port: harness.proxyPort, head: proxyRequest("GET", origin, "/no-length"),
+                get: proxyRequest("GET", origin, "/hello"))
+            #expect(head.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(head.contains("Content-Length: 0\r\n"))
+            #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(rest.hasSuffix("\r\n\r\nhello"))
+            // The server's response to HEAD ends with its head, though it has no length, so the server's
+            // connection stays open, and the app's next request goes over it.
+            let events = try await harness.log.wait { $0.filter(\.isResponseEnd).count == 2 }
+            #expect(events.compactMap(\.reusedAddress).count == 1)
+            #expect(events.compactMap(\.failure).isEmpty)
         }
     }
 
