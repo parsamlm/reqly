@@ -496,6 +496,34 @@ import Testing
         }
     }
 
+    @Test(arguments: [204, 304])
+    func sendsNoBodyAfterAStatusARuleGivesThatHasNoneWhileTheAppIsSending(_ status: Int) async throws {
+        // A server that answers as soon as it has a request's head, as one that turns a request down may,
+        // before the app has sent all of the body.
+        let server = try await CannedOriginServer.start { _, _ in
+            ("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", false)
+        }
+        defer { Task { await server.stop() } }
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(
+                        name: "No body", match: RequestMatch(path: "/upload"), action: .rewrite([.setStatus(status)]))))
+            let origin = "http://127.0.0.1:\(server.port)"
+            // The response ends before the request does, so the connection closes after it, and the
+            // server's body, which the app doesn't get, goes nowhere in between.
+            let reply = try await withRawConnection(port: harness.proxyPort) { app in
+                try await app.send(proxyRequest("POST", origin, "/upload", headers: "Content-Length: 10\r\n") + "12345")
+                return try await app.readToEnd()
+            }
+            #expect(reply.hasPrefix("HTTP/1.1 \(status) "))
+            #expect(reply.hasSuffix("\r\n\r\n"))
+            #expect(reply.components(separatedBy: "\r\n\r\n").count == 2)
+            let recorded = try await recordedResponses(harness.log, count: 1)
+            #expect(recorded.map(\.body) == [Data()])
+        }
+    }
+
     /// How the response an app gets comes to end without the connection, though the server's ends with it.
     enum OwnFraming: String, CaseIterable, Sendable {
         /// A rule gives it the status 204, so it has no body.
