@@ -28,7 +28,9 @@ case .help:
     print(Options.help, terminator: "")
     exit(0)
 case .version:
+    // The app ID tells the package's build from the others: linux/scripts/package.sh reads it.
     print("Reqly \(App.version)")
+    print("App ID: \(App.id)")
     exit(0)
 case .open:
     break

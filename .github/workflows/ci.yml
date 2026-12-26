@@ -216,10 +216,17 @@ jobs:
           install -d -o ubuntu -g ubuntu /tmp/ubuntu
           runuser -u ubuntu -- env TMPDIR=/tmp/ubuntu linux/scripts/app.sh self-check
 
-  # Reqly for Linux's release program, as a desktop runs it: Swift's runtime inside, and only the
-  # system's libraries beside it. It's built once, here, for the self-check on the newer systems
-  # below, beside the job above rather than in it, since a job that needs another waits for all of
-  # it, tests and self-check too. Kept with the run for three days, for running those again.
+  # Reqly for Linux's package, as people install it: the release program, built as the package's with
+  # -DREQLY_PACKAGE, so it's net.reqly.Reqly, as no other build is, with Swift's runtime inside and no
+  # RUNPATH, packed by linux/scripts/package.sh as a .deb, with its debug information apart. Its
+  # keyring is a throwaway key made in the run, never the apt repository's, and its version is the
+  # app's with ~ci<run>-1, such as 1.0.0~ci<run>-1, below any release's, so nothing CI builds can pass
+  # for one. The key is shaped like the real one: a main key that only certifies, and a signing
+  # subkey. It's built once, here, for the package's checks and the self-check on the newer systems
+  # below, beside the linux-app job rather than in it, since a job that needs another waits for all of
+  # it, tests and self-check too. The .deb, both halves of the key and the debug file are kept with
+  # the run for three days. It signs nothing outside the run, so keeping the key's secret half is
+  # safe. The licenses list's check runs here, after the build has checked out the packages it reads.
   linux-app-release:
     name: Linux app's release build (${{ matrix.arch }})
     strategy:
@@ -243,28 +250,69 @@ jobs:
           apt-get update && apt-get install -y --no-install-recommends
           libsqlite3-dev zlib1g-dev pkg-config
           libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libsecret-1-dev
+          chrpath python3
 
       - name: Build the release program
-        run: linux/scripts/app.sh build -c release --product reqly --static-swift-stdlib
+        run: >
+          linux/scripts/app.sh build -c release --product reqly --static-swift-stdlib
+          -Xswiftc -DREQLY_PACKAGE --disable-local-rpath
 
-      # Artifacts don't keep files' modes, so the program goes in a tar.
-      - name: Pack it
-        run: tar -C linux/.build/release -cf linux/.build/reqly-${{ matrix.arch }}.tar reqly
+      - name: Check the licenses list
+        run: python3 tools/acknowledgements.py --app linux --check --checkouts linux/.build/checkouts
+
+      - name: Make a throwaway key
+        shell: bash
+        run: |
+          export GNUPGHOME=$RUNNER_TEMP/gnupg
+          install -d -m 0700 "$GNUPGHOME"
+          gpg=(gpg --batch --pinentry-mode loopback --passphrase '')
+          "${gpg[@]}" --quick-gen-key 'Reqly CI throwaway key <ci@reqly.invalid>' ed25519 cert never
+          main=$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10; exit }')
+          "${gpg[@]}" --quick-add-key "$main" ed25519 sign never
+          install -d linux/.build/package
+          gpg --batch --export > linux/.build/package/ci-keyring.pgp
+          "${gpg[@]}" --armor --export-secret-subkeys > linux/.build/package/ci-signing-key.asc
+
+      # As the image's ordinary account, which gets the folder the package goes in. The version is
+      # the app's, without what follows its -, such as -dev.
+      - name: Make the package
+        shell: bash
+        run: |
+          app=$(linux/.build/release/reqly --version | sed -n '1s/^Reqly \([0-9.]*\).*/\1/p')
+          [[ -n $app ]]
+          chown ubuntu: linux/.build/package
+          runuser -u ubuntu -- linux/scripts/package.sh \
+            linux/.build/release/reqly "$app~ci${{ github.run_number }}-1" \
+            ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }} linux/.build/package/ci-keyring.pgp linux/.build/package
 
       - name: Keep it with the run
         uses: actions/upload-artifact@v7
         with:
-          name: reqly-linux-app-${{ matrix.arch }}
-          path: linux/.build/reqly-${{ matrix.arch }}.tar
+          name: reqly-linux-package-${{ matrix.arch }}
+          path: |
+            linux/.build/package/*.deb
+            linux/.build/package/ci-keyring.pgp
+            linux/.build/package/ci-signing-key.asc
           if-no-files-found: error
           retention-days: 3
 
-  # The release program's whole self-check on the newer systems Reqly for Linux supports, Debian 13
+      - name: Keep its debug information with the run
+        uses: actions/upload-artifact@v7
+        with:
+          name: reqly-linux-debug-${{ matrix.arch }}
+          path: linux/.build/package/*.debug
+          if-no-files-found: error
+          retention-days: 3
+
+  # The package's whole self-check on the newer systems Reqly for Linux supports, Debian 13
   # (GTK 4.18, libadwaita 1.7) and Ubuntu 26.04 (GTK 4.22, libadwaita 1.9), where libadwaita moves
-  # the focus and draws text in ways 1.5 doesn't. Each gets the libraries the program needs, what
-  # the self-check runs on headless, as linux/docker/Dockerfile has for Ubuntu 24.04, and the
-  # desktop's own font, as GNOME sets it. The checkout is where the build's was, so the program
-  # finds its icons in it, and the self-check runs as an ordinary account, as above.
+  # the focus and draws text in ways 1.5 doesn't. Each installs the .deb with apt, which brings the
+  # libraries the program needs, with what the self-check runs on headless, as
+  # linux/docker/Dockerfile has for Ubuntu 24.04, and the desktop's own font, as GNOME sets it.
+  # Like every job that installs the .deb, it says add_repository=no first, so the package never
+  # adds apt.reqly.net here, and apt-get update fails on any source it can't read. The self-check
+  # runs the installed program, which finds its icons in /usr/share/icons, as an ordinary account,
+  # as above, with the scripts and saved sessions its parts use from the checkout.
   linux-app-elsewhere:
     name: Linux app on ${{ matrix.system.name }} (${{ matrix.arch }})
     needs: linux-app-release
@@ -282,19 +330,27 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.system.image }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install GTK and what the self-check runs on
+      - name: Get the package
+        uses: actions/download-artifact@v8
+        with:
+          name: reqly-linux-package-${{ matrix.arch }}
+          path: linux/.build/package
+
+      - name: Install it, with what the self-check runs on
         env:
           DEBIAN_FRONTEND: noninteractive
-        run: >
-          apt-get update && apt-get install -y --no-install-recommends
-          libgtk-4-1 libadwaita-1-0 libgtksourceview-5-0 libsecret-1-0 libsqlite3-0 zlib1g libstdc++6
-          ca-certificates tzdata libgl1-mesa-dri libegl1
-          fonts-cantarell fonts-dejavu-core adwaita-icon-theme librsvg2-common ${{ matrix.system.fonts }}
-          libgtk-4-bin xvfb xauth dbus at-spi2-core python3-pyatspi libglib2.0-bin x11-utils imagemagick
+        run: |
+          mkdir -p /etc/default
+          printf 'add_repository=no\n' > /etc/default/reqly
+          apt-get update --error-on=any
+          apt-get install -y --no-install-recommends ./linux/.build/package/reqly_*.deb \
+            tzdata libgl1-mesa-dri libegl1 \
+            fonts-cantarell fonts-dejavu-core adwaita-icon-theme librsvg2-common ${{ matrix.system.fonts }} \
+            libgtk-4-bin xvfb xauth dbus at-spi2-core python3-pyatspi libglib2.0-bin x11-utils imagemagick
 
       # Debian 13's GNOME has no Adwaita Sans package, so it's Cantarell, GNOME's font before 48.
       - name: Use the desktop's font
@@ -302,19 +358,125 @@ jobs:
           mkdir -p /etc/gtk-4.0
           printf '[Settings]\ngtk-font-name=%s\n' '${{ matrix.system.font }}' > /etc/gtk-4.0/settings.ini
 
-      - name: Get the release program
-        uses: actions/download-artifact@v8
-        with:
-          name: reqly-linux-app-${{ matrix.arch }}
-          path: linux/.build
-
-      - name: Unpack it
-        run: tar -C linux/.build -xf linux/.build/reqly-${{ matrix.arch }}.tar
-
       - name: Run its self-check
         run: |
           useradd --create-home tester
-          runuser -u tester -- linux/scripts/self-check.sh linux/.build/reqly
+          runuser -u tester -- linux/scripts/self-check.sh /usr/lib/reqly/reqly
+
+  # The package on each system Reqly for Linux supports, Ubuntu 24.04, Ubuntu 26.04 and Debian 13,
+  # as apt installs it: first without Recommends, so its Depends alone must be enough for
+  # reqly --version, then, after a purge, with them. In between, the desktop file and the AppStream
+  # metainfo it installs are checked, and the launcher's Crashes folder: only its account can open
+  # it. It writes add_repository=no and checks every source first, as linux-app-elsewhere does. On
+  # Ubuntu 24.04 x64, the build's own system, lintian checks the package, failing on any error or
+  # warning its overrides don't explain, and dpkg-shlibdeps says what the programs need, each of
+  # which Depends must name or bring: a library counts when apt-cache depends, following only
+  # Depends, reaches it from the package.
+  linux-package:
+    name: Linux package on ${{ matrix.system.name }} (${{ matrix.arch }})
+    needs: linux-app-release
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - { name: Ubuntu 24.04, image: 'ubuntu:24.04' }
+          - { name: Ubuntu 26.04, image: 'ubuntu:26.04' }
+          - { name: Debian 13, image: 'debian:13' }
+        arch: [x64, arm64]
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.system.image }}
+    timeout-minutes: 20
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Get the package
+        uses: actions/download-artifact@v8
+        with:
+          name: reqly-linux-package-${{ matrix.arch }}
+          path: package
+
+      - name: Install it without Recommends
+        run: |
+          mkdir -p /etc/default
+          printf 'add_repository=no\n' > /etc/default/reqly
+          apt-get update --error-on=any
+          apt-get install -y --no-install-recommends ./package/reqly_*.deb
+          dpkg --verify reqly
+
+      - name: Start it
+        shell: bash
+        run: |
+          reqly --version
+          [[ $(reqly --version | sed -n 2p) == 'App ID: net.reqly.Reqly' ]]
+          useradd --create-home tester
+          runuser -u tester -- env -i HOME=/home/tester PATH=/usr/bin:/bin reqly --version
+          [[ $(stat -c %a /home/tester/.local/state/reqly/Crashes) == 700 ]]
+          /usr/lib/reqly/swift-backtrace --help > /dev/null
+
+      - name: Check its desktop file and metainfo
+        run: |
+          apt-get install -y --no-install-recommends desktop-file-utils appstream
+          desktop-file-validate /usr/share/applications/net.reqly.Reqly.desktop
+          appstreamcli validate --no-net /usr/share/metainfo/net.reqly.Reqly.metainfo.xml
+
+      - name: Check it with lintian
+        if: matrix.system.image == 'ubuntu:24.04' && matrix.arch == 'x64'
+        run: |
+          apt-get install -y --no-install-recommends lintian
+          runuser -u tester -- lintian --fail-on error,warning --display-info --show-overrides package/reqly_*.deb
+
+      # dpkg-shlibdeps reads a source package's folders: debian/control, and the package's files in
+      # debian/reqly, with DEBIAN.
+      - name: Check that Depends covers what the programs need
+        if: matrix.system.image == 'ubuntu:24.04' && matrix.arch == 'x64'
+        shell: bash
+        run: |
+          apt-get install -y --no-install-recommends dpkg-dev
+          mkdir -p shlibs/debian
+          printf 'Source: reqly\n\nPackage: reqly\nArchitecture: any\n' > shlibs/debian/control
+          dpkg-deb -R package/reqly_*.deb shlibs/debian/reqly
+          needs=$(cd shlibs && dpkg-shlibdeps -O -edebian/reqly/usr/lib/reqly/reqly \
+            -edebian/reqly/usr/lib/reqly/swift-backtrace | sed -n 's/^shlibs:Depends=//p')
+          [[ -n $needs ]]
+          echo "dpkg-shlibdeps: $needs"
+          named=$(dpkg-query -W -f='${Depends}' reqly | tr ',' '\n' | sed 's/^ *//; s/[ :].*//')
+          reached=$(apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts --no-breaks \
+            --no-replaces --no-enhances reqly | sed -n 's/^\([a-z0-9][^ :]*\).*/\1/p' | sort -u)
+          missing=
+          for need in $(tr ',' '\n' <<< "$needs" | sed 's/^ *//; s/[ :].*//'); do
+            if grep -qx -- "$need" <<< "$named"; then
+              echo "$need: in Depends"
+            elif grep -qx -- "$need" <<< "$reached"; then
+              echo "$need: through Depends"
+            else
+              missing="$missing $need"
+            fi
+          done
+          [[ -z $missing ]] || { echo "::error::Depends doesn't bring what the programs need:$missing"; exit 1; }
+
+      # Today's postrm runs on purge. Only /etc/default/reqly, which this job wrote, stays.
+      - name: Purge it
+        shell: bash
+        run: |
+          apt-get purge -y reqly
+          kept='-path /proc -o -path /home -o -path /tmp'
+          left=$(find / -xdev \( $kept -o -path "$HOME" -o -path "$GITHUB_WORKSPACE" \) -prune \
+            -o -name '*reqly*' ! -path /etc/default/reqly -print)
+          [[ -z $left ]] || { echo "::error::Purging left$(printf ' %s' $left)"; exit 1; }
+
+      - name: Install it with Recommends
+        shell: bash
+        run: |
+          apt-get install -y ./package/reqly_*.deb
+          for recommended in librsvg2-common gsettings-desktop-schemas tzdata; do
+            [[ $(dpkg-query -W -f='${db:Status-Abbrev}' "$recommended") == ii* ]]
+          done
+          runuser -u tester -- env -i HOME=/home/tester PATH=/usr/bin:/bin reqly --version
 
   # libReqlyCore.so for release, with the parts of Swift's runtime it needs and its debug
   # information apart (linux/scripts/stage-core.sh). The Linux app won't load it. It's built

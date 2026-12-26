@@ -1,0 +1,5 @@
+# Reqly offers a report of its own after a crash, at its next start, so apport, Ubuntu's crash
+# catcher, skips it, and you get one offer, not two. The package installs this as
+# /etc/apport/report-ignore/reqly, its only conffile. apport reads each line as a program's path and
+# compares it whole, so these comment lines never match a program.
+/usr/lib/reqly/reqly

@@ -1,0 +1,30 @@
+#!/bin/sh
+# Reqly's launcher, which the package installs as /usr/bin/reqly. It runs the program,
+# /usr/lib/reqly/reqly, by its full path, with Swift's backtracer told to write a crash's report as
+# JSON in Reqly's Crashes folder, so Reqly can offer it at its next start. The program sits beside
+# the backtracer, never in /usr/bin: with Swift's runtime inside it, Swift looks for the backtracer
+# from the program's own path. The folder is Crashes in Reqly's state folder, as the app finds it:
+# $XDG_STATE_HOME/reqly when XDG_STATE_HOME is an absolute path, otherwise ~/.local/state/reqly.
+# Only you can open it, or any folder above it that this makes. If it can't be made, Reqly starts
+# all the same, without the variable, and a crash's report goes to its standard error, as it does
+# for a run from a build folder.
+crashes=
+case ${XDG_STATE_HOME-} in
+    /*) crashes=$XDG_STATE_HOME/reqly/Crashes ;;
+    *)
+        case ${HOME-} in
+            /*) crashes=$HOME/.local/state/reqly/Crashes ;;
+        esac
+        ;;
+esac
+# SWIFT_BACKTRACE splits its settings at commas, so it can't name a folder with one in its path.
+case $crashes in
+    *,*) crashes= ;;
+esac
+if [ -n "$crashes" ] && (umask 077 && mkdir -p -- "$crashes") 2>/dev/null &&
+    chmod 0700 -- "$crashes" 2>/dev/null; then
+    SWIFT_BACKTRACE=enable=yes,interactive=no,color=no,format=json,output-to=$crashes
+    SWIFT_BACKTRACE=$SWIFT_BACKTRACE,swift-backtrace=/usr/lib/reqly/swift-backtrace
+    export SWIFT_BACKTRACE
+fi
+exec /usr/lib/reqly/reqly "$@"

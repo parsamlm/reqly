@@ -1,0 +1,46 @@
+.\" Reqly's manual page, from what reqly --help says (linux/Sources/AppSetup/Options.swift). The
+.\" package installs it as /usr/share/man/man1/reqly.1.gz. Read it with: man linux/packaging/reqly.1
+.TH REQLY 1 "" "Reqly" "User Commands"
+.SH NAME
+reqly \- see what your apps send and receive
+.SH SYNOPSIS
+.B reqly
+[\fIoptions\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+Reqly shows what your apps send and receive: the HTTP and HTTPS requests they make, and what comes
+back. While it captures, it sets your desktop's proxy, and always puts it back.
+.PP
+Each file, a session or a HAR file, opens in a window of its own, in the Reqly that's running.
+Without files, Reqly opens its window, or brings back the one that's open.
+.SH OPTIONS
+.TP
+.B \-\-remove\-certificate
+Remove Reqly's certificate from your browsers, this computer's list and your keyring, then quit, as
+before uninstalling Reqly. Removing it from the computer's list asks for a password.
+.TP
+.B \-\-help
+Show the help, with the options for test runs, then quit.
+.TP
+.B \-\-version
+Show Reqly's version, then quit.
+.PP
+Reqly also takes options for test runs, each in place of your settings or of a file Reqly keeps.
+.B reqly \-\-help
+lists them.
+.SH FILES
+.TP
+.I ~/.config/reqly
+Your settings, rules, connections, Protobuf files and devices.
+.TP
+.I ~/.local/state/reqly
+The live sessions, which go when Reqly quits, crash reports, and your proxy settings while Reqly
+captures.
+.TP
+.I ~/.local/share/reqly
+Reqly's certificate, and its key and the other secrets when there's no keyring.
+.PP
+Each folder follows XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_DATA_HOME when they're set.
+.SH SEE ALSO
+Reqly's help, at https://reqly.net/docs/
+.SH BUGS
+Report a problem at https://github.com/parsamlm/reqly/issues

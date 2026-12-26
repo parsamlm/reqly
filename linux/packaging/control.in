@@ -1,0 +1,28 @@
+Package: reqly
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Parsa <71695842+parsamlm@users.noreply.github.com>
+Installed-Size: @INSTALLED_SIZE@
+Depends: libc6 (>= 2.38), libstdc++6, libgcc-s1, libglib2.0-0t64, libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), libgtksourceview-5-0 (>= 5.12), libsecret-1-0, libsqlite3-0, zlib1g, ca-certificates, openssl, pkexec, libnss3-tools
+Recommends: librsvg2-common, gsettings-desktop-schemas, tzdata
+Suggests: adb, gnome-shell-extension-appindicator
+Section: net
+Priority: optional
+Homepage: https://reqly.net
+Description: See what your apps send and receive
+ Reqly is an open-source network traffic inspector. It shows the HTTP and
+ HTTPS requests your apps make, and what comes back, clearly laid out, in a
+ native GTK app.
+ .
+ While it captures, Reqly sets your desktop's proxy, and always puts it back,
+ even if it quits unexpectedly. It decrypts HTTPS only for the hosts you
+ choose, with a certificate it makes on your computer. Every other host passes
+ through untouched.
+ .
+ Search and filter the traffic, pin and comment on requests, and resend or
+ edit them. Rules pause, change, redirect or block traffic as it passes, and
+ scripts in JavaScript can change it too. Phones, tablets and Android
+ emulators can send their traffic to it. Sessions save to a file, and HAR
+ files open and export.
+ .
+ Your traffic stays on your computer, and Reqly has no analytics.
