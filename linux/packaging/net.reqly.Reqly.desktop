@@ -3,9 +3,8 @@
 # with Reqly, %F, which the Reqly that's running opens, each in a window of its own; MimeType names
 # Reqly's sessions and HAR files, whose types net.reqly.Reqly.xml describes. Categories has one
 # main category, Development, with two of its own, so menus list Reqly once, as
-# desktop-file-validate asks. The package installs both files, with the action that starts
-# capturing. For checks in a desktop VM: linux/README.md installs them by hand, with the program's
-# full path in Exec, since a desktop's PATH may not have ~/.local/bin.
+# desktop-file-validate asks. The package installs both files. A development build has a desktop
+# file of its own, net.reqly.Reqly.Devel.desktop, which linux/README.md installs by hand.
 [Desktop Entry]
 Type=Application
 Name=Reqly
