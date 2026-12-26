@@ -3,7 +3,7 @@
 # Reqly root out of this computer's list, as reqly-trust remove does for one account, so the
 # computer trusts no certificate of Reqly's once Reqly is gone. apt has no window to ask in, and a
 # package doesn't touch home folders, so the copies in each account's browsers and Firefox, and the
-# keys, stay; linux/README.md says how to take those out. The .deb installs it, in Step 6.
+# keys, stay; linux/README.md says how to take those out. linux/scripts/package.sh packs it.
 #   postrm remove|purge   takes the roots out
 #   postrm <anything else> such as upgrade, does nothing
 # A failure here only goes to standard error: removing Reqly goes on.
