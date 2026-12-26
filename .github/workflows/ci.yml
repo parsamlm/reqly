@@ -398,11 +398,32 @@ jobs:
           useradd --create-home tester
           runuser -u tester -- linux/scripts/self-check.sh /usr/lib/reqly/reqly
 
+      # Through the launcher, a crash's report goes to the launcher's Crashes folder, which is in the
+      # self-check's scratch folder, and that goes as the self-check ends. So after a crash,
+      # self-check.sh prints what's in it. A stand-in for the program checks that: it writes a
+      # report there and is killed, as a crash would end it.
+      - name: Check that the self-check prints a report the launcher kept
+        shell: bash
+        run: |
+          stand_in=$(mktemp -d)
+          cat > "$stand_in/reqly" <<'EOF'
+          #!/bin/sh
+          mkdir -p "$XDG_STATE_HOME/reqly/Crashes"
+          printf '{"crashed": "the stand-in"}' > "$XDG_STATE_HOME/reqly/Crashes/reqly-1-1.json"
+          kill -s KILL $$
+          EOF
+          chmod -R a+rX "$stand_in" && chmod a+x "$stand_in/reqly"
+          if said=$(runuser -u tester -- linux/scripts/self-check.sh "$stand_in/reqly" 2>&1); then
+            echo "::error::The self-check passed with a stand-in that crashed: $said"; exit 1
+          fi
+          echo "$said"
+          grep -qF '{"crashed": "the stand-in"}' <<< "$said" || { echo "::error::It didn't print the report."; exit 1; }
+
       # The launcher, /usr/bin/reqly, sets SWIFT_BACKTRACE for the program alone, which takes it out
       # of its environment as it starts, so the apps it starts don't send their crash reports to
       # Reqly's Crashes folder. Only a run through the launcher has it, so the terminal part runs
-      # again that way: its terminal must not get it. Only that part, so that a crash in the others
-      # writes its report to the self-check's standard error, not to the scratch folder.
+      # again that way: its terminal must not get it. Only that part: the others run the program
+      # directly, so a crash in them writes its report to the standard error.
       - name: Run its terminal part through the launcher
         run: runuser -u tester -- linux/scripts/self-check.sh /usr/bin/reqly --smoke-parts terminal
 
