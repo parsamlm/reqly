@@ -196,14 +196,16 @@ import Testing
         }
     }
 
-    @Test func closesEachSharedConnectionAsTheProxyStops() async throws {
+    @Test(arguments: [true, false])
+    func closesEachSharedConnectionAsTheProxyStops(letGoOnTheFirst: Bool) async throws {
         // Two apps on HTTP/2, whose connections share one event loop, and so the connections to the server, send 180
         // requests that the server holds, as many as Reqly lets one connection have streams on, and the next request
-        // goes over another connection, which then has nothing on it. Once the server has answered 100 of them, the
-        // first connection has room again, and a request that a rule answers with no body goes over it, whose stream
-        // Reqly lets bring the body the server sends, which no app gets. So once the server has answered the rest,
-        // the first connection still has a stream that closing the apps doesn't end, and the second has nothing on
-        // it. Both close as the proxy stops.
+        // goes over another connection, which then has nothing on it. A request that a rule answers with no body then
+        // goes over the first, once the server has answered 100 of the requests it holds, so the first has room
+        // again, or over the second, while the first has none, and Reqly lets its stream bring the body the server
+        // sends, which no app gets. So once the server has answered the rest, one connection still has a stream that
+        // closing the apps doesn't end, and the other has nothing on it but stays in the pool, as the one with that
+        // stream isn't idle. Both close as the proxy stops, whichever of the two the pool has first.
         try await withDecryptingHarness(http2Origin: true, originStreamLimit: 200, proxyOnOneLoop: true) { harness in
             let noBody = Rule(
                 name: "No body", match: RequestMatch(path: "/endless"), action: .rewrite([.setStatus(204)]))
@@ -223,14 +225,16 @@ import Testing
                 try await waitUntil { heldResponseCount(id) == count }
                 let next = try await sendOverStream(apps[1], .GET, "/hello", authority: origin)
                 #expect(next.body == "hello")
-                releaseHeldResponses(100, of: id)
-                for _ in 0..<100 {
-                    #expect(try await group.next() == "held")
+                if letGoOnTheFirst {
+                    releaseHeldResponses(100, of: id)
+                    for _ in 0..<100 {
+                        #expect(try await group.next() == "held")
+                    }
                 }
                 let endless = try await sendOverStream(
                     apps[0], .GET, "/endless?id=\(id)&every=1000", authority: origin)
                 #expect(endless.status == 204)
-                releaseHeldResponses(count - 100, of: id)
+                releaseHeldResponses(heldResponseCount(id), of: id)
                 for try await body in group {
                     #expect(body == "held")
                 }
