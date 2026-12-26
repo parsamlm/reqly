@@ -8,10 +8,11 @@
 # <version> is the package's Debian version: 1.0.0-1 for Reqly 1.0.0, 1.0.0~beta.1-1 for
 # 1.0.0-beta.1, and CI's 1.0.0~~ci<run>-1, which sorts before both. <arch> is amd64 or arm64, the
 # program's. <keyring> is the apt repository's public key, as a binary OpenPGP keyring, which the
-# package carries as /usr/share/reqly/reqly-archive-keyring.pgp; armored text, or a keyring with a
-# secret key in it, is refused. <out-dir> gets reqly_<version>_<arch>.deb, and beside it
-# reqly_<version>_<arch>.debug, the program's debug information, which the package leaves out:
-# keep it to read crash reports from this build, which name its build ID.
+# package carries as /usr/share/reqly/reqly-archive-keyring.pgp; armored text, a keyring with a
+# secret key in it, and one with more than one main key or no subkey, are refused. <out-dir> gets
+# reqly_<version>_<arch>.deb, and beside it reqly_<version>_<arch>.debug, the program's debug
+# information, which the package leaves out: keep it to read crash reports from this build, which
+# name its build ID.
 # It lays out the files with their modes, 0755 for programs and folders and 0644 for the rest,
 # splits off the program's debug information and keeps its function names, so reports name
 # functions, adds the toolchain's swift-backtrace-static as swift-backtrace beside it, takes out
@@ -91,12 +92,19 @@ mkdir -m 0700 "$tmp/gnupg"
 packets=$(gpg --homedir "$tmp/gnupg" --batch --list-packets "$keyring" 2>&1) ||
     fail "gpg can't read $keyring: $packets"
 if grep -q '^:secret \(sub \)\{0,1\}key packet:' <<<"$packets"; then
-    fail "$keyring has a secret key in it. Give it the public keys alone, from gpg --export."
+    fail "$keyring has a secret key in it. Give it the public key alone, from gpg --export."
 fi
-# Every key in OpenPGP's version 4, which Ubuntu's gpgv and Debian 13's sqv both read.
-awk '/^:public (sub )?key packet:/ { keys++; getline; if ($0 !~ /^\tversion 4,/) old++ }
-    END { exit !(keys > 0 && old == 0) }' <<<"$packets" ||
-    fail "$keyring has no keys, or keys that aren't OpenPGP's version 4."
+# Reqly's key alone: apt trusts every key in the file for apt.reqly.net, so a keyring exported with
+# other keys in it, as gpg --export without a key's ID does, would have apt take a list any of them
+# signed. One main key, with a subkey that signs, as the real key has and CI's, and every key in
+# OpenPGP's version 4, which Ubuntu's gpgv and Debian 13's sqv both read.
+read -r keys subkeys old < <(awk '/^:public key packet:/ { keys++ } /^:public sub key packet:/ { subkeys++ }
+    /^:public (sub )?key packet:/ { getline; if ($0 !~ /^\tversion 4,/) old++ }
+    END { print keys + 0, subkeys + 0, old + 0 }' <<<"$packets")
+((keys == 1)) || fail "$keyring has $keys main keys, not 1. Export Reqly's alone, by its fingerprint:
+gpg --export <fingerprint> > reqly-archive-keyring.pgp"
+((subkeys > 0)) || fail "$keyring has no subkey. Reqly's main key only certifies, and its subkey signs."
+((old == 0)) || fail "$keyring has keys that aren't OpenPGP's version 4."
 
 # The toolchain is the Swift and ICU whose licenses the list has, and so is the program. This comes
 # before the slow steps.

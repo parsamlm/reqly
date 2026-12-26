@@ -288,6 +288,33 @@ jobs:
             linux/.build/release/reqly "$app~~ci${{ github.run_number }}-1" \
             ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }} linux/.build/package/ci-keyring.pgp linux/.build/package
 
+      # apt trusts every key in the package's keyring for apt.reqly.net, so package.sh takes Reqly's
+      # public key alone: never armored text, a secret key, a keyring with another main key in it,
+      # as gpg --export without a key's ID makes, or a main key with no subkey to sign with.
+      - name: Check that it refuses other keyrings
+        shell: bash
+        run: |
+          export GNUPGHOME=$RUNNER_TEMP/gnupg
+          gpg=(gpg --batch --pinentry-mode loopback --passphrase '')
+          refused=$RUNNER_TEMP/refused
+          install -d -o ubuntu -g ubuntu "$refused"
+          gpg --batch --armor --export > "$refused/armored.asc"
+          { gpg --batch --export; "${gpg[@]}" --export-secret-subkeys; } > "$refused/secret.pgp"
+          "${gpg[@]}" --quick-gen-key 'Someone else <else@reqly.invalid>' ed25519 cert never
+          gpg --batch --export > "$refused/two.pgp"
+          gpg --batch --export else@reqly.invalid > "$refused/no-subkey.pgp"
+          chown ubuntu: "$refused"/*
+          for case in 'armored.asc:armored text' 'secret.pgp:has a secret key' 'two.pgp:has 2 main keys' \
+            'no-subkey.pgp:has no subkey'; do
+            file=${case%%:*} reason=${case#*:}
+            if said=$(runuser -u ubuntu -- linux/scripts/package.sh linux/.build/release/reqly 1.0.0~~ci1-1 \
+              ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }} "$refused/$file" "$refused/out" 2>&1); then
+              echo "::error::package.sh packed $file"; exit 1
+            fi
+            grep -qF -- "$reason" <<< "$said" || { echo "::error::package.sh refused $file otherwise: $said"; exit 1; }
+            echo "$file: $said"
+          done
+
       - name: Keep it with the run
         uses: actions/upload-artifact@v7
         with:
