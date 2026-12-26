@@ -1024,13 +1024,13 @@ Copyright: Apple Inc. and the Swift project authors
  Copyright (c) 2015-2016, Wojciech Muła, Alfred Klomp, Daniel Lemire
  Copyright (c) 2016 Nick Galbreath
  Copyright (c) 2004 Apple Computer, Inc. All rights reserved.
-License: Apache-2.0 with Swift exception and BSD-3-clause
+License: Apache-2.0 with Swift exception and BSD-3-clause and Apache-2.0 with LLVM exception
 Comment: Swift 6.4.1, from https://www.swift.org, linked into usr/lib/reqly/reqly, with its backtracer as
  usr/lib/reqly/swift-backtrace.
  .
  Swift's runtime:
  .
- Reqly for Linux carries Swift's runtime, from the Swift project, linked into its program: the standard library, from swift and swift-experimental-string-processing, Dispatch, with BlocksRuntime, from swift-corelibs-libdispatch, and Foundation, from swift-corelibs-foundation, swift-foundation, swift-foundation-icu and swift-collections, whose collections Foundation has as _FoundationCollections. Beside the program is Swift's backtracer, swift-backtrace, from swift, which writes a report when Reqly crashes. Each is under the license in LICENSE.txt, but for code that came from elsewhere: swift-foundation's NOTICE.txt names the code it took from other projects, with their licenses, and uuid.c, in swift-corelibs-foundation and swift-foundation, has a license of its own. Foundation also carries ICU, which this list has on its own.
+ Reqly for Linux carries Swift's runtime, from the Swift project, linked into its program: the standard library, from swift and swift-experimental-string-processing, Dispatch, with BlocksRuntime, from swift-corelibs-libdispatch, and Foundation, from swift-corelibs-foundation, swift-foundation, swift-foundation-icu and swift-collections, whose collections Foundation has as _FoundationCollections. Beside the program is Swift's backtracer, swift-backtrace, from swift, which writes a report when Reqly crashes. Each is under the license in LICENSE.txt, but for code that came from elsewhere: swift-foundation's NOTICE.txt names the code it took from other projects, with their licenses; uuid.c, in swift-corelibs-foundation and swift-foundation, has a license of its own; and the standard library and the backtracer have code from the LLVM project, under the Apache License 2.0 with LLVM's exceptions to it, below. Foundation also carries ICU, which this list has on its own.
  .
  swift-foundation's NOTICE.txt:
  .
@@ -1942,6 +1942,25 @@ License: Apache-2.0 with Swift exception
  portions of this Software are embedded into the binary product as a result,
  you may redistribute such product without providing attribution as would
  otherwise be required by Sections 4(a), 4(b) and 4(d) of the License.
+
+License: Apache-2.0 with LLVM exception
+ On Debian systems, the Apache License 2.0 is in /usr/share/common-licenses/Apache-2.0.
+ .
+ ---- LLVM Exceptions to the Apache 2.0 License ----
+ .
+ As an exception, if, as a result of your compiling your source code, portions
+ of this Software are embedded into an Object form of such source code, you
+ may redistribute such embedded portions in such Object form without complying
+ with the conditions of Sections 4(a), 4(b) and 4(d) of the License.
+ .
+ In addition, if you combine or link compiled forms of this Software with
+ software that is licensed under the GPLv2 ("Combined Software") and if a
+ court of competent jurisdiction determines that the patent provision (Section
+ 3), the indemnity provision (Section 9) or other Section of the License
+ conflicts with the conditions of the GPLv2, you may retroactively and
+ prospectively choose to deem waived or otherwise exclude such Section(s) of
+ the License, but only in their entirety and only with respect to the Combined
+ Software.
 
 License: BSD-3-clause
  Redistribution and use in source and binary forms, with or without

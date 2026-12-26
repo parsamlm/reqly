@@ -99,6 +99,7 @@ needed_texts = set()
 
 APACHE = "Apache License 2.0"
 APACHE_RLE = "Apache License 2.0 with Runtime Library Exception"
+APACHE_LLVM = "Apache License 2.0 with LLVM Exceptions"
 MIT = "MIT License"
 BSD = "BSD 3-Clause License"
 UNICODE_V3 = "Unicode License V3"
@@ -349,7 +350,11 @@ RUNTIMES = [
 ]
 # Linux's Swift runtime also carries uuid.c, in swift-corelibs-foundation, and the copy of it in
 # swift-foundation, with the same notice, which has a license of its own that asks for its notice to
-# go with the program. Windows' does too, which a change of its own will add.
+# go with the program. Its standard library, and the backtracer, also have code from LLVM, such as
+# the standard library's LLVMSupport, under the Apache License 2.0 with LLVM's exceptions, which ask
+# for no notice in a program it's compiled into, but which the list names all the same. Windows'
+# runtime has the same code, which a change of its own will add.
+LLVM_EXCEPTIONS = "LLVM's exceptions to the Apache License 2.0"
 LINUX_RUNTIMES = [
     swift_runtime(
         LINUX_SWIFT,
@@ -360,8 +365,10 @@ LINUX_RUNTIMES = [
         " _FoundationCollections. Beside the program is Swift's backtracer, swift-backtrace, from swift,"
         " which writes a report when Reqly crashes. Each is under the license in LICENSE.txt, but for code"
         " that came from elsewhere: swift-foundation's NOTICE.txt names the code it took from other"
-        " projects, with their licenses, and uuid.c, in swift-corelibs-foundation and swift-foundation, has"
-        " a license of its own. Foundation also carries ICU, which this list has on its own.",
+        " projects, with their licenses; uuid.c, in swift-corelibs-foundation and swift-foundation, has a"
+        " license of its own; and the standard library and the backtracer have code from the LLVM project,"
+        " under the Apache License 2.0 with LLVM's exceptions to it, below. Foundation also carries ICU,"
+        " which this list has on its own.",
         [
             {
                 "title": "uuid.c, in swift-corelibs-foundation and swift-foundation",
@@ -370,7 +377,14 @@ LINUX_RUNTIMES = [
                 f"swift-{LINUX_SWIFT}-RELEASE/Sources/CoreFoundation/uuid.c, uncommented, without its"
                 " %Begin-Header% and %End-Header% lines",
                 "license": BSD,
-            }
+            },
+            {
+                "title": LLVM_EXCEPTIONS,
+                "file": f"llvm-project-{LINUX_SWIFT}-LLVM-exceptions.txt",
+                "source": "the LLVM Exceptions part of https://github.com/swiftlang/llvm-project/blob/"
+                f"swift-{LINUX_SWIFT}-RELEASE/LICENSE.TXT",
+                "license": APACHE_LLVM,
+            },
         ],
     ),
     ICU_RUNTIME,
@@ -447,6 +461,8 @@ def check_license(name, license, text):
     expected = {
         APACHE: apache and not exception,
         APACHE_RLE: apache and exception,
+        # LLVM's exceptions alone, which follow the Apache License 2.0 in LLVM's LICENSE.TXT.
+        APACHE_LLVM: "LLVM Exceptions to the Apache 2.0 License" in text,
         MIT: mit,
         BSD: bsd,
         UNICODE_V3: unicode,
@@ -972,6 +988,7 @@ DEP5_NAMES = {
     MIT: "Expat",
     APACHE: "Apache-2.0",
     APACHE_RLE: "Apache-2.0 with Swift exception",
+    APACHE_LLVM: "Apache-2.0 with LLVM exception",
     BSD: "BSD-3-clause",
     GLADMAN: "Brian-Gladman-3-Clause",
     CC0: "CC0-1.0",
@@ -997,8 +1014,13 @@ DEP5_LICENSE_CUTS = {
     "BSD-3-clause": (r"^Redistribution and use in source and binary forms", r"^DAMAGE\.$"),
     "Brian-Gladman-3-Clause": (r"^LICENSE TERMS$", r"fitness for purpose\.$"),
 }
-# The notices whose text is a license paragraph of its own, so it's there once.
-DEP5_LICENSE_NOTICES = {"BoringSSL's LICENSE": "OpenSSL", UNICODE["title"]: "Unicode-3.0"}
+# The notices whose text is a license paragraph of its own, so it's there once. LLVM's exceptions follow the
+# Apache License 2.0 in theirs.
+DEP5_LICENSE_NOTICES = {
+    "BoringSSL's LICENSE": "OpenSSL",
+    UNICODE["title"]: "Unicode-3.0",
+    LLVM_EXCEPTIONS: DEP5_NAMES[APACHE_LLVM],
+}
 # The rule for Reqly's name and icon, in the words the Mac's and Windows' About have, as TRADEMARKS.md says.
 TRADEMARK = "Reqly-trademark"
 TRADEMARK_RULE = "The Reqly name, icon and wordmark aren't covered by the license."
@@ -1015,6 +1037,7 @@ DEP5_LICENSE_ORDER = [
     "Expat",
     "Apache-2.0",
     DEP5_NAMES[APACHE_RLE],
+    DEP5_NAMES[APACHE_LLVM],
     "BSD-3-clause",
     "Brian-Gladman-3-Clause",
     "CC0-1.0",
@@ -1203,6 +1226,8 @@ def copyright_file(packages):
             exception = same_words(texts, "the Runtime Library Exception")
             heading = "Runtime Library Exception to the Apache 2.0 License:"
             texts = [f"{licenses['Apache-2.0'][0]}\n\n{heading}\n\n{exception}"]
+        elif name == DEP5_NAMES[APACHE_LLVM]:
+            texts = [f"{licenses['Apache-2.0'][0]}\n\n{same_words(texts, 'the LLVM Exceptions')}"]
         paragraphs.append(dep5_field("License", f"{name}\n" + same_words(texts, f"the {name} license")))
     return "\n\n".join(paragraphs) + "\n"
 
