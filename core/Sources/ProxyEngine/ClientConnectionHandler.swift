@@ -177,6 +177,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         /// The response the app gets can have a body: the app didn't ask with HEAD, and the status the
         /// rules, a script or a breakpoint leave the response with allows one.
         var appGetsBody = true
+        /// The server's response has a body: the request didn't go to it as HEAD, and its status allows one.
+        var serverSendsBody = false
         var switchingProtocols = false
         /// What the server agreed to, when it switched to WebSocket.
         var webSocket: WebSocketSettings?
@@ -868,6 +870,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             forwarding.switchingProtocols = head.status == .switchingProtocols
             forwarding.webSocket = WebSocketSettings(response: head)
             let serverSendsBody = !forwarding.serverAskedForHead && Self.statusHasBody(head.status.code)
+            forwarding.serverSendsBody = serverSendsBody
             let serverEncoding = RuleActions.KeptEncoding(head, body: Data())
             for applied in RuleActions.rewrite(&head, with: forwarding.plan.responseRewrites) {
                 engine.emit(.ruleApplied(forwarding.exchange, applied))
@@ -879,7 +882,6 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 return
             }
             let code = head.status.code
-            var endsAtHead = false
             if !forwarding.switchingProtocols {
                 forwarding.appGetsBody = !forwarding.appAskedForHead && Self.statusHasBody(code)
                 if (100..<200).contains(code) || code == 204 {
@@ -900,23 +902,11 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                     forwarding.responseKeepsAlive =
                         forwarding.serverKeepsAlive || Self.keepsAlive(head, toHead: true)
                 }
-                // The app's response is whole at its head, while the server's body is still to come: the app
-                // asked with HEAD, which a breakpoint or a script sent as another method, or a rule gave the
-                // response a status that has no body. The app's next request mustn't wait on a body the app
-                // never gets, which may be long, or never end, so the exchange ends here, if the app's request
-                // has ended, and the server's connection closes with the rest of the body.
-                endsAtHead = !forwarding.appGetsBody && serverSendsBody && forwarding.requestEnded
-                if endsAtHead {
-                    forwarding.serverKeepsAlive = false
-                }
             }
             forwarding.responseStarted = true
             state = .forwarding(forwarding)
             engine.emit(.responseHead(forwarding.exchange, ResponseHead(head), at: Date()))
             context.write(wrapOutboundOut(.head(appHead(head))), promise: nil)
-            if endsAtHead {
-                endResponse(nil, context: context)
-            }
         case .body(let buffer):
             if forwarding.heldResponse != nil {
                 forwarding.heldResponse?.body.append(contentsOf: buffer.readableBytesView)
@@ -924,8 +914,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 return
             }
             // The app asked with HEAD, which a breakpoint or a script sent as another method, or a rule
-            // gave the response a status that has no body, such as 204 or 304, while the app was still
-            // sending its request. The app gets no body, and the exchange records what the app got.
+            // gave the response a status that has no body, such as 204 or 304. The app gets no body, and
+            // the exchange records what the app got.
             guard forwarding.appGetsBody else { return }
             engine.emit(.responseBody(forwarding.exchange, Data(buffer.readableBytesView)))
             context.write(wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
@@ -1036,8 +1026,24 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     }
 
     func serverReadComplete(from connection: ServerConnection?) {
-        guard isCurrentServer(connection) else { return }
-        context?.flush()
+        guard isCurrentServer(connection), let context else { return }
+        endWithoutTheServersBody(context: context)
+        context.flush()
+    }
+
+    /// Ends the app's response, which ended with its head, while the server's body is still to come: the
+    /// app asked with HEAD, which a breakpoint or a script sent as another method, or a rule gave the response
+    /// a status that has no body. The app's next request mustn't wait on a body the app never gets, which may
+    /// be long, or never end, so once the app's request has ended, and the server's body didn't end in the
+    /// read its head came in, the exchange ends, and the server's connection closes with the rest of the
+    /// body. A body that came with its head ends the exchange as any other does, and the connection stays.
+    private func endWithoutTheServersBody(context: ChannelHandlerContext) {
+        guard case .forwarding(var forwarding) = state, forwarding.requestEnded, forwarding.responseStarted,
+            !forwarding.responseEnded, !forwarding.appGetsBody, forwarding.serverSendsBody
+        else { return }
+        forwarding.serverKeepsAlive = false
+        state = .forwarding(forwarding)
+        endResponse(nil, context: context)
     }
 
     func serverInactive(_ connection: ServerConnection?) {

@@ -415,6 +415,64 @@ import Testing
         }
     }
 
+    /// How the app comes to get no body of a server's response whose body arrives with its head.
+    enum BodyThatComesWithTheHead: String, CaseIterable, Sendable {
+        /// A rule gives the server's 200, with a Content-Length of 0, the status 204.
+        case emptyRewrittenTo204
+        /// A rule gives the server's 200, with a short body, the status 204.
+        case shortRewrittenTo204
+        /// The app asked with HEAD, which a script sends as a GET whose response has a short body.
+        case headSentAsGet
+
+        var request: (method: String, path: String) {
+            switch self {
+            case .emptyRewrittenTo204: ("GET", "/empty")
+            case .shortRewrittenTo204: ("GET", "/short")
+            case .headSentAsGet: ("HEAD", "/short")
+            }
+        }
+
+        var action: RuleAction {
+            switch self {
+            case .emptyRewrittenTo204, .shortRewrittenTo204: .rewrite([.setStatus(204)])
+            case .headSentAsGet: .script(Script(code: "function onRequest(r) { r.method = 'GET' }"))
+            }
+        }
+    }
+
+    @Test(arguments: BodyThatComesWithTheHead.allCases)
+    func usesTheServersConnectionAgainWhenABodyTheAppDoesntGetComesWithTheHead(_ way: BodyThatComesWithTheHead)
+        async throws
+    {
+        // Each response is in one write, so it's read at once.
+        let server = try await CannedOriginServer.start { _, path in
+            switch path {
+            case "/empty": ("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", false)
+            default: ("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", false)
+            }
+        }
+        defer { Task { await server.stop() } }
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(Rule(name: "No body", match: RequestMatch(path: way.request.path), action: way.action)))
+            let origin = "http://127.0.0.1:\(server.port)"
+            let (head, rest) = try await headThenGet(
+                port: harness.proxyPort, head: proxyRequest(way.request.method, origin, way.request.path),
+                get: proxyRequest("GET", origin, "/hello"))
+            #expect(head.hasPrefix(way == .headSentAsGet ? "HTTP/1.1 200 OK\r\n" : "HTTP/1.1 204 No Content\r\n"))
+            #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(rest.hasSuffix("\r\n\r\nhello"))
+            // The server's body had all come by the end of the read its head came in, so its connection
+            // stays open, and the app's next request goes over it.
+            let events = try await harness.log.wait { $0.filter(\.isResponseEnd).count == 2 }
+            #expect(events.filter(\.isServerConnecting).count == 1)
+            #expect(events.compactMap(\.reusedAddress).count == 1)
+            #expect(events.compactMap(\.failure).isEmpty)
+            let recorded = try await recordedResponses(harness.log, count: 2)
+            #expect(recorded.map(\.body) == [Data(), Data("hello".utf8)])
+        }
+    }
+
     /// How Reqly comes to be done with a server that's slow to take a request, while the app's connection
     /// stays open.
     enum DoneWithASlowServer: String, CaseIterable, Sendable {
