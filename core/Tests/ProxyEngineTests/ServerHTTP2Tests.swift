@@ -164,7 +164,10 @@ import Testing
                 let request = "GET /hello HTTP/1.1\r\nHost: \(origin)\r\n\r\n"
                 let text = try await harness.withSecureCollectingConnection(to: origin) { app in
                     try await app.send(String(repeating: request, count: count))
-                    return await app.received.wait { $0.text.components(separatedBy: "hello").count > count }.text
+                    let text = await app.received.wait { $0.text.components(separatedBy: "hello").count > count }.text
+                    // The app stays until the last exchange ends, as the server may end its stream after its body.
+                    try await harness.log.wait { $0.filter(\.isResponseEnd).count == count }
+                    return text
                 }
                 bodies = text.components(separatedBy: "HTTP/1.1 200 OK\r\n").dropFirst().map {
                     String($0.split(separator: "\r\n\r\n", maxSplits: 1).last ?? "")
@@ -172,10 +175,13 @@ import Testing
             case .closingThroughAReverseProxy:
                 let port = try await freePort()
                 await harness.proxy.setReverseProxies([ReverseProxy(localPort: port, serverURL: "https://\(origin)")])
-                for _ in 0..<count {
+                for sent in 1...count {
                     let response = try await withProxyConnection(port: port) { app in
-                        try await app.send(
+                        let response = try await app.send(
                             .GET, "/hello", headers: ["Host": "localhost:\(port)", "Connection": "close"])
+                        // The app stays until the exchange ends, as the server may end its stream after its body.
+                        try await harness.log.wait { $0.filter(\.isResponseEnd).count == sent }
+                        return response
                     }
                     bodies.append(response.body)
                 }
