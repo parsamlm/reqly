@@ -657,14 +657,22 @@ import Testing
         }
     }
 
-    @Test func endsTheExchangesOnAnHTTP2ConnectionThatBreaks() async throws {
-        // The server sends a frame for a stream Reqly never opened, which ends the whole connection.
+    /// What a server on HTTP/2 sends that ends the whole connection, and with it every exchange on it.
+    enum Break: String, CaseIterable, Sendable {
+        /// A frame for a stream Reqly never opened, and no answer.
+        case frameForAStreamNeverOpened = "/no-such-stream"
+        /// A WINDOW_UPDATE for the connection that adds nothing, then the answer, which comes too late.
+        case windowUpdateOfNothing = "/window-update-of-nothing"
+    }
+
+    @Test(arguments: Break.allCases)
+    func endsTheExchangesOnAnHTTP2ConnectionThatBreaks(_ way: Break) async throws {
         try await withDecryptingHarness(http2Origin: true) { harness in
             let multiplexer = try await harness.openSecureConnection(inside: .http2)
             let origin = harness.origin.authority
             let broken = try #require(
                 try await within(.seconds(10)) {
-                    try await sendOverStream(multiplexer, .GET, "/no-such-stream", authority: origin)
+                    try await sendOverStream(multiplexer, .GET, way.rawValue, authority: origin)
                 })
             #expect(broken.status == 502)
             // The next request goes over another connection.

@@ -818,19 +818,25 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         let version = (try? pipeline.nioSSL_tlsVersion()) ?? nil
         let isCurrent = connection === server && context != nil
         if case .negotiated("h2") = result {
-            let multiplexer = try pipeline.configureHTTP2Pipeline(
-                mode: .client, connectionConfiguration: Self.http2Configuration, streamConfiguration: .init()
+            // NIO tells of the frames it sends, among them the GOAWAY that says it's done with the connection, only
+            // to a pipeline set up this way. Its multiplexer for new streams is the same either way.
+            let framesSent = HTTP2FramesSent()
+            _ = try pipeline.configureAsyncHTTP2Pipeline(
+                mode: .client, streamDelegate: nil, frameDelegate: framesSent,
+                configuration: NIOHTTP2Handler.Configuration(connection: Self.http2Configuration, stream: .init())
             ) { stream in
                 // Servers don't start streams of their own here, since server push is off.
                 stream.close(promise: nil)
                 return stream.eventLoop.makeSucceededVoidFuture()
             }
+            let multiplexer = try pipeline.handler(type: NIOHTTP2Handler.self).syncMultiplexer()
             let owningPool = pool ?? engine.serverPool(on: channel.eventLoop)
             let shared = HTTP2Connection(
                 key: connection.poolKey, channel: channel, multiplexer: multiplexer, tlsVersion: version?.number,
                 pool: owningPool)
             shared.clientCertificate = connection.clientCertificate
-            try pipeline.addHandler(HTTP2ConnectionWatcher(connection: shared, pool: owningPool))
+            try pipeline.addHandler(
+                HTTP2ConnectionWatcher(connection: shared, pool: owningPool, framesSent: framesSent))
             negotiation.finish(pool == nil ? nil : shared, serverChoseHTTP1: false)
             pipeline.removeHandler(negotiation, promise: nil)
             // A connection opened outside the pool is shared too, if the pool has none to the server.

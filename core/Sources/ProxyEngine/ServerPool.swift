@@ -202,17 +202,20 @@ final class ServerPool {
 }
 
 /// Watches a shared HTTP/2 connection: it leaves the pool once it closes, or once the server
-/// says it's going away, and learns how many streams the server lets it have open at once.
+/// says it's going away, and closes once NIO is done with it, and learns how many streams the
+/// server lets it have open at once.
 final class HTTP2ConnectionWatcher: ChannelInboundHandler {
     typealias InboundIn = HTTP2Frame
     typealias InboundOut = HTTP2Frame
 
     private let connection: HTTP2Connection
     private weak var pool: ServerPool?
+    private let framesSent: HTTP2FramesSent
 
-    init(connection: HTTP2Connection, pool: ServerPool) {
+    init(connection: HTTP2Connection, pool: ServerPool, framesSent: HTTP2FramesSent) {
         self.connection = connection
         self.pool = pool
+        self.framesSent = framesSent
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -237,30 +240,28 @@ final class HTTP2ConnectionWatcher: ChannelInboundHandler {
 
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
         connection.failure = error
-        if Self.endsTheConnection(error) {
-            // NIO has told the server the connection is over, and reads none of the frames after this one, but
-            // leaves the connection open. Its exchanges end now, rather than wait on frames nothing reads, and
-            // the requests that come next go over another.
+        if framesSent.goAway {
+            // NIO took what the server sent as the end of the whole connection, and told the server so. It reads
+            // none of the frames after it, but leaves the connection open. Its exchanges end now, rather than wait
+            // on frames nothing reads, and the requests that come next go over another. NIO tells of the errors
+            // that end a stream alone the same way, without a GOAWAY, and the rest of the connection carries on.
             connection.isGoingAway = true
             pool?.remove(connection)
             context.close(promise: nil)
         }
         context.fireErrorCaught(error)
     }
+}
 
-    /// Whether NIO takes `error` as the end of the whole connection: a frame it couldn't read, or one for a
-    /// stream it knows nothing of, or more of some frame than it allows. It tells of the errors that end a
-    /// stream alone the same way, so the rest of the connection carries on.
-    private static func endsTheConnection(_ error: any Error) -> Bool {
-        switch error {
-        case is NIOHTTP2Errors.NoSuchStream, is NIOHTTP2Errors.UnableToParseFrame,
-            is NIOHTTP2Errors.ExcessivelyLargeHeaderBlock, is NIOHTTP2Errors.ExcessiveContinuationFrames,
-            is NIOHTTP2Errors.ExcessiveEmptyDataFrames, is NIOHTTP2Errors.ExcessiveRSTFrames,
-            is NIOHTTP2Errors.ExcessiveControlFrames, is NIOHTTP2Errors.ExcessiveStreamErrors,
-            is NIOHTTP2Errors.ExcessiveNumberOfGlitches:
-            true
-        default:
-            false
+/// Notes the frames NIO sends on a connection to a server on HTTP/2. Reqly sends no GOAWAY of its own, so one
+/// NIO sent says it's done with the connection, as when the server sent something it couldn't take, and errors
+/// that come with it end the connection, rather than a stream alone.
+final class HTTP2FramesSent: NIOHTTP2FrameDelegate {
+    private(set) var goAway = false
+
+    func wroteFrame(_ frame: HTTP2Frame) {
+        if case .goAway = frame.payload {
+            goAway = true
         }
     }
 }

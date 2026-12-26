@@ -1,9 +1,11 @@
 import CertificateAuthority
 import Foundation
+import NIOCore
 import NIOHTTP1
 import NIOHTTP2
 import ProxyEngine
 import ReqlyModel
+import Synchronization
 import Testing
 
 /// HTTP/2 between Reqly and servers that speak it: one connection to each server, a stream for
@@ -75,6 +77,41 @@ import Testing
             let events = try await harness.log.wait { $0.filter(\.isResponseEnd).count == count }
             #expect(events.filter(\.isServerConnecting).count <= 2)
             #expect(events.compactMap(\.failure).isEmpty)
+        }
+    }
+
+    @Test func keepsAConnectionWhoseServerAnswersOnAStreamTheAppCancelledBeforeItWentOut() async throws {
+        // The server lets a connection have two streams open at once, which two downloads that never end hold, so
+        // NIO holds the upload that comes next until one of them ends. The app cancels the upload, and then the first
+        // download, so NIO sends the upload, whose stream Reqly is done with, and what the server sends on it comes
+        // for a stream NIO no longer has. That ends nothing else: the other download keeps coming.
+        try await withDecryptingHarness(http2Origin: true, originStreamLimit: 2) { harness in
+            let origin = harness.origin.authority
+            let app = try await harness.openSecureConnection(inside: .http2)
+            let ids = [UUID().uuidString, UUID().uuidString]
+            var downloads: [(stream: any Channel, watcher: StreamWatcher)] = []
+            for id in ids {
+                downloads.append(try await openStream(on: app, .GET, "/endless?id=\(id)&piece=100&every=50", origin))
+            }
+            try await waitUntil { downloads.allSatisfy { $0.watcher.bodyBytes > 0 } }
+            let upload = try await openStream(
+                on: app, .POST, "/echo", origin, headers: ["Content-Length": "300000"], body: 60_000, ends: false)
+            try await harness.log.wait { $0.compactMap(\.requestData).reduce(0) { $0 + $1.count } == 60_000 }
+            // Closing a stream the app is still on resets it, which the close tells of as an error.
+            try? await upload.stream.close()
+            try await harness.log.wait { $0.contains { if case .appClosed = $0.failure { true } else { false } } }
+            try? await downloads[0].stream.close()
+            try await waitUntil { endlessResponsesClosed.withLock { $0[ids[0]] != nil } }
+            // The upload went out as the first download's stream closed, and the server answers on it at once.
+            let second = downloads[1].watcher
+            let before = second.bodyBytes
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(second.bodyBytes > before)
+            #expect(!second.isClosed)
+            #expect(endlessResponsesClosed.withLock { $0[ids[1]] } == nil)
+            #expect(harness.origin.openConnectionCount == 1)
+            try? await downloads[1].stream.close()
+            #expect(harness.origin.connectionCount == 1)
         }
     }
 
@@ -344,6 +381,58 @@ import Testing
             #expect(events.compactMap(\.failure).isEmpty)
         }
     }
+}
+
+/// What an app has had on a stream it keeps open: how much of the body, and whether the stream closed.
+private final class StreamWatcher: ChannelInboundHandler, Sendable {
+    typealias InboundIn = HTTPClientResponsePart
+
+    private let bytes = Atomic<Int>(0)
+    private let closed = Atomic<Bool>(false)
+
+    var bodyBytes: Int { bytes.load(ordering: .relaxed) }
+    var isClosed: Bool { closed.load(ordering: .relaxed) }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        if case .body(let buffer) = unwrapInboundIn(data) {
+            bytes.add(buffer.readableBytes, ordering: .relaxed)
+        }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        closed.store(true, ordering: .relaxed)
+        context.fireChannelInactive()
+    }
+}
+
+/// Opens a stream, sends a request with `body` bytes, and its end if `ends`, and keeps the stream open.
+private func openStream(
+    on multiplexer: NIOHTTP2Handler.StreamMultiplexer, _ method: HTTPMethod, _ path: String, _ authority: String,
+    headers: HTTPHeaders = [:], body: Int = 0, ends: Bool = true
+) async throws -> (stream: any Channel, watcher: StreamWatcher) {
+    let watcher = StreamWatcher()
+    let stream = try await multiplexer.createStreamChannel { stream in
+        stream.eventLoop.makeCompletedFuture {
+            try stream.pipeline.syncOperations.addHandlers([
+                HTTP2FramePayloadToHTTP1ClientCodec(httpProtocol: .https), watcher,
+            ])
+        }
+    }.get()
+    var all: HTTPHeaders = ["Host": authority]
+    all.add(contentsOf: headers)
+    let head = HTTPRequestHead(version: .http1_1, method: method, uri: path, headers: all)
+    try await stream.eventLoop.submit {
+        stream.write(HTTPClientRequestPart.head(head), promise: nil)
+        if body > 0 {
+            let bytes = ByteBuffer(repeating: UInt8(ascii: "x"), count: body)
+            stream.write(HTTPClientRequestPart.body(.byteBuffer(bytes)), promise: nil)
+        }
+        if ends {
+            stream.write(HTTPClientRequestPart.end(nil), promise: nil)
+        }
+        stream.flush()
+    }.get()
+    return (stream, watcher)
 }
 
 /// Sends `count` requests at once, each on a stream of its own.

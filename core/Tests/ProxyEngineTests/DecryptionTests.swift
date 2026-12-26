@@ -717,6 +717,17 @@ final class RawFrameWriter: ChannelOutboundHandler {
         context.writeAndFlush(NIOAny(frame), promise: nil)
     }
 
+    /// Sends a WINDOW_UPDATE for the connection that adds nothing, which HTTP/2 doesn't allow, then the head of a 204
+    /// that ends `stream`, in one write.
+    func sendWindowUpdateOfNothing(thenHeadOn stream: Int) {
+        guard let context else { return }
+        var frames = context.channel.allocator.buffer(capacity: 23)
+        Self.write(type: 8, flags: 0, stream: 0, payload: [0, 0, 0, 0], to: &frames)
+        // HEADERS that end the head and the stream, with ":status: 204", entry 9 of HPACK's own table.
+        Self.write(type: 1, flags: 0x5, stream: stream, payload: [0x89], to: &frames)
+        context.writeAndFlush(NIOAny(frames), promise: nil)
+    }
+
     /// Notes a request on `stream`, and once `count` have come, sends the head of a 200 for each, with nothing
     /// after it, then a GOAWAY that says the server took none of them, all in one write, as a server may close a
     /// connection whose client resets more of its streams than it allows.

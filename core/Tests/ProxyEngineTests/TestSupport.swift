@@ -373,6 +373,13 @@ final class OriginHandler: ChannelInboundHandler {
             // the app, and no answer.
             let writer = try? context.channel.parent?.pipeline.syncOperations.handler(type: RawFrameWriter.self)
             writer?.sendData(on: Int(Int32.max))
+        case "/window-update-of-nothing":
+            // Over HTTP/2, a WINDOW_UPDATE for the connection that adds nothing, which ends the whole connection for
+            // the app, then the answer, in the same write.
+            let writer = try? context.channel.parent?.pipeline.syncOperations.handler(type: RawFrameWriter.self)
+            if let stream = try? context.channel.syncOptions?.getOption(HTTP2StreamChannelOptions.streamID) {
+                writer?.sendWindowUpdateOfNothing(thenHeadOn: Int(stream))
+            }
         case "/chunked-close":
             // As some CDNs answer a request that asks to close: chunked, then closed right away.
             let responseHead = HTTPResponseHead(
