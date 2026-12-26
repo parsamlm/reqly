@@ -1,9 +1,10 @@
 import CGio
 import Foundation
 
-// What the notification area's item, its menu and the session's lock share of GDBus: objects
-// Reqly serves, names it owns or follows, signals it hears, and calls whose answers come later,
-// each with a Swift closure for GDBus to call. GDBus calls them in the main context, on the main
+// What the notification area's item, its menu and the session's lock share of GDBus, as do the
+// self-check's stand-ins for a panel and logind: objects Reqly serves, names it owns or follows,
+// signals it hears, and calls whose answers come later, each with a Swift closure for GDBus to
+// call. GDBus calls them in the main context, on the main
 // thread, where Reqly registered them, so each runs as main-actor code: MainActor.assumeIsolated
 // checks that, and traps if it's not so.
 
@@ -36,34 +37,47 @@ let busRelease: GDestroyNotify = { context in
 
 /// A method call to one of Reqly's objects: which interface and method, its parameters, and the
 /// invocation to answer, which takes the answer, or an error.
-struct BusCall: @unchecked Sendable {
-    let interface: String
-    let method: String
-    let parameters: OpaquePointer?
+public struct BusCall: @unchecked Sendable {
+    /// Who called, by their unique name on the bus.
+    public let sender: String
+    public let interface: String
+    public let method: String
+    public let parameters: OpaquePointer?
     let invocation: OpaquePointer?
 
     /// Answers with `value`, a floating tuple, or with nothing.
-    func returns(_ value: OpaquePointer? = nil) {
+    public func returns(_ value: OpaquePointer? = nil) {
         g_dbus_method_invocation_return_value(invocation, value)
     }
 
     /// Answers with D-Bus's InvalidArgs, as for an id the menu doesn't have.
-    func refuses(_ message: String) {
+    public func refuses(_ message: String) {
         g_dbus_method_invocation_return_dbus_error(invocation, "org.freedesktop.DBus.Error.InvalidArgs", message)
     }
 }
 
 /// What an object does with its calls and gives for its properties, by interface and name.
-struct BusObject: Sendable {
+public struct BusObject: Sendable {
     let call: @MainActor (BusCall) -> Void
     let property: @MainActor (_ interface: String, _ name: String) -> OpaquePointer?
+
+    /// `property` gives a floating value, or nil for a property the object doesn't have.
+    public init(
+        call: @escaping @MainActor (BusCall) -> Void,
+        property: @escaping @MainActor (_ interface: String, _ name: String) -> OpaquePointer?
+    ) {
+        self.call = call
+        self.property = property
+    }
 }
 
-private let objectCall: GDBusInterfaceMethodCallFunc = { _, _, _, interface, method, parameters, invocation, context in
+private let objectCall: GDBusInterfaceMethodCallFunc = {
+    _, sender, _, interface, method, parameters, invocation, context
+    in
     let object = BusHook<BusObject>.from(context)
     let call = BusCall(
-        interface: interface.map { String(cString: $0) } ?? "", method: method.map { String(cString: $0) } ?? "",
-        parameters: parameters, invocation: invocation)
+        sender: sender.map { String(cString: $0) } ?? "", interface: interface.map { String(cString: $0) } ?? "",
+        method: method.map { String(cString: $0) } ?? "", parameters: parameters, invocation: invocation)
     MainActor.assumeIsolated { object.call(call) }
 }
 
@@ -92,7 +106,7 @@ nonisolated(unsafe) private let objectTable: UnsafeMutablePointer<GDBusInterface
 /// Puts `object` on `connection` at `path`, as each interface in `introspection` describes it,
 /// and gives its registrations, to unregister with ``busUnregister(_:on:)``.
 @MainActor
-func busRegister(
+public func busRegister(
     _ object: BusObject, at path: String, introspection: String, on connection: OpaquePointer
 ) throws(GLibError) -> [UInt32] {
     var error: UnsafeMutablePointer<GError>?
@@ -116,7 +130,7 @@ func busRegister(
 }
 
 @MainActor
-func busUnregister(_ registrations: [UInt32], on connection: OpaquePointer) {
+public func busUnregister(_ registrations: [UInt32], on connection: OpaquePointer) {
     for id in registrations {
         g_dbus_connection_unregister_object(connection, id)
     }
@@ -186,7 +200,7 @@ private let signalCall: GDBusSignalCallback = { _, _, _, _, name, parameters, co
 /// last only while it runs. Gives the subscription, to end with
 /// g_dbus_connection_signal_unsubscribe.
 @MainActor
-func busSubscribe(
+public func busSubscribe(
     to interface: String, at path: String?, arg0: String? = nil, on connection: OpaquePointer,
     _ body: @escaping @MainActor (_ name: String, _ parameters: OpaquePointer?) -> Void
 ) -> UInt32 {
@@ -198,7 +212,7 @@ func busSubscribe(
 /// Sends the signal `member` of `interface` from `path`, to everyone listening, with `parameters`,
 /// a floating tuple, or none.
 @MainActor
-func busEmit(
+public func busEmit(
     _ member: String, of interface: String, from path: String, with parameters: OpaquePointer? = nil,
     on connection: OpaquePointer
 ) {
@@ -225,7 +239,7 @@ private let replyCall: GAsyncReadyCallback = { source, result, context in
 /// floating tuple, or none, and runs `body` with the answer, a tuple that lasts while it runs, or
 /// with why there's none, within `seconds`.
 @MainActor
-func busCall(
+public func busCall(
     _ method: String, of interface: String, at path: String, on destination: String, with parameters: OpaquePointer?,
     over connection: OpaquePointer, seconds: Double = 5,
     _ body: @escaping @MainActor (Result<OpaquePointer, GLibError>) -> Void
@@ -239,7 +253,7 @@ func busCall(
 /// Reads the property `name` of `interface` on `destination`'s object at `path`, through
 /// org.freedesktop.DBus.Properties, and runs `body` with its value, which lasts while it runs.
 @MainActor
-func busRead(
+public func busRead(
     _ name: String, of interface: String, at path: String, on destination: String, over connection: OpaquePointer,
     _ body: @escaping @MainActor (Result<OpaquePointer, GLibError>) -> Void
 ) {
@@ -264,45 +278,45 @@ func busRead(
 // MARK: - Values
 
 /// A tuple of GVariants, which takes the floating children.
-func variantTuple(_ children: [OpaquePointer?]) -> OpaquePointer {
+public func variantTuple(_ children: [OpaquePointer?]) -> OpaquePointer {
     children.withUnsafeBufferPointer { g_variant_new_tuple($0.baseAddress, gsize($0.count)) }
 }
 
 /// An array of GVariants of `type`, such as "i" or "(ia{sv})", which takes the floating children.
-func variantArray(of type: String, _ children: [OpaquePointer?]) -> OpaquePointer {
+public func variantArray(of type: String, _ children: [OpaquePointer?]) -> OpaquePointer {
     let elementType = g_variant_type_new(type)
     defer { g_variant_type_free(elementType) }
     return children.withUnsafeBufferPointer { g_variant_new_array(elementType, $0.baseAddress, gsize($0.count)) }
 }
 
 /// A child of a tuple or an array, which lasts while `body` runs.
-func variantChild<T>(_ container: OpaquePointer?, _ index: Int, _ body: (OpaquePointer) -> T) -> T {
+public func variantChild<T>(_ container: OpaquePointer?, _ index: Int, _ body: (OpaquePointer) -> T) -> T {
     let value = g_variant_get_child_value(container, gsize(index))!
     defer { g_variant_unref(value) }
     return body(value)
 }
 
 /// A tuple's or an array's children, each as `body` reads it.
-func variantChildren<T>(_ container: OpaquePointer?, _ body: (OpaquePointer) -> T) -> [T] {
+public func variantChildren<T>(_ container: OpaquePointer?, _ body: (OpaquePointer) -> T) -> [T] {
     guard let container else { return [] }
     return (0..<Int(g_variant_n_children(container))).map { variantChild(container, $0, body) }
 }
 
 /// What a GVariant holds, when it's of `type`, such as "i" or "s".
-func variantInt32(_ value: OpaquePointer) -> Int32? {
+public func variantInt32(_ value: OpaquePointer) -> Int32? {
     g_variant_is_of_type(value, g_variant_type_checked_("i")) != 0 ? g_variant_get_int32(value) : nil
 }
 
-func variantString(_ value: OpaquePointer) -> String? {
+public func variantString(_ value: OpaquePointer) -> String? {
     g_variant_is_of_type(value, g_variant_type_checked_("s")) != 0
         ? String(cString: g_variant_get_string(value, nil)) : nil
 }
 
-func variantBool(_ value: OpaquePointer) -> Bool? {
+public func variantBool(_ value: OpaquePointer) -> Bool? {
     g_variant_is_of_type(value, g_variant_type_checked_("b")) != 0 ? g_variant_get_boolean(value) != 0 : nil
 }
 
 /// The type string of `value`, such as "(iisvu)".
-func variantType(_ value: OpaquePointer?) -> String {
+public func variantType(_ value: OpaquePointer?) -> String {
     value.flatMap { g_variant_get_type_string($0) }.map { String(cString: $0) } ?? ""
 }
