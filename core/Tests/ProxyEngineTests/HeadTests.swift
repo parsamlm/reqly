@@ -508,6 +508,34 @@ import Testing
         }
     }
 
+    @Test(arguments: [800_000, 1_500_000])
+    func staysWithinTheResetsAnHTTP2ServerAllowsThroughManyLongBodiesTheAppDoesntGet(bodySize: Int) async throws {
+        // A stream is reset once it brings more of a body the app doesn't get than Reqly lets it, or takes
+        // longer than Reqly lets it, as one does once many of them share the connection. A server closes
+        // the connection once more of its streams are reset than it allows, with the request on it.
+        try await withDecryptingHarness(http2Origin: true) { harness in
+            let port = try await freePort()
+            await harness.proxy.setReverseProxies([
+                ReverseProxy(localPort: port, serverURL: "https://\(harness.origin.authority)")
+            ])
+            harness.proxy.setRules(
+                rules(Rule(name: "No body", match: RequestMatch(path: "/bytes"), action: .rewrite([.setStatus(204)]))))
+            let count = 450
+            let statuses = try await withProxyConnection(port: port) { app in
+                var statuses: [Int] = []
+                while statuses.count < count,
+                    let response = try? await app.send(
+                        .GET, "/bytes?n=\(bodySize)", headers: ["Host": "localhost:\(port)"])
+                {
+                    statuses.append(response.status)
+                }
+                return statuses
+            }
+            #expect(statuses == Array(repeating: 204, count: count))
+            #expect(harness.log.events.compactMap(\.failure).isEmpty)
+        }
+    }
+
     /// How a body the app doesn't get keeps coming on a stream.
     enum EndlessBody: String, CaseIterable, Sendable {
         /// As fast as the stream lets it.

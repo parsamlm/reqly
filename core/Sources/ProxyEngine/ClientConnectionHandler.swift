@@ -814,10 +814,11 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 stream.close(promise: nil)
                 return stream.eventLoop.makeSucceededVoidFuture()
             }
-            let shared = HTTP2Connection(
-                key: connection.poolKey, channel: channel, multiplexer: multiplexer, tlsVersion: version?.number)
-            shared.clientCertificate = connection.clientCertificate
             let owningPool = pool ?? engine.serverPool(on: channel.eventLoop)
+            let shared = HTTP2Connection(
+                key: connection.poolKey, channel: channel, multiplexer: multiplexer, tlsVersion: version?.number,
+                pool: owningPool)
+            shared.clientCertificate = connection.clientCertificate
             try pipeline.addHandler(HTTP2ConnectionWatcher(connection: shared, pool: owningPool))
             negotiation.finish(pool == nil ? nil : shared, serverChoseHTTP1: false)
             pipeline.removeHandler(negotiation, promise: nil)

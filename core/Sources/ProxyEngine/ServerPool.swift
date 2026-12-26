@@ -23,27 +23,58 @@ final class HTTP2Connection {
     /// The server's IP address and port.
     let address: String?
     let tlsVersion: String?
-    /// The server said it's going away, so no new requests start on this connection.
+    /// The pool that shares the connection.
+    private weak var pool: ServerPool?
+    /// The server said it's going away, or Reqly is done with the connection, so no new requests
+    /// start on it.
     var isGoingAway = false
     /// The streams on the connection that are still open.
     var openStreams = 0
+    /// When Reqly reset streams on the connection, oldest first, over the last `resetWindow`.
+    private var resets = CircularBuffer<NIODeadline>()
     /// The client certificate Reqly has for the server, by name, and whether the server got it.
     var clientCertificate = ClientCertificateUse.noCertificate
     /// What went wrong with the connection, such as the server's TLS alert, for the streams that
     /// end because of it.
     var failure: (any Error)?
 
+    /// How many streams Reqly resets on a connection within `resetWindow` before the requests that come
+    /// next go over another. Servers close a connection whose client resets more of its streams than they
+    /// allow, as NIO's do past 200 in 30 seconds, with the requests on it, and the streams still open on a
+    /// connection Reqly is done with may be reset too.
+    static let resetBudget = 100
+    static let resetWindow = TimeAmount.seconds(30)
+
     init(
-        key: PoolKey, channel: any Channel, multiplexer: NIOHTTP2Handler.StreamMultiplexer, tlsVersion: String?
+        key: PoolKey, channel: any Channel, multiplexer: NIOHTTP2Handler.StreamMultiplexer, tlsVersion: String?,
+        pool: ServerPool
     ) {
         self.key = key
         self.channel = channel
         self.multiplexer = multiplexer
         self.address = channel.remoteAddress?.addressAndPort
         self.tlsVersion = tlsVersion
+        self.pool = pool
     }
 
     var isUsable: Bool { channel.isActive && !isGoingAway }
+
+    /// Notes that Reqly reset one of the connection's streams. Once it has reset `resetBudget` within
+    /// `resetWindow`, the connection takes no new requests, which open another, and closes once the
+    /// requests on it are done.
+    func streamReset() {
+        let now = NIODeadline.now()
+        while let first = resets.first, now - first > Self.resetWindow {
+            resets.removeFirst()
+        }
+        resets.append(now)
+        guard resets.count >= Self.resetBudget, !isGoingAway else { return }
+        isGoingAway = true
+        pool?.remove(self)
+        if openStreams == 0 {
+            channel.close(promise: nil)
+        }
+    }
 }
 
 /// The HTTP/2 connections to servers on one event loop, and the ones on their way.

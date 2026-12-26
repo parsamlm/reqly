@@ -86,6 +86,10 @@ final class ServerConnection {
     }
 
     func close() {
+        if isStream, let channel, channel.isActive {
+            // A stream that's still open is reset, which the server counts.
+            shared?.streamReset()
+        }
         channel?.close(promise: nil)
         channel = nil
         failPending()
