@@ -205,6 +205,71 @@ import Testing
         }
     }
 
+    // MARK: - Statuses with no body
+
+    @Test func sendsNoBodyAfterAStatusARuleGivesThatHasNone() async throws {
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(name: "Empty", match: RequestMatch(path: "/hello"), action: .rewrite([.setStatus(204)])),
+                    Rule(name: "Same", match: RequestMatch(path: "/version"), action: .rewrite([.setStatus(304)])),
+                    Rule(name: "Fresh", match: RequestMatch(path: "/gzipped"), action: .rewrite([.setStatus(200)]))))
+            // The server's body doesn't go after a 204 or a 304.
+            for (path, status) in [("/hello", "204 No Content"), ("/version", "304 Not Modified")] {
+                let (head, rest) = try await headThenGet(
+                    port: harness.proxyPort, head: proxyRequest("GET", harness.originURL, path),
+                    get: proxyRequest("GET", harness.originURL, "/chunked"), through: "\r\n0\r\n\r\n")
+                #expect(head.hasPrefix("HTTP/1.1 \(status)\r\n"))
+                #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            }
+            // A 304 that goes on as a 200 has no body either, and the server's length and encoding
+            // are for the body a GET would get, so the app gets the empty body Reqly has.
+            let (fresh, afterFresh) = try await headThenGet(
+                port: harness.proxyPort,
+                head: proxyRequest("GET", harness.originURL, "/gzipped", headers: "If-None-Match: \"hello\"\r\n"),
+                get: proxyRequest("GET", harness.originURL, "/chunked"), through: "\r\n0\r\n\r\n")
+            #expect(fresh.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(fresh.contains("Content-Length: 0\r\n"))
+            #expect(!fresh.contains("Content-Encoding"))
+            #expect(afterFresh.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            // The exchanges show what the app got. A 204 never has a length.
+            let recorded = try await recordedResponses(harness.log, count: 6)
+            #expect(recorded.map(\.head.status) == [204, 200, 304, 200, 200, 200])
+            let abc = Data("abc".utf8)
+            #expect(recorded.map(\.body) == [Data(), abc, Data(), abc, Data(), abc])
+            #expect(recorded[0].head.headers["Content-Length"] == nil)
+            #expect(recorded[4].head.headers["Content-Length"] == "0")
+            #expect(recorded[4].head.headers["Content-Encoding"] == nil)
+        }
+    }
+
+    @Test func answersWithTheHeadAloneWhenALocalAnswersStatusHasNoBody() async throws {
+        let file = URL.temporaryDirectory.appending(path: "ReqlyTests-\(UUID().uuidString).json")
+        try Data(#"{"forecast":"sunny"}"#.utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(name: "Quiet", match: RequestMatch(path: "/hello"), action: .block(.status(204))),
+                    Rule(
+                        name: "Cached", match: RequestMatch(path: "/v2/forecast"),
+                        action: .mapLocal(MapLocal(path: file.path(percentEncoded: false), status: 304)))))
+            for (path, status) in [("/hello", "204 No Content"), ("/v2/forecast", "304 Not Modified")] {
+                let (head, rest) = try await headThenGet(
+                    port: harness.proxyPort, head: proxyRequest("GET", harness.originURL, path),
+                    get: proxyRequest("GET", harness.originURL, "/chunked"), through: "\r\n0\r\n\r\n")
+                #expect(head.hasPrefix("HTTP/1.1 \(status)\r\n"))
+                // The next response comes right after the head, with no note or file ahead of it.
+                #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            }
+            let recorded = try await recordedResponses(harness.log, count: 4)
+            #expect(recorded.map(\.head.status) == [204, 200, 304, 200])
+            #expect(recorded[0].head.headers["Content-Length"] == nil)
+            #expect(recorded[2].head.headers["Content-Length"] == nil)
+            #expect(recorded.map(\.body) == [Data(), Data("abc".utf8), Data(), Data("abc".utf8)])
+        }
+    }
+
     // MARK: - Reqly's own answers
 
     @Test func answersHeadWithTheHeadOfABlockRulesAnswer() async throws {
@@ -381,15 +446,16 @@ import Testing
 
 // MARK: - Test support
 
-/// A request for Reqly's proxy port, in absolute form.
-func proxyRequest(_ method: String, _ origin: String, _ path: String) -> String {
+/// A request for Reqly's proxy port, in absolute form, with `headers`, each line ending in CRLF.
+func proxyRequest(_ method: String, _ origin: String, _ path: String, headers: String = "") -> String {
     let host = origin.split(separator: "/").last.map(String.init) ?? origin
-    return "\(method) \(origin)\(path) HTTP/1.1\r\nHost: \(host)\r\n\r\n"
+    return "\(method) \(origin)\(path) HTTP/1.1\r\nHost: \(host)\r\n\(headers)\r\n"
 }
 
-/// Sends `head`, reads its response's head, then sends `get` on the same connection and reads
-/// until `through` arrives: the response to HEAD, as an app reads one, and every byte that came
-/// after it, which should be the second response and nothing else.
+/// Sends `head`, a request whose response has no body, such as one to HEAD, reads its response's
+/// head, then sends `get` on the same connection and reads until `through` arrives: the response
+/// with no body, as an app reads one, and every byte that came after it, which should be the second
+/// response and nothing else.
 func headThenGet(
     port: Int, head: String, get: String, through marker: String = "hello"
 ) async throws -> (head: String, rest: String) {

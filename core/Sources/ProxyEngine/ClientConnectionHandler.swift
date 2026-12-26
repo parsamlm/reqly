@@ -170,6 +170,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         /// closes the stream right away, and that's no failure.
         var responseEnded = false
         var serverKeepsAlive = true
+        /// The response the app gets can have a body: the app didn't ask with HEAD, and the status the
+        /// rules leave the server's response with allows one.
+        var appGetsBody = true
         var switchingProtocols = false
         /// What the server agreed to, when it switched to WebSocket.
         var webSocket: WebSocketSettings?
@@ -859,6 +862,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 head.version.major >= 2 || Self.keepsAlive(head, toHead: forwarding.serverAskedForHead)
             forwarding.switchingProtocols = head.status == .switchingProtocols
             forwarding.webSocket = WebSocketSettings(response: head)
+            let serverSendsBody = !forwarding.serverAskedForHead && Self.statusHasBody(head.status.code)
+            let serverEncoding = RuleActions.KeptEncoding(head, body: Data())
             for applied in RuleActions.rewrite(&head, with: forwarding.plan.responseRewrites) {
                 engine.emit(.ruleApplied(forwarding.exchange, applied))
             }
@@ -869,11 +874,20 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 return
             }
             let code = head.status.code
-            if forwarding.serverAskedForHead, !forwarding.appAskedForHead, code >= 200, code != 204, code != 304 {
-                // A breakpoint or a script sent the app's request as HEAD, so the server's length is
-                // for a body that doesn't come. The app gets the empty one Reqly has.
-                head.headers.remove(name: "Transfer-Encoding")
-                head.headers.replaceOrAdd(name: "Content-Length", value: "0")
+            if !forwarding.switchingProtocols {
+                forwarding.appGetsBody = !forwarding.appAskedForHead && Self.statusHasBody(code)
+                if (100..<200).contains(code) || code == 204 {
+                    // A 1xx or a 204 never has a length, whether the server gave the status or a rule did.
+                    head.headers.remove(name: "Content-Length")
+                    head.headers.remove(name: "Transfer-Encoding")
+                } else if forwarding.appGetsBody, !serverSendsBody {
+                    // The server's response has no body: a rule gave its 304 or 204 a status that has one,
+                    // or a breakpoint or a script sent the app's request as HEAD. Its length and encoding
+                    // are for a body that doesn't come, so the app gets the empty one Reqly has.
+                    head.headers.remove(name: "Transfer-Encoding")
+                    head.headers.replaceOrAdd(name: "Content-Length", value: "0")
+                    serverEncoding?.remove(from: &head.headers, goingWith: Data())
+                }
             }
             forwarding.responseStarted = true
             state = .forwarding(forwarding)
@@ -885,9 +899,10 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 state = .forwarding(forwarding)
                 return
             }
-            // A breakpoint or a script sent the app's HEAD as another method. The app gets no body,
+            // The app asked with HEAD, which a breakpoint or a script sent as another method, or a rule
+            // gave the response a status that has no body, such as 204 or 304. The app gets no body,
             // and the exchange records what the app got.
-            guard !forwarding.appAskedForHead else { return }
+            guard forwarding.appGetsBody else { return }
             engine.emit(.responseBody(forwarding.exchange, Data(buffer.readableBytesView)))
             context.write(wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
         case .end(let trailers):
@@ -926,6 +941,11 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         guard toHead else { return head.isKeepAlive }
         let headers = HTTPHeaders(head.headers.map { ($0.name, $0.value) })
         return HTTPResponseHead(version: head.version, status: head.status, headers: headers).isKeepAlive
+    }
+
+    /// Whether a response with this status can have a body. A 1xx, a 204 and a 304 never have one.
+    static func statusHasBody(_ code: UInt) -> Bool {
+        code >= 200 && code != 204 && code != 304
     }
 
     /// The head as the app gets it. HTTP/2 has no connection-level headers; its codec rejects
@@ -1076,26 +1096,14 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         }
     }
 
-    /// Answers the app here, and records the answer the way a server's is recorded. An answer to
-    /// HEAD is the head a GET gets, with the length of its body, and no body, as a server's is.
+    /// Answers the app here, and records the answer the way a server's is recorded, framed as any
+    /// whole response is. An answer to HEAD is the head a GET gets, with the length of its body, and
+    /// no body, as a server's is; one with a status that has no body, such as 204 or 304, has none.
     private func respondLocally(status: Int, contentType: String, body: Data, context: ChannelHandlerContext) {
-        guard case .forwarding(var forwarding) = state else { return }
         var headers = HTTPHeaders()
         headers.add(name: "Content-Type", value: contentType)
-        headers.add(name: "Content-Length", value: String(body.count))
         let head = HTTPResponseHead(version: .http1_1, status: HTTPResponseStatus(statusCode: status), headers: headers)
-        forwarding.responseStarted = true
-        state = .forwarding(forwarding)
-        let sendsBody = !body.isEmpty && !forwarding.appAskedForHead
-        engine.emit(.responseHead(forwarding.exchange, ResponseHead(head), at: Date()))
-        if sendsBody {
-            engine.emit(.responseBody(forwarding.exchange, body))
-        }
-        context.write(wrapOutboundOut(.head(head)), promise: nil)
-        if sendsBody {
-            context.write(wrapOutboundOut(.body(.byteBuffer(ByteBuffer(bytes: body)))), promise: nil)
-        }
-        endResponse(nil, context: context)
+        deliver(head, body: body, trailers: nil, context: context)
     }
 
     /// Sends on a request that was held whole: rewritten, and paused if a breakpoint asks.
@@ -1292,7 +1300,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         var head = head
         let code = head.status.code
         let hasNoLength = (100..<200).contains(code) || code == 204
-        let statusHasBody = !hasNoLength && code != 304
+        let statusHasBody = Self.statusHasBody(code)
         let hasBody = statusHasBody && !forwarding.appAskedForHead
         // A response to HEAD without a length would go to the app as chunked, so it gets one.
         let lengthFromBody = hasBody || (statusHasBody && !head.headers.contains(name: "Content-Length"))
