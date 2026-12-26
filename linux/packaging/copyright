@@ -951,7 +951,8 @@ Comment: swift-nio-ssl 2.37.5, from https://github.com/apple/swift-nio-ssl, link
 Files: linux/.build/checkouts/swift-system/*
 Copyright: Apple Inc. and the Swift System project authors
 License: Apache-2.0 with Swift exception
-Comment: swift-system 1.8.1, from https://github.com/apple/swift-system, linked into usr/lib/reqly/reqly.
+Comment: swift-system 1.8.1, from https://github.com/apple/swift-system, resolved with SwiftNIO, but not
+ linked into usr/lib/reqly/reqly.
 
 Files: usr/lib/swift_static/* usr/libexec/swift/linux/swift-backtrace-static usr/lib/reqly/swift-backtrace
 Copyright: Apple Inc. and the Swift project authors

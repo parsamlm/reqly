@@ -21,10 +21,10 @@
 # Run it where the program was built, as an ordinary account, never root: it takes the backtracer
 # from the toolchain the swift on PATH belongs to, and checks that toolchain's Swift and ICU against
 # the licenses list, linux/packaging/acknowledgements.json, which the package carries, and the
-# license linux/packaging/copyright gives each file it installs. It uses readelf, objcopy and strip,
-# chrpath, gpg, perl, gzip and dpkg-deb, and runs the program's --version, so GTK's libraries have
-# to be there. The same input makes the same .deb: its files' times are SOURCE_DATE_EPOCH, or when
-# it's unset, the time of the checkout's last commit.
+# license linux/packaging/copyright gives each file it installs. It uses readelf, nm, objcopy and
+# strip, chrpath, gpg, perl, gzip and dpkg-deb, and runs the program's --version, so GTK's libraries
+# have to be there. The same input makes the same .deb: its files' times are SOURCE_DATE_EPOCH, or
+# when it's unset, the time of the checkout's last commit.
 set -euo pipefail
 
 usage() {
@@ -73,6 +73,9 @@ if grep -E '^lib(swift|Foundation|_Foundation|dispatch|BlocksRuntime|xml2|curl)'
 fi
 [[ $(readelf -S -W "$program") == *' .debug_info '* ]] ||
     fail "$program has no debug information. Give it the build's own program, which this script strips."
+# SwiftNIO resolves Swift System, but the program doesn't use it, as the copyright file says.
+[[ $(nm "$program" | grep -c '\$s13SystemPackage' || true) -eq 0 ]] ||
+    fail "$program has Swift System in it. Mark it linked in PACKAGES, in tools/acknowledgements.py."
 
 # ... and a binary OpenPGP keyring of public keys. A packet's first byte has its top bit set, and
 # the first packet is a public key, tag 6, in the old format or the new one. Armored text starts

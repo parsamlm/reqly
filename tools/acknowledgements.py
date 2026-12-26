@@ -136,10 +136,11 @@ ATOMICS = {
     "end": r"^THE SOFTWARE\.$",
 }
 
-# Every package in Package.resolved: its license, the files that hold its license and notices,
-# and the code it copied from elsewhere. Swift System is resolved for SwiftNIO but not linked;
-# it's listed anyway. Linux's copyright file names who holds each package's copyright, from the
-# Copyright lines in its texts, or where they have none, from `holders`, as its files say.
+# Every package in Package.resolved: its license, the files that hold its license and notices, and
+# the code it copied from elsewhere. Swift System is resolved for SwiftNIO but not linked; it's
+# listed anyway, and Linux's copyright file says so, which linux/scripts/package.sh checks. That
+# file names who holds each package's copyright, from the Copyright lines in its texts, or where
+# they have none, from `holders`, as its files say.
 PACKAGES = {
     "grdb.swift": {"license": MIT, "files": ["LICENSE"], "copied": [RAILS]},
     "swift-asn1": {"license": APACHE, "files": ["LICENSE.txt", "NOTICE.txt"]},
@@ -185,6 +186,7 @@ PACKAGES = {
         "license": APACHE_RLE,
         "files": ["LICENSE.txt"],
         "holders": ["Apple Inc. and the Swift System project authors"],
+        "linked": False,
     },
     # Only the app uses Sparkle. Its LICENSE also holds the licenses of the code it includes from
     # other projects, such as bsdiff and sais-lite.
@@ -1015,11 +1017,12 @@ def copyright_file(packages):
         if not holders:
             raise Problem(f"{package['name']}'s texts name no one who holds its copyright. Add its holders.")
         where = DEP5_FILES.get(package["name"], f"linux/.build/checkouts/{package['name']}/*")
-        carried = (
-            "linked into usr/lib/reqly/reqly"
-            if package["name"] != "Swift"
-            else "linked into usr/lib/reqly/reqly, with its backtracer as usr/lib/reqly/swift-backtrace"
-        )
+        if package["name"] == "Swift":
+            carried = "linked into usr/lib/reqly/reqly, with its backtracer as usr/lib/reqly/swift-backtrace"
+        elif spec.get("linked", True):
+            carried = "linked into usr/lib/reqly/reqly"
+        else:
+            carried = "resolved with SwiftNIO, but not linked into usr/lib/reqly/reqly"
         about = prose(f"{package['name']} {package['version']}, from {package['url']}, {carried}.")
         paragraphs.append(
             "\n".join(
