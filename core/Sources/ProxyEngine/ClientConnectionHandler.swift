@@ -854,7 +854,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     }
 
     func serverRead(_ part: HTTPClientResponsePart, from connection: ServerConnection?) {
-        guard connection === server, case .forwarding(var forwarding) = state, let context else { return }
+        guard isCurrentServer(connection), case .forwarding(var forwarding) = state, let context else { return }
         switch part {
         case .head(var head):
             if head.status.code < 200, head.status != .switchingProtocols {
@@ -879,6 +879,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 return
             }
             let code = head.status.code
+            var endsAtHead = false
             if !forwarding.switchingProtocols {
                 forwarding.appGetsBody = !forwarding.appAskedForHead && Self.statusHasBody(code)
                 if (100..<200).contains(code) || code == 204 {
@@ -899,11 +900,23 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                     forwarding.responseKeepsAlive =
                         forwarding.serverKeepsAlive || Self.keepsAlive(head, toHead: true)
                 }
+                // The app's response is whole at its head, while the server's body is still to come: the app
+                // asked with HEAD, which a breakpoint or a script sent as another method, or a rule gave the
+                // response a status that has no body. The app's next request mustn't wait on a body the app
+                // never gets, which may be long, or never end, so the exchange ends here, if the app's request
+                // has ended, and the server's connection closes with the rest of the body.
+                endsAtHead = !forwarding.appGetsBody && serverSendsBody && forwarding.requestEnded
+                if endsAtHead {
+                    forwarding.serverKeepsAlive = false
+                }
             }
             forwarding.responseStarted = true
             state = .forwarding(forwarding)
             engine.emit(.responseHead(forwarding.exchange, ResponseHead(head), at: Date()))
             context.write(wrapOutboundOut(.head(appHead(head))), promise: nil)
+            if endsAtHead {
+                endResponse(nil, context: context)
+            }
         case .body(let buffer):
             if forwarding.heldResponse != nil {
                 forwarding.heldResponse?.body.append(contentsOf: buffer.readableBytesView)
@@ -911,8 +924,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 return
             }
             // The app asked with HEAD, which a breakpoint or a script sent as another method, or a rule
-            // gave the response a status that has no body, such as 204 or 304. The app gets no body,
-            // and the exchange records what the app got.
+            // gave the response a status that has no body, such as 204 or 304, while the app was still
+            // sending its request. The app gets no body, and the exchange records what the app got.
             guard forwarding.appGetsBody else { return }
             engine.emit(.responseBody(forwarding.exchange, Data(buffer.readableBytesView)))
             context.write(wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
@@ -1005,6 +1018,15 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         finish(forwarding, written: written.futureResult, context: context)
     }
 
+    /// Whether `connection` is the current exchange's way to its server. A connection Reqly closed while
+    /// its server was still sending a body the app doesn't get may still pass on what it had read, and
+    /// by then the connection may be gone, so those parts come from no connection, and belong to no
+    /// exchange.
+    private func isCurrentServer(_ connection: ServerConnection?) -> Bool {
+        guard let connection else { return false }
+        return connection === server
+    }
+
     /// The TLS handshake with the server finished.
     func serverSecured(_ version: TLSVersion?, from connection: ServerConnection?) {
         guard let connection, connection === server, case .forwarding(let forwarding) = state else { return }
@@ -1013,12 +1035,12 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     }
 
     func serverReadComplete(from connection: ServerConnection?) {
-        guard connection === server else { return }
+        guard isCurrentServer(connection) else { return }
         context?.flush()
     }
 
     func serverInactive(_ connection: ServerConnection?) {
-        guard connection === server else { return }
+        guard isCurrentServer(connection) else { return }
         server = nil
         guard isWaitingOnServer else { return }
         // A stream ends when its connection fails, and the connection knows why.
@@ -1034,7 +1056,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
 
     /// The connection to the server failed, for example because its certificate isn't valid.
     func serverFailed(_ error: any Error, from connection: ServerConnection?) {
-        guard connection === server else { return }
+        guard isCurrentServer(connection) else { return }
         server = nil
         if isWaitingOnServer {
             fail(
@@ -1063,7 +1085,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
 
     func serverWritabilityChanged(_ isWritable: Bool, from connection: ServerConnection?) {
         // A slow server: stop reading from the app until the server catches up.
-        guard connection === server, let context else { return }
+        guard isCurrentServer(connection), let context else { return }
         _ = context.channel.setOption(.autoRead, value: isWritable)
     }
 

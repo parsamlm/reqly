@@ -239,6 +239,148 @@ import Testing
         }
     }
 
+    /// How the app's response comes to end with its head while the server's body is still coming.
+    enum BodyTheAppDoesntGet: String, CaseIterable, Sendable {
+        /// The app asked with HEAD, which a script sends as a GET.
+        case headSentAsGet
+        /// A rule gives the server's response to a GET the status 204.
+        case rewrittenTo204
+        /// The same, with 304.
+        case rewrittenTo304
+
+        var method: HTTPMethod { self == .headSentAsGet ? .HEAD : .GET }
+
+        var status: Int {
+            switch self {
+            case .headSentAsGet: 200
+            case .rewrittenTo204: 204
+            case .rewrittenTo304: 304
+            }
+        }
+
+        var action: RuleAction {
+            switch self {
+            case .headSentAsGet: .script(Script(code: "function onRequest(r) { r.method = 'GET' }"))
+            case .rewrittenTo204: .rewrite([.setStatus(204)])
+            case .rewrittenTo304: .rewrite([.setStatus(304)])
+            }
+        }
+    }
+
+    /// A website whose response to `GET /stream` keeps coming, as a stream of events does: its last
+    /// chunk never comes.
+    static func startEndlessServer() async throws -> CannedOriginServer {
+        try await CannedOriginServer.start { method, path in
+            switch (method, path) {
+            case ("GET", "/stream"):
+                ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n", false)
+            default:
+                ("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", false)
+            }
+        }
+    }
+
+    @Test(arguments: BodyTheAppDoesntGet.allCases)
+    func endsTheResponseAtItsHeadWhenTheServersBodyDoesntEnd(_ way: BodyTheAppDoesntGet) async throws {
+        let server = try await Self.startEndlessServer()
+        defer { Task { await server.stop() } }
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(Rule(name: "No body", match: RequestMatch(path: "/stream"), action: way.action)))
+            let origin = "http://127.0.0.1:\(server.port)"
+            // The app's response is whole at its head, so its next request on the connection gets its
+            // response then, not once the server's body ends, which it never does.
+            let got = try await withCollectingConnection(port: harness.proxyPort) { app in
+                try await app.send(proxyRequest(way.method.rawValue, origin, "/stream"))
+                await app.received.wait { $0.text.contains("\r\n\r\n") }
+                try await app.send(proxyRequest("GET", origin, "/hello"))
+                return await app.received.wait(timeout: .seconds(10)) { $0.text.hasSuffix("hello") }.text
+            }
+            let parts = got.components(separatedBy: "\r\n\r\n")
+            #expect(parts.first?.hasPrefix("HTTP/1.1 \(way.status) ") == true)
+            #expect(parts.dropFirst().first?.hasPrefix("HTTP/1.1 200 OK\r\n") == true)
+            #expect(parts.count == 3 && parts.last == "hello")
+            let recorded = try await recordedResponses(harness.log, count: 2)
+            #expect(recorded.map(\.head.status) == [way.status, 200])
+            #expect(recorded.map(\.body) == [Data(), Data("hello".utf8)])
+            #expect(harness.log.events.compactMap(\.failure).isEmpty)
+        }
+    }
+
+    @Test(arguments: BodyTheAppDoesntGet.allCases)
+    func endsTheStreamAtItsHeadWhenTheServersBodyDoesntEnd(_ way: BodyTheAppDoesntGet) async throws {
+        let server = try await Self.startEndlessServer()
+        defer { Task { await server.stop() } }
+        try await withDecryptingHarness { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(
+                        name: "Endless", match: RequestMatch(path: "/stream"),
+                        action: .mapRemote(MapRemote(destination: "http://127.0.0.1:\(server.port)"))),
+                    Rule(name: "No body", match: RequestMatch(path: "/stream"), action: way.action)))
+            let multiplexer = try await harness.openSecureConnection(inside: .http2)
+            let host = harness.origin.authority
+            // The stream ends with the head, not once the server's body ends, which it never does.
+            let response = try await within(.seconds(10)) {
+                try await sendOverStream(multiplexer, way.method, "/stream", authority: host)
+            }
+            #expect(response?.status == way.status)
+            #expect(response?.data.isEmpty == true)
+            let next = try await sendOverStream(multiplexer, .GET, "/hello", authority: host)
+            #expect(next.body == "hello")
+            let recorded = try await recordedResponses(harness.log, count: 2)
+            #expect(recorded.map(\.body) == [Data(), Data("hello".utf8)])
+            #expect(harness.log.events.compactMap(\.failure).isEmpty)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func givesTheNextResponseNothingOfABodyTheAppDoesntGet(decrypted: Bool) async throws {
+        // The server's connection closes with much of the body still to come. What it had read by then,
+        // and over TLS what comes until the server hears of the close, mustn't go to the exchange after,
+        // which here waits on a script with no server of its own yet.
+        let set = rules(
+            Rule(
+                name: "As GET", match: RequestMatch(path: "/bytes"),
+                action: .script(Script(code: "function onRequest(r) { r.method = 'GET' }"))),
+            Rule(
+                name: "Held", match: RequestMatch(path: "/hello"),
+                action: .script(Script(code: "function onRequest(r) { }"))))
+        /// A HEAD for a long body, which the script sends as a GET, and a GET sent with it.
+        func both(_ host: String, origin: String) -> String {
+            "HEAD \(origin)/bytes?n=400000 HTTP/1.1\r\nHost: \(host)\r\n\r\n"
+                + "GET \(origin)/hello HTTP/1.1\r\nHost: \(host)\r\n\r\n"
+        }
+        func check(_ got: String, _ log: EventLog) async throws {
+            let parts = got.components(separatedBy: "\r\n\r\n")
+            #expect(parts.first?.contains("Content-Length: 400000") == true)
+            #expect(parts.dropFirst().first?.hasPrefix("HTTP/1.1 200 OK\r\n") == true)
+            #expect(parts.count == 3 && parts.last == "hello")
+            let recorded = try await recordedResponses(log, count: 2)
+            #expect(recorded.map(\.body) == [Data(), Data("hello".utf8)])
+        }
+        if decrypted {
+            try await withDecryptingHarness { harness in
+                harness.proxy.setRules(set)
+                let host = harness.origin.authority
+                let got = try await harness.withSecureCollectingConnection(to: host) { app in
+                    try await app.send(both(host, origin: ""))
+                    return await app.received.wait(timeout: .seconds(10)) { $0.text.hasSuffix("hello") }.text
+                }
+                try await check(got, harness.log)
+            }
+        } else {
+            try await withHarness { harness in
+                harness.proxy.setRules(set)
+                let got = try await withCollectingConnection(port: harness.proxyPort) { app in
+                    try await app.send(both("127.0.0.1:\(harness.origin.port)", origin: harness.originURL))
+                    return await app.received.wait(timeout: .seconds(10)) { $0.text.hasSuffix("hello") }.text
+                }
+                try await check(got, harness.log)
+            }
+        }
+    }
+
     @Test func recordsNoTrailersForAHeadAScriptSendsAsAGet() async throws {
         try await withHarness { harness in
             harness.proxy.setRules(
@@ -717,6 +859,21 @@ func headThenGet(
     try await app.send(get)
     let all = await app.received.wait { Array($0[end...]).text.contains(marker) }
     return (Array(all[..<end]).text, Array(all[end...]).text)
+}
+
+/// What `body` gives, or `nil` if it takes longer than `limit`, for an answer that may never come.
+func within<Result: Sendable>(
+    _ limit: Duration, _ body: @escaping @Sendable () async throws -> Result
+) async throws -> Result? {
+    try await withThrowingTaskGroup(of: Result?.self) { group in
+        group.addTask { try await body() }
+        group.addTask {
+            try await Task.sleep(for: limit)
+            return nil
+        }
+        defer { group.cancelAll() }
+        return try await group.next() ?? nil
+    }
 }
 
 /// The responses recorded so far, once `count` have ended, each with its whole body.
