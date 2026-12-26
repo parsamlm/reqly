@@ -432,6 +432,16 @@ import Testing
             "HEAD \(origin)/bytes?n=400000 HTTP/1.1\r\nHost: \(host)\r\n\r\n"
                 + "GET \(origin)/hello HTTP/1.1\r\nHost: \(host)\r\n\r\n"
         }
+        /// Sends both on `app`, and stays until both exchanges end, as a server on HTTP/2 may end the
+        /// second's stream after its body, which an app that closed once it had the body would cut short.
+        func sendBoth(on app: CollectingConnection, _ host: String, origin: String, _ log: EventLog) async throws
+            -> String
+        {
+            try await app.send(both(host, origin: origin))
+            let got = await app.received.wait { $0.text.hasSuffix("hello") }.text
+            try await log.wait { $0.filter(\.isResponseEnd).count == 2 }
+            return got
+        }
         func check(_ got: String, _ log: EventLog) async throws {
             let parts = got.components(separatedBy: "\r\n\r\n")
             #expect(parts.first?.lowercased().contains("content-length: 400000") == true)
@@ -446,8 +456,7 @@ import Testing
                 harness.proxy.setRules(set)
                 let host = harness.origin.authority
                 let got = try await harness.withSecureCollectingConnection(to: host) { app in
-                    try await app.send(both(host, origin: ""))
-                    return await app.received.wait { $0.text.hasSuffix("hello") }.text
+                    try await sendBoth(on: app, host, origin: "", harness.log)
                 }
                 try await check(got, harness.log)
                 if route == .decryptedToHTTP2 {
@@ -462,8 +471,8 @@ import Testing
             try await withHarness { harness in
                 harness.proxy.setRules(set)
                 let got = try await withCollectingConnection(port: harness.proxyPort) { app in
-                    try await app.send(both("127.0.0.1:\(harness.origin.port)", origin: harness.originURL))
-                    return await app.received.wait { $0.text.hasSuffix("hello") }.text
+                    try await sendBoth(
+                        on: app, "127.0.0.1:\(harness.origin.port)", origin: harness.originURL, harness.log)
                 }
                 try await check(got, harness.log)
             }
@@ -520,9 +529,12 @@ import Testing
             let host = harness.origin.authority
             let id = UUID().uuidString
             let (head, rest) = try await harness.withSecureCollectingConnection(to: host) { app in
-                try await headThenGet(
+                let both = try await headThenGet(
                     on: app, head: "HEAD /endless?id=\(id)\(body.query) HTTP/1.1\r\nHost: \(host)\r\n\r\n",
                     get: "GET /hello HTTP/1.1\r\nHost: \(host)\r\n\r\n")
+                // The server may end the second's stream after its body, which closing first would cut short.
+                try await harness.log.wait { $0.filter(\.isResponseEnd).count == 2 }
+                return both
             }
             #expect(head.hasPrefix("HTTP/1.1 200 OK\r\n"))
             #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
