@@ -48,6 +48,66 @@ import Testing
         }
     }
 
+    /// How an app sends many requests that end as requests do.
+    enum ManyRequests: String, CaseIterable, Sendable {
+        /// One after another, each on a stream of its own on the app's HTTP/2 connection.
+        case oneAfterAnotherOverHTTP2
+        /// All at once, the same way.
+        case allAtOnceOverHTTP2
+        /// All in one write, on an HTTP/1.1 connection inside a tunnel.
+        case allInOneWriteOverHTTP1
+        /// One after another through a reverse proxy, each on an HTTP/1.1 connection of its own that closes
+        /// after the response, as its request asks.
+        case closingThroughAReverseProxy
+    }
+
+    @Test(arguments: ManyRequests.allCases)
+    func resetsNoStreamWhoseExchangeEnded(_ way: ManyRequests) async throws {
+        // A stream whose request and response have both ended closes on its own, as the app's side of the exchange
+        // ends. Reset as well, it counts against the resets a server allows, which this one, closing the connection
+        // past 10, shows, and against Reqly's own, past which the next requests go over another connection. The
+        // apps' connections share one event loop, as the connections to a server are shared on each.
+        try await withDecryptingHarness(http2Origin: true, originResetLimit: 10, proxyOnOneLoop: true) { harness in
+            let origin = harness.origin.authority
+            let count = 150
+            var bodies: [String] = []
+            switch way {
+            case .oneAfterAnotherOverHTTP2:
+                let multiplexer = try await harness.openSecureConnection(inside: .http2)
+                for _ in 0..<count {
+                    bodies.append(try await sendOverStream(multiplexer, .GET, "/hello", authority: origin).body)
+                }
+            case .allAtOnceOverHTTP2:
+                let multiplexer = try await harness.openSecureConnection(inside: .http2)
+                bodies = try await send(count, "/hello", to: origin, over: multiplexer).map(\.body)
+            case .allInOneWriteOverHTTP1:
+                let request = "GET /hello HTTP/1.1\r\nHost: \(origin)\r\n\r\n"
+                let text = try await harness.withSecureCollectingConnection(to: origin) { app in
+                    try await app.send(String(repeating: request, count: count))
+                    return await app.received.wait { $0.text.components(separatedBy: "hello").count > count }.text
+                }
+                bodies = text.components(separatedBy: "HTTP/1.1 200 OK\r\n").dropFirst().map {
+                    String($0.split(separator: "\r\n\r\n", maxSplits: 1).last ?? "")
+                }
+            case .closingThroughAReverseProxy:
+                let port = try await freePort()
+                await harness.proxy.setReverseProxies([ReverseProxy(localPort: port, serverURL: "https://\(origin)")])
+                for _ in 0..<count {
+                    let response = try await withProxyConnection(port: port) { app in
+                        try await app.send(
+                            .GET, "/hello", headers: ["Host": "localhost:\(port)", "Connection": "close"])
+                    }
+                    bodies.append(response.body)
+                }
+            }
+            #expect(bodies == Array(repeating: "hello", count: count))
+            let events = try await harness.log.wait { $0.filter(\.isResponseEnd).count == count }
+            #expect(events.filter(\.isServerConnecting).count == 1)
+            #expect(harness.origin.connectionCount == 1)
+            #expect(events.compactMap(\.failure).isEmpty)
+        }
+    }
+
     @Test func passesTrailersBackToTheApp() async throws {
         try await withDecryptingHarness(http2Origin: true) { harness in
             let multiplexer = try await harness.openSecureConnection(inside: .http2)

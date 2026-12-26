@@ -399,13 +399,17 @@ func withDecryptingHarness(
     originCertificateHost: String = "127.0.0.1",
     originMaximumTLSVersion: TLSVersion? = nil,
     originStreamLimit: Int = 100,
+    originResetLimit: Int = 200,
+    proxyOnOneLoop: Bool = false,
     _ body: (DecryptingHarness) async throws -> Void
 ) async throws {
     allowEnoughOpenFiles()
     let origin = try await SecureOriginServer.start(
         http2: http2Origin, clientCertificatesFrom: clientRoot, certificateHost: originCertificateHost,
-        maximumTLSVersion: originMaximumTLSVersion, streamLimit: originStreamLimit)
-    let proxy = ProxyServer(extraTrustedRoots: trustTheWebsite ? [try origin.root.certificateDER] : [])
+        maximumTLSVersion: originMaximumTLSVersion, streamLimit: originStreamLimit, resetLimit: originResetLimit)
+    let proxy = ProxyServer(
+        group: proxyOnOneLoop ? oneLoop : MultiThreadedEventLoopGroup.singleton,
+        extraTrustedRoots: trustTheWebsite ? [try origin.root.certificateDER] : [])
     let log = EventLog(proxy.events)
     let reqlyRoot = try RootIdentity.create()
     let authority = try CertificateAuthority(root: reqlyRoot)
@@ -424,6 +428,9 @@ func withDecryptingHarness(
     await proxy.stop()
     await origin.stop()
 }
+
+/// One event loop, for a proxy whose apps' connections all share it, and with it the connections to each server.
+let oneLoop = MultiThreadedEventLoopGroup(numberOfThreads: 1)
 
 /// Sends one request on a new HTTP/2 stream.
 func sendOverStream(
@@ -591,9 +598,12 @@ final class SecureOriginServer: Sendable {
     ///   - certificateHost: The host its certificate is for. It listens on 127.0.0.1 whatever it is.
     ///   - maximumTLSVersion: The newest TLS version it speaks, such as 1.2 for an older server.
     ///   - streamLimit: How many streams it lets an HTTP/2 connection have open at once.
+    ///   - resetLimit: How many of an HTTP/2 connection's streams it lets the app reset within 30 seconds
+    ///     before it closes the connection, as NIO's servers do past 200.
     static func start(
         http2: Bool = false, clientCertificatesFrom clientRoot: RootIdentity? = nil,
-        certificateHost: String = "127.0.0.1", maximumTLSVersion: TLSVersion? = nil, streamLimit: Int = 100
+        certificateHost: String = "127.0.0.1", maximumTLSVersion: TLSVersion? = nil, streamLimit: Int = 100,
+        resetLimit: Int = 200
     ) async throws -> SecureOriginServer {
         let root = try RootIdentity.create()
         let identity = try CertificateAuthority(root: root).identity(for: certificateHost)
@@ -620,6 +630,11 @@ final class SecureOriginServer: Sendable {
             }
             return configuration
         }()
+        let streamConfiguration = {
+            var configuration = NIOHTTP2Handler.StreamConfiguration()
+            configuration.streamResetFrameRateLimit.maximumCount = resetLimit
+            return configuration
+        }()
         let accepted = Counter()
         let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
@@ -641,9 +656,10 @@ final class SecureOriginServer: Sendable {
                             channel.eventLoop.makeCompletedFuture {
                                 let pipeline = channel.pipeline.syncOperations
                                 if case .negotiated("h2") = result {
+                                    try pipeline.addHandler(RawFrameWriter())
                                     _ = try pipeline.configureHTTP2Pipeline(
                                         mode: .server, connectionConfiguration: http2Configuration,
-                                        streamConfiguration: .init()
+                                        streamConfiguration: streamConfiguration
                                     ) { stream in
                                         stream.eventLoop.makeCompletedFuture {
                                             try stream.pipeline.syncOperations.addHandlers([
@@ -666,6 +682,45 @@ final class SecureOriginServer: Sendable {
 
     func stop() async {
         try? await channel.close()
+    }
+}
+
+/// Sits under an HTTP/2 connection's handler on the test website, to send frames as that handler wouldn't.
+final class RawFrameWriter: ChannelOutboundHandler {
+    typealias OutboundIn = ByteBuffer
+
+    private var context: ChannelHandlerContext?
+    /// The streams whose requests wait for `sendHeadsThenGoAway(for:once:)`.
+    private var waiting: [Int] = []
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        self.context = context
+    }
+
+    func handlerRemoved(context: ChannelHandlerContext) {
+        self.context = nil
+    }
+
+    /// Notes a request on `stream`, and once `count` have come, sends the head of a 200 for each, with nothing
+    /// after it, then a GOAWAY that says the server took none of them, all in one write, as a server may close a
+    /// connection whose client resets more of its streams than it allows.
+    func sendHeadsThenGoAway(for stream: Int, once count: Int) {
+        waiting.append(stream)
+        guard waiting.count == count, let context else { return }
+        var frames = context.channel.allocator.buffer(capacity: 10 * count + 17)
+        for stream in waiting {
+            // HEADERS that end the head, with ":status: 200", entry 8 of HPACK's own table.
+            Self.write(type: 1, flags: 0x4, stream: stream, payload: [0x88], to: &frames)
+        }
+        // The last stream the server took, none, and ENHANCE_YOUR_CALM.
+        Self.write(type: 7, flags: 0, stream: 0, payload: [0, 0, 0, 0, 0, 0, 0, 0xb], to: &frames)
+        context.writeAndFlush(NIOAny(frames), promise: nil)
+    }
+
+    private static func write(type: UInt8, flags: UInt8, stream: Int, payload: [UInt8], to buffer: inout ByteBuffer) {
+        buffer.writeBytes([0, 0, UInt8(payload.count), type, flags])
+        buffer.writeInteger(UInt32(stream))
+        buffer.writeBytes(payload)
     }
 }
 

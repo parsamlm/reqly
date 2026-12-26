@@ -1,6 +1,7 @@
 import Foundation
 import NIOCore
 import NIOHTTP1
+import NIOHTTP2
 import NIOPosix
 import ReqlyModel
 import Synchronization
@@ -358,6 +359,15 @@ final class OriginHandler: ChannelInboundHandler {
         case "/cookies":
             // Tells which Cookie headers arrived, one per line.
             send(head.headers["Cookie"].joined(separator: "\n"), context: context)
+        case "/heads-then-goaway":
+            // Over HTTP/2: once `n` requests have come on the connection, the heads of their responses, and a
+            // GOAWAY that ends every stream on it, all at once.
+            let count = URLComponents(string: head.uri)?.queryItems?.first { $0.name == "n" }?.value.flatMap(Int.init)
+            let stream = try? context.channel.syncOptions?.getOption(HTTP2StreamChannelOptions.streamID)
+            let writer = try? context.channel.parent?.pipeline.syncOperations.handler(type: RawFrameWriter.self)
+            if let count, let stream {
+                writer?.sendHeadsThenGoAway(for: Int(stream), once: count)
+            }
         case "/chunked-close":
             // As some CDNs answer a request that asks to close: chunked, then closed right away.
             let responseHead = HTTPResponseHead(

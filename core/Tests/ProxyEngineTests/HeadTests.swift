@@ -570,6 +570,38 @@ import Testing
         }
     }
 
+    @Test func endsTheExchangesOnAnHTTP2ConnectionThatGoesAwayWithTheirHeadsUnread() async throws {
+        // Two apps on HTTP/2 share one connection to the server, which takes 200 streams at once. It answers 150
+        // requests with the heads of responses whose bodies the app doesn't get, as a rule gives them a 204, and
+        // with a GOAWAY in the same write, which ends every stream at once, each as it gets its head, which ends
+        // its exchange, and so has Reqly close the stream while NIO is still ending the others.
+        try await withDecryptingHarness(http2Origin: true, originStreamLimit: 200, proxyOnOneLoop: true) { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(
+                        name: "No body", match: RequestMatch(path: "/heads-then-goaway"),
+                        action: .rewrite([.setStatus(204)]))))
+            let origin = harness.origin.authority
+            let apps = [
+                try await harness.openSecureConnection(inside: .http2),
+                try await harness.openSecureConnection(inside: .http2),
+            ]
+            let count = 150
+            let statuses = try await withThrowingTaskGroup(of: Int.self) { group in
+                for request in 0..<count {
+                    group.addTask {
+                        try await sendOverStream(
+                            apps[request % 2], .GET, "/heads-then-goaway?n=\(count)", authority: origin
+                        ).status
+                    }
+                }
+                return try await group.reduce(into: []) { $0.append($1) }
+            }
+            #expect(statuses == Array(repeating: 204, count: count))
+            #expect(harness.origin.connectionCount == 1)
+        }
+    }
+
     /// Why Reqly resets a stream whose body the app doesn't get at once, rather than leave it to bring the body.
     enum ResetAtOnce: String, CaseIterable, Sendable {
         /// The server's connection goes over a slow network, where the body would take some of its speed from

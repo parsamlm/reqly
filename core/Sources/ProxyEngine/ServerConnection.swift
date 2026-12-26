@@ -85,13 +85,31 @@ final class ServerConnection {
         channel.flush()
     }
 
+    /// Closes the connection, or resets a stream that's still open a moment later.
+    ///
+    /// A stream whose request and response have both ended closes on its own once NIO is done with the server's
+    /// end, which is often what ends the app's side of the exchange, and so what closes it here. Reset as well, it
+    /// would count against the resets a server allows on the connection, and against Reqly's own. Waiting also
+    /// keeps the reset out of NIO's handling of the frame that brought the stream's last reads, such as a GOAWAY
+    /// that ends many streams at once, each of whose exchanges may then close its stream, and so on, one inside
+    /// another.
     func close() {
-        if isStream, let channel, channel.isActive {
-            // A stream that's still open is reset, which the server counts.
-            shared?.streamReset()
+        guard let channel else {
+            failPending()
+            return
         }
-        channel?.close(promise: nil)
-        channel = nil
+        self.channel = nil
+        if isStream {
+            let shared = self.shared
+            channel.eventLoop.assumeIsolated().execute {
+                guard channel.isActive else { return }
+                // A stream that's still open is reset, which the server counts.
+                shared?.streamReset()
+                channel.close(promise: nil)
+            }
+        } else {
+            channel.close(promise: nil)
+        }
         failPending()
     }
 
