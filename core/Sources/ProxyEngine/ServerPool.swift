@@ -69,6 +69,10 @@ final class HTTP2Connection {
 
     var isUsable: Bool { channel.isActive && !isGoingAway && hasRoomForResets }
 
+    /// Whether the connection is up and takes new requests but has no room left for another stream, so the
+    /// requests that come next go over another.
+    var hasNoRoomLeft: Bool { channel.isActive && !isGoingAway && !hasRoomForResets }
+
     /// Whether the resets Reqly made on the connection within `resetWindow`, with the streams still open on it,
     /// leave room under `resetLimit` for another stream.
     private var hasRoomForResets: Bool { recentResets() + openStreams < Self.resetLimit }
@@ -101,8 +105,8 @@ final class HTTP2Connection {
 /// The HTTP/2 connections to servers on one event loop, and the ones on their way.
 ///
 /// Requests to the same server share one connection. While the first request's connection
-/// opens, the others wait for it: if the server speaks HTTP/2 they share it, and otherwise they
-/// open connections of their own.
+/// opens, the others wait for it: if the server speaks HTTP/2 they share it, as many as it has
+/// room for, and the rest wait for another, and otherwise they open connections of their own.
 final class ServerPool {
     enum Claim {
         case ready(HTTP2Connection)

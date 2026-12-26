@@ -48,6 +48,36 @@ import Testing
         }
     }
 
+    @Test func waitsForAnotherSharedConnectionWhenTheOneOpeningHasNoRoomLeft() async throws {
+        // Two apps on HTTP/2, whose connections share one event loop, and so the connection to the server, send 100
+        // requests each at once while that connection opens over a slow network, more than Reqly lets one have
+        // streams on. Those it has no room for wait for one more connection to share, rather than open one each.
+        try await withDecryptingHarness(http2Origin: true, proxyOnOneLoop: true) { harness in
+            let far = NetworkProfile(name: "Far", downloadBytesPerSecond: nil, uploadBytesPerSecond: nil, latency: 100)
+            harness.proxy.setRules(
+                RuleSet(rules: [], kindsOn: [.slowNetwork], network: NetworkConditions(profile: far)))
+            let origin = harness.origin.authority
+            let apps = [
+                try await harness.openSecureConnection(inside: .http2),
+                try await harness.openSecureConnection(inside: .http2),
+            ]
+            let count = 200
+            let bodies = try await withThrowingTaskGroup(of: String.self) { group in
+                for request in 0..<count {
+                    group.addTask {
+                        try await sendOverStream(apps[request % 2], .GET, "/hello", authority: origin).body
+                    }
+                }
+                return try await group.reduce(into: []) { $0.append($1) }
+            }
+            #expect(bodies == Array(repeating: "hello", count: count))
+            #expect(harness.origin.connectionCount <= 2)
+            let events = try await harness.log.wait { $0.filter(\.isResponseEnd).count == count }
+            #expect(events.filter(\.isServerConnecting).count <= 2)
+            #expect(events.compactMap(\.failure).isEmpty)
+        }
+    }
+
     /// How an app sends many requests that end as requests do.
     enum ManyRequests: String, CaseIterable, Sendable {
         /// One after another, each on a stream of its own on the app's HTTP/2 connection.

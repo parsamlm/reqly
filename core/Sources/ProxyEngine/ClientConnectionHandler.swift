@@ -533,6 +533,10 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 guard let self, connection === self.server, let context = self.context else { return }
                 if let shared, shared.isUsable {
                     self.reuse(shared, for: connection, exchange: exchange)
+                } else if let shared, shared.hasNoRoomLeft {
+                    // The connection is up, but the requests before this one took the room it had: the first
+                    // to find it so opens another for the pool, and the rest wait for that one.
+                    self.open(connection, for: exchange, context: context)
                 } else {
                     // The server chose HTTP/1.1, or the connection failed: try one of its own.
                     self.connect(connection, for: exchange, offeringHTTP2: true, pool: nil, context: context)
