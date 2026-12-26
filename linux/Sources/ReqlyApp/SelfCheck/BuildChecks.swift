@@ -46,13 +46,24 @@ extension SelfCheck {
         }
         note(isDevelopment ? "windows: striped, with libadwaita's devel style" : "windows: not striped")
 
-        // The app's icon, at every size, from the checkout it was built from.
-        let sizes = [16, 24, 32, 48, 64, 128, 256, 512]
-        let missing = sizes.filter {
-            !FileManager.default.fileExists(
-                atPath: Icons.builtFrom.appending(path: "hicolor/\($0)x\($0)/apps/\(id).png").path)
+        // The app's icon, at every size, where GTK finds it: in the checkout it was built from, for a
+        // run from the build folder, or in /usr/share/icons, where the package puts it.
+        let theme = try present(gtk_icon_theme_get_for_display(gdk_display_get_default()), "there's no icon theme")
+        try require(gtk_icon_theme_has_icon(theme, id) != 0, "the icon theme has no \(id)")
+        var iconFolders: Set<String> = []
+        for size: Int32 in [16, 24, 32, 48, 64, 128, 256, 512] {
+            let icon = gtk_icon_theme_lookup_icon(
+                theme, id, nil, size, 1, GTK_TEXT_DIR_LTR, GtkIconLookupFlags(rawValue: 0))
+            defer { g_object_unref(raw(icon)) }
+            let file = gtk_icon_paintable_get_file(icon)
+            defer { g_object_unref(raw(file)) }
+            let path = takeString(g_file_get_path(file)) ?? ""
+            let place = "/\(size)x\(size)/apps/\(id).png"
+            try require(
+                path.hasSuffix("/hicolor" + place), "at \(size) pixels, the icon is \(path.isEmpty ? "missing" : path)")
+            iconFolders.insert(String(path.dropLast(place.count)))
         }
-        try require(missing.isEmpty, "\(Icons.builtFrom.path) has no \(id).png at \(missing) pixels")
+        note("app icon: \(id), at its 8 sizes, 16 to 512 pixels, from \(iconFolders.sorted().joined(separator: ", "))")
 
         // What's named after the app ID: the login entry, the watcher, the requests you write, and
         // the run-time folder.
