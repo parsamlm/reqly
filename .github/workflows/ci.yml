@@ -394,6 +394,14 @@ jobs:
           useradd --create-home tester
           runuser -u tester -- linux/scripts/self-check.sh /usr/lib/reqly/reqly
 
+      # The launcher, /usr/bin/reqly, sets SWIFT_BACKTRACE for the program alone, which takes it out
+      # of its environment as it starts, so the apps it starts don't send their crash reports to
+      # Reqly's Crashes folder. Only a run through the launcher has it, so the terminal part runs
+      # again that way: its terminal must not get it. Only that part, so that a crash in the others
+      # writes its report to the self-check's standard error, not to the scratch folder.
+      - name: Run its terminal part through the launcher
+        run: runuser -u tester -- linux/scripts/self-check.sh /usr/bin/reqly --smoke-parts terminal
+
   # The package on each system Reqly for Linux supports, Ubuntu 24.04, Ubuntu 26.04 and Debian 13,
   # as apt installs it: first without Recommends, so its Depends alone must be enough for
   # reqly --version, and must bring GTK's SVG loader, without which GTK 4.14 and 4.18 show no

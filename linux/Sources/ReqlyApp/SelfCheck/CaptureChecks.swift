@@ -771,8 +771,9 @@ extension SelfCheck {
     /// Copy Terminal Setup copies the lines for bash and for fish. Open Terminal starts the
     /// terminal it finds, a stand-in here that writes down how it was started, with your shell
     /// through `env` and the variables, and the session's environment without the proxy
-    /// variables, or `SWIFT_BACKTRACE`, which the package's launcher sets for Reqly alone, as a
-    /// run through it shows. With no terminal, it says which ones Reqly looks for.
+    /// variables, or `SWIFT_BACKTRACE`, which the package's launcher sets for Reqly alone. Only a
+    /// run through the launcher has it, as CI's run of this part with `/usr/bin/reqly` is. With no
+    /// terminal, it says which ones Reqly looks for.
     func checkTerminal() async throws {
         let port = model.port
         let setup = TerminalSetup(port: port, certificates: terminalCertificates())
