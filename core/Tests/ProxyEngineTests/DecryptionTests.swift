@@ -400,6 +400,7 @@ func withDecryptingHarness(
     originMaximumTLSVersion: TLSVersion? = nil,
     _ body: (DecryptingHarness) async throws -> Void
 ) async throws {
+    allowEnoughOpenFiles()
     let origin = try await SecureOriginServer.start(
         http2: http2Origin, clientCertificatesFrom: clientRoot, certificateHost: originCertificateHost,
         maximumTLSVersion: originMaximumTLSVersion)

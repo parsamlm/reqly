@@ -29,6 +29,7 @@ func withHarness(
     group: any EventLoopGroup = MultiThreadedEventLoopGroup.singleton,
     _ body: (Harness) async throws -> Void
 ) async throws {
+    allowEnoughOpenFiles()
     let proxy = ProxyServer(group: group)
     let log = EventLog(proxy.events)
     let proxyPort = try await proxy.start(ProxyServer.Configuration(port: 0))
@@ -43,6 +44,31 @@ func withHarness(
     await proxy.stop()
     await origin.stop()
 }
+
+/// Lets the test run have as many files open at once as the system allows it, rather than the 1024
+/// Linux starts a program with, as systemd and Docker set it. The suite runs its tests together,
+/// each with servers and connections of its own, and has about a thousand sockets open as they
+/// start, so past 1024 a test's connection failed for too many open files, which Reqly tells the app
+/// as a server that didn't accept the connection. Each harness asks before it opens anything, and as
+/// the tests start together, the first to start raises the limit for the rest.
+func allowEnoughOpenFiles() {
+    #if os(Linux)
+        _ = openFilesAllowed
+    #endif
+}
+
+#if os(Linux)
+    /// The most files the test run may have open at once, raised to the most it may ask for.
+    private let openFilesAllowed: rlim_t = {
+        let resource = __rlimit_resource_t(RLIMIT_NOFILE.rawValue)
+        var limit = rlimit()
+        guard getrlimit(resource, &limit) == 0 else { return 0 }
+        guard limit.rlim_cur < limit.rlim_max else { return limit.rlim_cur }
+        var raised = limit
+        raised.rlim_cur = limit.rlim_max
+        return setrlimit(resource, &raised) == 0 ? raised.rlim_cur : limit.rlim_cur
+    }()
+#endif
 
 /// A port that refuses connections. Nothing listens on port 1, and the system never hands it to
 /// a test's own listener, as it might a port that was only free when it was picked.
