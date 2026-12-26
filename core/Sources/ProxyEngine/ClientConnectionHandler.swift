@@ -277,8 +277,20 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
 
     func channelWritabilityChanged(context: ChannelHandlerContext) {
         // A slow app: stop reading from the server until the app catches up.
-        _ = server?.channel?.setOption(.autoRead, value: context.channel.isWritable)
+        if let channel = server?.channel {
+            Self.setReading(channel, context.channel.isWritable)
+        }
         context.fireChannelWritabilityChanged()
+    }
+
+    /// Stops reading from `channel`, or reads from it again. An HTTP/2 stream only notes that it may read on its own,
+    /// and reads again only once asked to, so reading again asks for a read too, which a connection of its own takes
+    /// as it would have anyway.
+    private static func setReading(_ channel: any Channel, _ reads: Bool) {
+        _ = channel.setOption(.autoRead, value: reads)
+        if reads {
+            channel.read()
+        }
     }
 
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
@@ -1109,7 +1121,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     func serverWritabilityChanged(_ isWritable: Bool, from connection: ServerConnection?) {
         // A slow server: stop reading from the app until the server catches up.
         guard isCurrentServer(connection), let context else { return }
-        _ = context.channel.setOption(.autoRead, value: isWritable)
+        Self.setReading(context.channel, isWritable)
     }
 
     /// Reads from the app again, once Reqly is done with its server. Reqly stops reading from the app while
@@ -1117,7 +1129,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     /// has let go of, or one that closed, never tells it, and the app's next request would go unread.
     private func readFromAppAgain() {
         guard let context, context.channel.isActive else { return }
-        _ = context.channel.setOption(.autoRead, value: true)
+        Self.setReading(context.channel, true)
     }
 
     private func finish(_ forwarding: Forwarding, written: EventLoopFuture<Void>, context: ChannelHandlerContext) {

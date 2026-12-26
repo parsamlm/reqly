@@ -88,6 +88,42 @@ import Testing
         }
     }
 
+    /// Which way a long body goes between an app and a server.
+    enum LongBody: String, CaseIterable, Sendable {
+        /// From the server to the app.
+        case download
+        /// From the app to the server.
+        case upload
+    }
+
+    @Test(arguments: LongBody.allCases)
+    func passesALongBodyBetweenAnAppAndAServerBothOnHTTP2(_ way: LongBody) async throws {
+        // Both keep HTTP/2's first window, 64 KB a stream, so a body of a few megabytes waits on the side
+        // that takes it, and Reqly stops reading from the other side, now and then, until that one catches up.
+        try await withDecryptingHarness(http2Origin: true) { harness in
+            let multiplexer = try await harness.openSecureConnection(inside: .http2)
+            let origin = harness.origin.authority
+            let size = 4_000_000
+            // A body that stops partway never ends.
+            let response = try #require(
+                try await within(waitLimit) {
+                    switch way {
+                    case .download:
+                        try await sendOverStream(multiplexer, .GET, "/bytes?n=\(size)", authority: origin)
+                    case .upload:
+                        try await sendOverStream(
+                            multiplexer, .POST, "/hello", authority: origin, body: String(repeating: "x", count: size))
+                    }
+                })
+            #expect(response.status == 200)
+            #expect(response.data.count == (way == .download ? size : 5))
+            let events = try await harness.log.wait { $0.contains(where: \.isResponseEnd) }
+            #expect(events.compactMap(\.requestData).reduce(0) { $0 + $1.count } == (way == .upload ? size : 0))
+            #expect(events.compactMap(\.serverProtocol) == ["HTTP/2"])
+            #expect(events.compactMap(\.failure).isEmpty)
+        }
+    }
+
     @Test func keepsHTTP1ForRequestsThatSwitchProtocols() async throws {
         try await withDecryptingHarness(http2Origin: true) { harness in
             let response = try await harness.withSecureConnection(inside: .http1) { app in
