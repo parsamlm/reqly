@@ -723,6 +723,31 @@ import Testing
         case rewrittenTo204
         /// The server's response ends, and the server closes its connection a moment later.
         case serverCloses
+        /// The same, closing only its side, so the connection ends cleanly, though with the request unread.
+        case serverHalfCloses
+        /// The server's response has no length, so its body ends as the server closes its side a moment
+        /// later, and a rule holds the response whole.
+        case serverEndsItsBodyByClosing
+
+        /// What the server answers the upload with.
+        var reply: String {
+            switch self {
+            case .rewrittenTo204: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"
+            case .serverCloses, .serverHalfCloses: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+            case .serverEndsItsBodyByClosing: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nrejected"
+            }
+        }
+
+        /// The body of the response the app gets.
+        var body: String { self == .serverEndsItsBodyByClosing ? "rejected" : "" }
+
+        var steps: [Rewrite] {
+            switch self {
+            case .rewrittenTo204: [.setStatus(204)]
+            case .serverCloses, .serverHalfCloses: []
+            case .serverEndsItsBodyByClosing: [.replaceBody(.response, find: "zzz", replace: "zzz")]
+            }
+        }
     }
 
     @Test(arguments: DoneWithASlowServer.allCases)
@@ -732,17 +757,12 @@ import Testing
         // The server answers an upload as soon as it has the head, and reads none of the body, so Reqly
         // stops reading from the app until the server has taken what Reqly has for it, which it never does.
         let server = try await EarlyAnsweringServer.start(
-            answeringAnUploadWith: way == .rewrittenTo204
-                ? "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"
-                : "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
-            closingAfter: way == .serverCloses ? .milliseconds(200) : nil)
+            answeringAnUploadWith: way.reply, closingAfter: way == .rewrittenTo204 ? nil : .milliseconds(200),
+            halfClosing: way != .serverCloses)
         defer { Task { await server.stop() } }
         try await withHarness { harness in
             // Held whole, the request has all reached Reqly when it goes to the server, all at once.
-            var steps: [Rewrite] = [.replaceBody(.request, find: "zzz", replace: "zzz")]
-            if way == .rewrittenTo204 {
-                steps.append(.setStatus(204))
-            }
+            let steps: [Rewrite] = [.replaceBody(.request, find: "zzz", replace: "zzz")] + way.steps
             harness.proxy.setRules(
                 rules(Rule(name: "Held", match: RequestMatch(path: "/upload"), action: .rewrite(steps))))
             let origin = "http://127.0.0.1:\(server.port)"
@@ -753,15 +773,15 @@ import Testing
                 try await app.send(bytes: [UInt8](repeating: UInt8(ascii: "x"), count: size))
                 await app.received.wait { $0.text.contains("\r\n\r\n") }
                 try await app.send(proxyRequest("GET", origin, "/hello"))
-                return await app.received.wait { $0.text.hasSuffix("hello") }.text
+                return await app.received.wait { $0.text.hasSuffix("\r\n\r\nhello") }.text
             }
             let parts = got.components(separatedBy: "\r\n\r\n")
             let status = way == .rewrittenTo204 ? "204 No Content" : "200 OK"
             #expect(parts.first?.hasPrefix("HTTP/1.1 \(status)") == true)
-            #expect(parts.dropFirst().first?.hasPrefix("HTTP/1.1 200 OK\r\n") == true)
+            #expect(parts.dropFirst().first?.hasPrefix(way.body + "HTTP/1.1 200 OK\r\n") == true)
             #expect(parts.count == 3 && parts.last == "hello")
             let recorded = try await recordedResponses(harness.log, count: 2)
-            #expect(recorded.map(\.body) == [Data(), Data("hello".utf8)])
+            #expect(recorded.map(\.body) == [Data(way.body.utf8), Data("hello".utf8)])
         }
     }
 
@@ -1429,7 +1449,8 @@ final class CannedOriginServer: Sendable {
 
 /// A website that answers a POST with `reply` as soon as it has the request's head, as one that turns
 /// an upload down may, and then reads nothing more on that connection, which it closes after `delay`,
-/// if there is one. It answers any other request with "hello".
+/// if there is one: all of it, or with `halfClosing`, only its side, which ends the connection cleanly,
+/// and all of it a few seconds later. It answers any other request with "hello".
 final class EarlyAnsweringServer: Sendable {
     let port: Int
     private let channel: any Channel
@@ -1439,14 +1460,16 @@ final class EarlyAnsweringServer: Sendable {
         self.port = channel.localAddress!.port!
     }
 
-    static func start(answeringAnUploadWith reply: String, closingAfter delay: TimeAmount? = nil) async throws
-        -> EarlyAnsweringServer
-    {
+    static func start(
+        answeringAnUploadWith reply: String, closingAfter delay: TimeAmount? = nil, halfClosing: Bool = false
+    ) async throws -> EarlyAnsweringServer {
         let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
+            .childChannelOption(.allowRemoteHalfClosure, value: halfClosing)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
-                    try channel.pipeline.syncOperations.addHandler(Handler(reply: reply, delay: delay))
+                    try channel.pipeline.syncOperations.addHandler(
+                        Handler(reply: reply, delay: delay, halfClosing: halfClosing))
                 }
             }
             .bind(host: "127.0.0.1", port: 0)
@@ -1464,13 +1487,15 @@ final class EarlyAnsweringServer: Sendable {
 
         private let reply: String
         private let delay: TimeAmount?
+        private let halfClosing: Bool
         private var unread = ""
         /// It answered an upload, and reads no more.
         private var done = false
 
-        init(reply: String, delay: TimeAmount?) {
+        init(reply: String, delay: TimeAmount?, halfClosing: Bool) {
             self.reply = reply
             self.delay = delay
+            self.halfClosing = halfClosing
         }
 
         func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -1488,7 +1513,15 @@ final class EarlyAnsweringServer: Sendable {
                 context.writeAndFlush(wrapOutboundOut(ByteBuffer(string: reply)), promise: nil)
                 try? context.channel.syncOptions?.setOption(.autoRead, value: false)
                 if let delay {
-                    context.eventLoop.assumeIsolated().scheduleTask(in: delay) { context.close(promise: nil) }
+                    let loop = context.eventLoop.assumeIsolated()
+                    loop.scheduleTask(in: delay) {
+                        guard self.halfClosing else {
+                            context.close(promise: nil)
+                            return
+                        }
+                        context.close(mode: .output, promise: nil)
+                        loop.scheduleTask(in: .seconds(5)) { context.close(promise: nil) }
+                    }
                 }
                 return
             }
