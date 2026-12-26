@@ -102,7 +102,9 @@ final class MainWindow {
     let headerNarrows: OpaquePointer
     let sizeGoes: OpaquePointer
     private let statusDot: Widget
-    private let toasts: Widget
+    /// Its AdwToastOverlay, around its content, where its toasts show, as what needs you does
+    /// while it's the window you're in: see ``App/getAttention(_:activeWindow:)``.
+    let toasts: Widget
     /// The panes, or, in a file's window, what shows while the file opens or once it couldn't,
     /// each under a header bar of its own, as the panes' don't show meanwhile.
     private let content: Widget

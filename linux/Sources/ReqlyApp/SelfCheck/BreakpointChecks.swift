@@ -35,12 +35,15 @@ extension SelfCheck {
     /// editor with a toast's Show; Cancel Request; two held, each shown in turn, the banner saying
     /// two are held; one hidden by the search, shown at once; Continue All, with Ctrl+Alt+Return
     /// from the composer's window; Clear while held, the editor gone within 8 s, as Windows checks;
-    /// a narrow window's banner and Show; a pause said once in the live window; a toast in Rules,
-    /// Devices, a composer and the script editor, kept up while a screen reader runs, and gone as
-    /// its request goes on; and capturing stopped with a request held, as the live window hides.
-    /// GTK warns of nothing meanwhile. First, toasts that slide past one another, in a copy of
-    /// Reqly whose freed memory is poisoned, which says why it crashed, if it does, where the same
-    /// toasts later in this run would end it.
+    /// a narrow window's banner and Show; a pause said once in the live window, under About too;
+    /// Show in a toast in About over the live window, which closes About and gives the editor the
+    /// focus; in Settings with Add Reverse Proxy's editor open, which leaves Settings and what you
+    /// typed alone, and in About over Settings, which closes About only, the editor having the
+    /// focus once Settings closes; a toast in Rules, Devices, a composer and the script editor,
+    /// kept up while a screen reader runs, and gone as its request goes on; and capturing stopped
+    /// with a request held, as the live window hides. GTK warns of nothing meanwhile. First, toasts
+    /// that slide past one another, in a copy of Reqly whose freed memory is poisoned, which says
+    /// why it crashed, if it does, where the same toasts later in this run would end it.
     func checkBreakpoints() async throws {
         // Wide enough for the details beside the list, where the paused editor shows by itself.
         var width: Int32 = 0
@@ -71,6 +74,9 @@ extension SelfCheck {
                 ("Clear while held", { try await self.checkClearWhileHeld(traffic) }),
                 ("a narrow window", { try await self.checkNarrowWhileHeld(traffic) }),
                 ("said once in the live window", { try await self.checkSaidOnce(traffic) }),
+                ("Show in a toast in About", { try await self.checkShowInADialog(traffic) }),
+                ("Show in a toast in Settings", { try await self.checkShowUnderSettings(traffic, aboutOver: false) }),
+                ("Show in a toast in About over Settings", { try await self.checkShowUnderSettings(traffic) }),
                 ("held while another window is in front", { try await self.checkHeldBehind(traffic) }),
                 ("capturing stopped while held", { try await self.checkStopWhileHeld(traffic) }),
             ]
@@ -834,23 +840,27 @@ extension SelfCheck {
     /// A request that pauses while the live window is the one you're in is said once by Reqly,
     /// by its paused editor as its row is selected: not by the list's banner a moment before; nor,
     /// in a window whose details show another request over the list, by a toast there too, as the
-    /// paused editor takes that request's place. While the details over the list show another
-    /// held request's editor, a toast says it, with Show, and the list's banner, out of view, says
-    /// nothing. Two that pause together over the list are each said once: the second by its
-    /// editor, as its row takes the first's place, and the first by a toast; or, when the first's
-    /// row showed before the second paused, the first by its editor and the second by a toast,
-    /// which the note says. What's counted is what Reqly says: a screen reader may also read the
-    /// held row as it's selected, as Orca 48 and 50 do, which says where it is in the list.
+    /// paused editor takes that request's place. Under a dialog, such as About, it's said once by
+    /// its editor, which shows behind it, as the Mac's window shows it under a sheet, with no toast
+    /// and no notification. While the details over the list show another held request's editor, a
+    /// toast says it, with Show, and the list's banner, out of view, says nothing. Two that pause
+    /// together over the list are each said once: the second by its editor, as its row takes the
+    /// first's place, and the first by a toast; or, when the first's row showed before the second
+    /// paused, the first by its editor and the second by a toast, which the note says. What's
+    /// counted is what Reqly says: a screen reader may also read the held row as it's selected, as
+    /// Orca 48 and 50 do, which says where it is in the list.
     private func checkSaidOnce(_ traffic: Traffic) async throws {
         let session = try await session()
         let port = traffic.server.port
         let title = "Request paused by breakpoint “Held”"
         var toasted = false
+        var notified = false
         // Whether the editor showed the latest to pause, as they paused together.
         var editorShowsTheLatest = false
         // What screen readers hear as each of `paths` pauses in turn, each shown by its editor or
-        // said by a toast, and whether a toast showed in the live window; or, `together`, as they're
-        // sent at once, one shown by its editor, and the others said by a toast.
+        // said by a toast, and whether a toast showed in the live window, or a notification went;
+        // or, `together`, as they're sent at once, one shown by its editor, and the others said by
+        // a toast.
         func heardAsTheyPause(_ paths: [String], together: Bool = false) async throws -> [String] {
             var failure: (any Error)?
             let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 5) {
@@ -881,6 +891,7 @@ extension SelfCheck {
                     // What it says as it shows comes a moment after.
                     try? await Task.sleep(for: .milliseconds(600))
                     toasted = self.toastWords(in: self.window.window).contains(title)
+                    notified = self.app.notified.contains { $0.title == title }
                     await session.continueAllPaused()
                     for request in pending {
                         _ = try await request.value
@@ -901,6 +912,20 @@ extension SelfCheck {
         let beside = try await heardAsTheyPause(["/held/said"])
         try require(
             beside == [title] && !toasted, "as a request paused, the live window said \(beside), toasted: \(toasted)")
+        window.showAbout()
+        try await until("About to open over the live window") {
+            self.window.about.map { visibleDialog(over: self.window.window) == $0 && gtk_widget_get_mapped($0) != 0 }
+                ?? false
+        }
+        await settle()
+        let underAbout = try await heardAsTheyPause(["/held/said-under-about"])
+        adw_dialog_close(cast(window.about))
+        try await until("About to close") { self.window.about == nil }
+        await settle()
+        try require(
+            underAbout == [title] && !toasted && !notified,
+            "as a request paused under About, the live window said \(underAbout), toasted: \(toasted), notified: "
+                + "\(notified)")
 
         // The details over the list, showing a request that isn't held.
         var width: Int32 = 0
@@ -947,12 +972,222 @@ extension SelfCheck {
             "as two requests paused together with another's details over the list, the live window said \(together), "
                 + "toasted: \(toasted)")
         note(
-            "a pause in the live window, beside the list and over it: said once by Reqly, “\(title)”, by its "
-                + "editor; over another's editor, by a toast: “\(overHeld[1])”; two together over the list, one by "
+            "a pause in the live window, beside the list, under About too, and over it: said once by Reqly, "
+                + "“\(title)”, by its editor, with no toast or notification under About; over another's editor, by a "
+                + "toast: “\(overHeld[1])”; two together over the list, one by "
                 + "its editor, one by a toast: "
                 + (editorShowsTheLatest
                     ? "the second by its editor, as it took the first's place as the row to select"
                     : "the first by its editor, as its row showed before the second paused"))
+    }
+
+    // MARK: - Show in a dialog
+
+    /// Show, in a toast in About over the live window, as a request pauses while the details over
+    /// the list show another held request's editor: About closes, and the details show the paused
+    /// editor, with the keyboard's focus, rather than select the request behind About, out of the
+    /// keyboard's reach; and nothing says it again as About closes.
+    private func checkShowInADialog(_ traffic: Traffic) async throws {
+        let session = try await session()
+        let port = traffic.server.port
+        let details = window.details
+        func liveFocusIsIn(_ widget: Widget) -> Bool {
+            gtk_root_get_focus(cast(window.window)).map { window.isInside($0, widget) } ?? false
+        }
+        var width: Int32 = 0
+        var height: Int32 = 0
+        gtk_window_get_default_size(cast(window.window), &width, &height)
+        defer { gtk_window_set_default_size(cast(window.window), width, height) }
+        gtk_window_set_default_size(cast(window.window), 900, height)
+        try await until("the details to fold under the list") {
+            adw_navigation_split_view_get_collapsed(self.window.inner) != 0
+        }
+        gtk_window_present(cast(window.window))
+        try FakeInput.focus(window.window)
+        try await until("the live window in front") { gtk_window_is_active(cast(self.window.window)) != 0 }
+        // Another request's details over the list, and About over them, before anything pauses, as
+        // the apps wait 5 s at most for their answers.
+        let other = try await newestRequest(session) { $0.state.isFinished }
+        window.list.select(id: other.id)
+        adw_navigation_split_view_set_show_content(window.inner, 1)
+        try await until("the details to show another request over the list") {
+            details.shown == other.id && gtk_widget_get_mapped(self.window.listPane) == 0
+        }
+        await settle()
+        window.showAbout()
+        try await until("About to open over the live window") {
+            self.window.about.map { visibleDialog(over: self.window.window) == $0 && gtk_widget_get_mapped($0) != 0 }
+                ?? false
+        }
+        await settle()
+        let about = try present(window.about, "About didn't open")
+        // The first shows in its editor, behind About, and the second, which pauses over it, in a
+        // toast in About.
+        let first = sending(traffic.client, "http://127.0.0.1:\(port)/held/show-first")
+        let held1 = try await held("the first request") { $0.edit.url.hasSuffix("/held/show-first") }
+        _ = try await liveEditor(of: held1.id)
+        let second = sending(traffic.client, "http://127.0.0.1:\(port)/held/show-second")
+        let held2 = try await held("the second request") { $0.edit.url.hasSuffix("/held/show-second") }
+        let attention = Attention(paused: held2.id, held2.edit)
+        try await until("the toast in About, with Show", seconds: 2) {
+            self.toastWords(in: about).contains(attention.title)
+                && RulesCheckKit.toastButton("Show", in: about) != nil
+        }
+        let show = try present(RulesCheckKit.toastButton("Show", in: about), "About's toast has no Show")
+        emit(raw(show), "clicked")
+        try await until("Show to close About, and give the second's editor the keyboard's focus", seconds: 3) {
+            self.window.about == nil
+                && (details.pausedEditor as? PausedEditor).map { $0.id == held2.id && liveFocusIsIn($0.widget) }
+                    ?? false
+        }
+        // Where it stays, once the window is done with About's close.
+        try? await Task.sleep(for: .milliseconds(400))
+        let editor = try await liveEditor(of: held2.id)
+        let focus = gtk_root_get_focus(cast(window.window)).map { typeName(raw($0)) } ?? "nothing"
+        let staysInEditor = liveFocusIsIn(editor.widget)
+        let saidAgain =
+            toastWords(in: window.toasts).contains(attention.title) || app.notified.contains { $0.id == attention.id }
+        await session.continueAllPaused()
+        _ = try await first.value
+        _ = try await second.value
+        adw_navigation_split_view_set_show_content(window.inner, 0)
+        await settle()
+        try require(staysInEditor, "once Show closed About, the focus went on to \(focus), out of the editor")
+        try require(!saidAgain, "as Show closed About, a toast or a notification said the request again")
+        note(
+            "Show in a toast in About, as a request paused over another's editor over the list: About closed, and "
+                + "the request's editor had the focus, with nothing said again")
+    }
+
+    /// Show, clicked, in a toast in a dialog whose closing would drop something of yours, as
+    /// Settings with Add Reverse Proxy's editor open and a server typed: Settings, its editor and
+    /// what you typed stay, with the keyboard's focus, the request shows behind it, and once you
+    /// close Settings, the request's editor has the focus. With About over Settings, `aboutOver`,
+    /// Show closes About, which drops nothing, and Settings under it stays the same way.
+    private func checkShowUnderSettings(_ traffic: Traffic, aboutOver: Bool = true) async throws {
+        let session = try await session()
+        let port = traffic.server.port
+        let details = window.details
+        func liveFocusIsIn(_ widget: Widget) -> Bool {
+            gtk_root_get_focus(cast(window.window)).map { window.isInside($0, widget) } ?? false
+        }
+        var width: Int32 = 0
+        var height: Int32 = 0
+        gtk_window_get_default_size(cast(window.window), &width, &height)
+        defer { gtk_window_set_default_size(cast(window.window), width, height) }
+        gtk_window_set_default_size(cast(window.window), 900, height)
+        try await until("the details to fold under the list") {
+            adw_navigation_split_view_get_collapsed(self.window.inner) != 0
+        }
+        gtk_window_present(cast(window.window))
+        try FakeInput.focus(window.window)
+        try await until("the live window in front") { gtk_window_is_active(cast(self.window.window)) != 0 }
+        // Another request's details over the list, and the dialogs over them, before anything
+        // pauses, as the apps wait 5 s at most for their answers.
+        let other = try await newestRequest(session) { $0.state.isFinished }
+        window.list.select(id: other.id)
+        adw_navigation_split_view_set_show_content(window.inner, 1)
+        try await until("the details to show another request over the list") {
+            details.shown == other.id && gtk_widget_get_mapped(self.window.listPane) == 0
+        }
+        await settle()
+        _ = try await openSettingsPage(ConnectionsPage.name)
+        let settings = try present(window.settings, "Settings didn't open")
+        let connections = try present(settings.connectionsPage, "Settings has no Connections page")
+        let proxies = connections.reverseRows.count
+        let typed = "http://127.0.0.1:\(port)/typed"
+        var server: Widget?
+        let dialog: Widget
+        if aboutOver {
+            window.showAbout()
+            let window = window
+            try await until("About to open over Settings") {
+                window.about.map { visibleDialog(over: window.window) == $0 && gtk_widget_get_mapped($0) != 0 } ?? false
+            }
+            await settle()
+            dialog = try present(window.about, "About didn't open")
+        } else {
+            connections.addReverseProxy()
+            let editor = try await shownEditor(connections, ReverseProxyEditor.self)
+            gtk_editable_set_text(cast(editor.serverRow), typed)
+            server = editor.serverRow
+            await settle()
+            dialog = settings.dialog
+        }
+        let tag = aboutOver ? "about-over-settings" : "settings-editor"
+        let first = sending(traffic.client, "http://127.0.0.1:\(port)/held/\(tag)-first")
+        let held1 = try await held("the first request") { $0.edit.url.hasSuffix("/held/\(tag)-first") }
+        _ = try await liveEditor(of: held1.id)
+        let second = sending(traffic.client, "http://127.0.0.1:\(port)/held/\(tag)-second")
+        let held2 = try await held("the second request") { $0.edit.url.hasSuffix("/held/\(tag)-second") }
+        let attention = Attention(paused: held2.id, held2.edit)
+        let name = aboutOver ? "About over Settings" : "Settings"
+        try await until("the toast in \(name), with Show", seconds: 2) {
+            self.toastWords(in: dialog).contains(attention.title)
+                && RulesCheckKit.toastButton("Show", in: dialog) != nil
+        }
+        let show = try present(RulesCheckKit.toastButton("Show", in: dialog), "the toast in \(name) has no Show")
+        // Clicked as you would, once the toast has settled, rather than as its button's signal: the
+        // click counts as yours, and a button you click may take the keyboard's focus.
+        try? await Task.sleep(for: .milliseconds(750))
+        try FakeInput.click(show)
+        if aboutOver {
+            try await until("Show to close About", seconds: 3) { self.window.about == nil }
+        }
+        // Long enough for Show to have closed Settings too, if it did.
+        try? await Task.sleep(for: .milliseconds(400))
+        let staysUp = settings.isShowing && visibleDialog(over: window.window) == settings.dialog
+        let keepsEditor = aboutOver || connections.editor != nil
+        let keepsText = server.map { SettingsSubpage.text($0) == typed } ?? true
+        let shownBehind = details.shown == held2.id && (details.pausedEditor as? PausedEditor)?.id == held2.id
+        let focusInSettings = hasFocus(inside: settings.dialog)
+        // As you close Settings, which drops the editor.
+        if settings.isShowing {
+            adw_dialog_close(cast(settings.dialog))
+        }
+        var focused = false
+        do {
+            try await until("the second's editor to have the keyboard's focus once Settings closed", seconds: 3) {
+                focused =
+                    !settings.isShowing
+                    && (details.pausedEditor as? PausedEditor).map { $0.id == held2.id && liveFocusIsIn($0.widget) }
+                        ?? false
+                return focused
+            }
+        } catch {
+            focused = false
+        }
+        // Where it stays, once the window is done with Settings' close.
+        try? await Task.sleep(for: .milliseconds(400))
+        let focus = gtk_root_get_focus(cast(window.window)).map { typeName(raw($0)) } ?? "nothing"
+        let staysInEditor =
+            (details.pausedEditor as? PausedEditor).map { $0.id == held2.id && liveFocusIsIn($0.widget) } ?? false
+        let saidAgain =
+            toastWords(in: window.toasts).contains(attention.title)
+            || toastWords(in: settings.dialog).contains(attention.title)
+            || app.notified.contains { $0.id == attention.id }
+        let added = connections.reverseRows.count - proxies
+        await session.continueAllPaused()
+        _ = try await first.value
+        _ = try await second.value
+        adw_navigation_split_view_set_show_content(window.inner, 0)
+        await settle()
+        try require(staysUp, "Show in \(name) closed Settings, or left another dialog over the window")
+        try require(keepsEditor, "Show in Settings closed Add Reverse Proxy's editor")
+        try require(keepsText, "Show in Settings changed the server typed in Add Reverse Proxy's editor")
+        try require(added == 0, "Show in Settings added \(added) reverse proxies")
+        try require(focusInSettings, "Show in \(name) took the keyboard's focus out of Settings, which stayed")
+        try require(shownBehind, "Show in \(name) didn't show the second request's editor behind Settings")
+        try require(focused, "once Settings closed, the focus went to \(focus), not the second request's editor")
+        try require(staysInEditor, "once Settings closed, the focus went on to \(focus), out of the editor")
+        try require(!saidAgain, "Show in \(name), or Settings' close, said the request again")
+        note(
+            aboutOver
+                ? "Show in a toast in About over Settings: About closed, Settings stayed, with the request behind it, "
+                    + "and once Settings closed, the request's editor had the focus"
+                : "Show in a toast in Settings, with Add Reverse Proxy's editor open and a server typed: Settings, "
+                    + "the editor and the server stayed, with the request behind them, and once Settings closed, the "
+                    + "request's editor had the focus")
     }
 
     // MARK: - Behind another window

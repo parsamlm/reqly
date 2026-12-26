@@ -10,26 +10,74 @@ extension MainWindow {
     /// editor, over the list when they don't fit beside it. You asked to see it, so the editor has
     /// the keyboard's focus, beside the list too, rather than whatever had it as the window came
     /// forward or the banner went, often the sidebar's Main Menu; unless you press a key or click
-    /// in the window first.
-    func showPaused(_ id: ExchangeID) {
+    /// in the window first. `dialog`, over the window, whose toast's Show this is, closes as the
+    /// row is selected, while it's still the one that shows, as it would hide the request and keep
+    /// the keyboard from its editor, unless closing it would drop something of yours: see
+    /// ``dropsNothing(closing:)``. Selected first, the window shows the request as the dialog
+    /// closes, so nothing says it again then. A dialog Show wasn't in stays, as does one under it:
+    /// the editor has the focus once they've closed.
+    func showPaused(_ id: ExchangeID, closing dialog: WeakWidget? = nil) {
         let before = inputs
         selectHeld(id) { [weak self] selected in
             guard let self, selected else { return }
             openDetails()
+            dialog?.with { dialog in
+                if inputs == before, visibleDialog(over: window) == dialog, dropsNothing(closing: dialog) {
+                    adw_dialog_close(cast(dialog))
+                }
+            }
             focusPausedEditor(id, tries: 25, since: before)
         }
     }
 
+    /// Whether closing `dialog`, over the window, drops nothing you've done there: About, Keyboard
+    /// Shortcuts and Welcome, which only show things, and Settings, which keeps each change as you
+    /// make it, while no editor shows over its page, as Add Reverse Proxy's does, which would drop
+    /// what you typed, and while HTTPS isn't busy with a change Settings shows the progress and
+    /// the outcome of. Not Set Up HTTPS, whose closing drops the places you chose, stops its setup
+    /// or takes its results away, nor any other dialog.
+    private func dropsNothing(closing dialog: Widget) -> Bool {
+        if dialog == about || dialog == ShortcutsDialog.showing || dialog == WelcomeDialog.current?.dialog {
+            return true
+        }
+        if let settings, dialog == settings.dialog {
+            return settings.connectionsPage?.editor == nil && !model.https.isWorking
+        }
+        return false
+    }
+
     /// Gives `id`'s paused editor the keyboard's focus once it shows, looking every 20 ms, `tries`
-    /// times more, while you've pressed no key and clicked nowhere in the window since `before`,
-    /// and no dialog shows.
+    /// times more, while you've pressed no key and clicked nowhere in the window since `before`.
+    /// While a dialog shows over the window, as one Show was in that stays, one under it, or one
+    /// over the window as a notification's click brought it forward, the editor would be out of
+    /// reach: it looks once every dialog has closed, counting only what you press and click from
+    /// then on.
     private func focusPausedEditor(_ id: ExchangeID, tries: Int, since before: Int) {
-        guard !isClosed, inputs == before, visibleDialog(over: window) == nil, !details.focusPausedEditor(id),
-            tries > 0
-        else { return }
+        guard !isClosed, inputs == before else { return }
+        guard visibleDialog(over: window) == nil else {
+            focusPausedEditorOnceDialogsClose(id)
+            return
+        }
+        guard !details.focusPausedEditor(id), tries > 0 else { return }
         timeout(20) { [weak self] in
             self?.focusPausedEditor(id, tries: tries - 1, since: before)
             return false
+        }
+    }
+
+    /// focusPausedEditor(_:tries:since:) once the window's dialogs have all closed, and
+    /// libadwaita has given the focus back to what had it before they showed.
+    private func focusPausedEditorOnceDialogsClose(_ id: ExchangeID) {
+        let window = window
+        let handler = HandlerID()
+        handler.id = connect(raw(window), "notify::visible-dialog") { [weak self] in
+            guard let self, visibleDialog(over: window) == nil else { return }
+            g_signal_handler_disconnect(raw(window), handler.id)
+            let since = inputs
+            idle { [weak self] in
+                self?.focusPausedEditor(id, tries: 25, since: since)
+                return false
+            }
         }
     }
 
@@ -121,4 +169,9 @@ extension MainWindow {
             self?.showPaused(id)
         }
     }
+}
+
+/// A signal handler's ID, which its own closure disconnects it by.
+private final class HandlerID {
+    var id: UInt = 0
 }

@@ -802,8 +802,12 @@ extension SelfCheck {
     /// Getting your attention, as a breakpoint holds a request: with no Reqly window active, a
     /// notification, which a test run writes to its log, as GLib warns of a real one with no
     /// notification server, as a copy of Reqly finds; with the live window active, nothing more, as
-    /// it shows the request itself; with a file's window active, a toast there, with Show; and with
-    /// a window active that has no toast overlay, a notification, rather than nothing.
+    /// it shows the request itself, with About over it too; with a file's window active, a toast
+    /// there, with Show; and with a window active that has no toast overlay, a notification, rather
+    /// than nothing. With a dialog over the live window's details over its list, or over a file's
+    /// window, as About and Keyboard Shortcuts, the toast is in the dialog, and in the window once
+    /// it closes, or a notification says it where the dialog has no toasts, as Export as HAR… has
+    /// none: never a toast under it.
     private func checkAttention(_ window: MainWindow) async throws {
         let probe = try await runInCopy(["notification-probe"], options: [], seconds: 45)
         for line in probe where !line.hasSuffix("parts passed") {
@@ -839,11 +843,28 @@ extension SelfCheck {
             DetailsBlocks.lastToastWords == attention.title,
             "the live window's toast says \(DetailsBlocks.lastToastWords ?? "nothing"), not \(attention.title)")
         await settle()
+        var underDialogs: [String] = []
+        let overTheList = "the live window, its details over its list"
+        underDialogs.append(
+            try await checkAttention(attention, in: window, overTheList, under: "About") {
+                window.showAbout()
+                return window.about
+            })
         adw_navigation_split_view_set_show_content(window.inner, 0)
         try await until("the list to show again") { gtk_widget_get_mapped(window.listPane) != 0 }
         await settle()
         let back = app.getAttention(attention, activeWindow: window.window)
         try require(back == .nothing, "with the live window's list back, the way was \(back)")
+        // Under a dialog too, as the Mac's window under a sheet: what needs you shows behind it.
+        window.showAbout()
+        try await until("About to open over the live window") {
+            window.about.map { visibleDialog(over: window.window) == $0 } ?? false
+        }
+        await settle()
+        let underAbout = app.getAttention(attention, activeWindow: window.window)
+        adw_dialog_close(cast(window.about))
+        try await until("About to close") { window.about == nil }
+        try require(underAbout == .nothing, "with About over the live window's list, the way was \(underAbout)")
         gtk_window_set_default_size(cast(window.window), width, height)
         await settle()
         app.open([try Self.macSession()])
@@ -854,6 +875,22 @@ extension SelfCheck {
         try require(
             DetailsBlocks.lastToastWords == attention.title,
             "the toast says \(DetailsBlocks.lastToastWords ?? "nothing"), not \(attention.title)")
+        await settle()
+        underDialogs.append(
+            try await checkAttention(attention, in: file, "a file's window", under: "Keyboard Shortcuts") {
+                ShortcutsDialog.present(over: file.window)
+                return ShortcutsDialog.showing
+            })
+        underDialogs.append(
+            try await checkAttention(attention, in: file, "a file's window", under: "About") {
+                file.showAbout()
+                return file.about
+            })
+        // One with no toasts with every libadwaita, where a notification says it.
+        underDialogs.append(
+            try await checkAttention(attention, in: file, "a file's window", under: "Export as HAR…") {
+                try await self.openExportDialog(file).dialog
+            })
         let bare = gtk_window_new()!
         let (elsewhere, elsewhereLines) = try await standardError { app.getAttention(attention, activeWindow: bare) }
         gtk_window_destroy(cast(bare))
@@ -862,12 +899,70 @@ extension SelfCheck {
             "with a window active that has no toast overlay, the way was \(elsewhere), and Reqly wrote "
                 + "\(elsewhereLines)")
         note(
-            "attention: no window active, the log's “\(logged)”; the live window, nothing, or a toast with its "
-                + "details over its list; a file's, a toast; one with no toast overlay, a notification")
+            "attention: no window active, the log's “\(logged)”; the live window, nothing, also under About, or a "
+                + "toast with its details over its list; a file's, a toast; one with no toast overlay, a notification; "
+                + underDialogs.joined(separator: "; "))
         await settle()
         app.closeWindow(file)
         try await until("the file's window to close") { app.fileWindows.isEmpty }
         await settle()
+    }
+
+    /// Gets your attention for `attention`, made up, while `window`, called `name`, is the window
+    /// you're in, with the dialog `open` shows over it, called `dialogName`: a toast with Show in
+    /// the dialog, which has the keyboard, where it has toasts of its own, as a preferences dialog
+    /// and About do, and none under it, in the window's toast overlay; and once the dialog closes,
+    /// the toast in the window, as it was still up. A notification where the dialog has no toasts,
+    /// with no toast under it either. Says which.
+    private func checkAttention(
+        _ attention: Attention, in window: MainWindow, _ name: String, under dialogName: String,
+        open: () async throws -> Widget?
+    ) async throws -> String {
+        let title = attention.title
+        gtk_window_present(cast(window.window))
+        try FakeInput.focus(window.window)
+        try await until("\(name) in front") { gtk_window_is_active(cast(window.window)) != 0 }
+        // Without the toast before, which may still be going.
+        if let toast = app.attentionToasts[attention.id] {
+            DetailsBlocks.dismiss(toast)
+        }
+        try await until("the toast before to go from \(name)", seconds: 5) {
+            !self.toastWords(in: window.window).contains(title)
+        }
+        app.notified.removeAll { $0 == attention }
+        let dialog = try present(try await open(), "\(dialogName) didn't open over \(name)")
+        try await until("\(dialogName) to show over \(name)", seconds: 5) {
+            visibleDialog(over: window.window) == dialog && gtk_widget_get_mapped(dialog) != 0
+        }
+        await settle(window.window)
+        let hasToasts =
+            g_type_check_instance_is_a(cast(dialog), adw_preferences_dialog_get_type()) != 0
+            || allWidgets(under: dialog).contains { typeName(raw($0)) == "AdwToastOverlay" }
+        let way = app.getAttention(attention, activeWindow: window.window)
+        let said: String
+        if hasToasts {
+            try require(way == .toast, "with \(dialogName) over \(name), the way was \(way)")
+            try await until("the toast in \(dialogName) over \(name)", seconds: 2) {
+                self.toastWords(in: dialog).contains(title) && RulesCheckKit.toastButton("Show", in: dialog) != nil
+            }
+            said = "\(dialogName) over \(name): a toast in it"
+        } else {
+            try require(
+                way == .notification && app.notified.contains(attention),
+                "with \(dialogName), which has no toasts, over \(name), the way was \(way)")
+            said = "\(dialogName) over \(name): a notification, as it has no toasts"
+        }
+        try require(
+            !toastWords(in: window.toasts).contains(title),
+            "with \(dialogName) over \(name), the toast is in \(name), under the dialog")
+        adw_dialog_close(cast(dialog))
+        try await until("\(dialogName) over \(name) to close") { visibleDialog(over: window.window) == nil }
+        guard hasToasts else { return said }
+        try await until("the toast in \(name) once \(dialogName) closed", seconds: 2) {
+            self.toastWords(in: window.toasts).filter { $0 == title }.count == 1
+                && RulesCheckKit.toastButton("Show", in: window.toasts) != nil
+        }
+        return said + ", then in the window once it closed"
     }
 
     /// A window that belongs to the live window, as Rules, Devices and composers do: not

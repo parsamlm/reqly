@@ -233,7 +233,7 @@ private final class LayoutHandler {
 }
 
 /// A widget held weakly, as GObject's weak references hold one: gone once the widget is.
-private final class WeakWidget {
+final class WeakWidget {
     private let reference = UnsafeMutablePointer<GWeakRef>.allocate(capacity: 1)
 
     init(_ widget: Widget) {
