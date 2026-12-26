@@ -5,10 +5,6 @@
 # information is split off and kept apart, with each release's build.
 reqly: unstripped-binary-or-object [usr/lib/reqly/reqly]
 
-# postrm has no set -e on purpose: each of its steps goes on when one fails, so removing Reqly never
-# stops halfway, and a failure goes to standard error.
-reqly: maintainer-script-ignores-errors [postrm]
-
 # Reqly isn't in Debian's archive, so there's no bug asking for it to close.
 reqly: initial-upload-closes-no-bugs [usr/share/doc/reqly/changelog.Debian.gz:1]
 

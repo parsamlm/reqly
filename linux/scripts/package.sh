@@ -17,8 +17,10 @@
 # splits off the program's debug information and keeps its function names, so reports name
 # functions, adds the toolchain's swift-backtrace-static as swift-backtrace beside it, takes out
 # any RUNPATH, and writes the control file from linux/packaging/control.in, with md5sums and
-# conffiles, a changelog that points to the release's page, and today's postrm. Then dpkg-deb
-# builds it, with xz, as Debian's own packages are, whatever the system's default.
+# conffiles, a changelog that points to the release's page, and the maintainer scripts: postrm,
+# and postinst from postinst.in, with the package's suite, beta when its version has a ~ and
+# stable otherwise, and its architecture, for the apt source it adds. Then dpkg-deb builds it,
+# with xz, as Debian's own packages are, whatever the system's default.
 # Run it where the program was built, as an ordinary account, never root: it takes the backtracer
 # from the toolchain the swift on PATH belongs to, and checks that toolchain's Swift and ICU against
 # the licenses list, linux/packaging/acknowledgements.json, which the package carries, and the
@@ -240,9 +242,16 @@ wrong=$(cd "$tree" && find . -path ./DEBIAN -prune -o -type f -print | sed 's|^\
 DEP5_TRADEMARK_FILES in tools/acknowledgements.py.
 $wrong"
 
-# The control file, md5sums, conffiles and the maintainer script. Installed-Size is in KiB, as
-# dpkg-gencontrol counts it: each file rounded up to a KiB, and 1 for each folder.
+# The control file, md5sums, conffiles and the maintainer scripts. Installed-Size is in KiB, as
+# dpkg-gencontrol counts it: each file rounded up to a KiB, and 1 for each folder. postinst's
+# source names the suite the changelog does.
+sed -e "s/@SUITE@/$distribution/" -e "s/@ARCH@/$arch/" "$packaging/postinst.in" >"$tree/DEBIAN/postinst"
+! grep -n '@[A-Z_]*@' "$tree/DEBIAN/postinst" || fail "postinst.in has a field this script doesn't fill."
+chmod 0755 "$tree/DEBIAN/postinst"
 install -m 0755 "$packaging/postrm" "$tree/DEBIAN/postrm"
+for script in postinst postrm; do
+    said=$(sh -n "$tree/DEBIAN/$script" 2>&1) || fail "$script isn't a shell script sh can read: $said"
+done
 printf '/etc/apport/report-ignore/reqly\n' >"$tree/DEBIAN/conffiles"
 size=$(find "$tree" -path "$tree/DEBIAN" -prune -o -printf '%y %s\n' |
     awk '{ total += ($1 == "f") ? int(($2 + 1023) / 1024) : 1 } END { print total }')
@@ -257,7 +266,7 @@ chmod 0644 "$tree/DEBIAN/control" "$tree/DEBIAN/conffiles" "$tree/DEBIAN/md5sums
 odd=$(find "$tree" \( -type d ! -perm 0755 \) -o \( -type f ! -perm 0755 ! -perm 0644 \) -o ! -type d ! -type f)
 [[ -z $odd ]] || fail "These don't have the modes a package's files should: $odd"
 programs=$(cd "$tree" && find . -type f -perm 0755 -printf '%P\n' | LC_ALL=C sort | tr '\n' ' ')
-expected='DEBIAN/postrm usr/bin/reqly usr/lib/reqly/reqly usr/lib/reqly/swift-backtrace'
+expected='DEBIAN/postinst DEBIAN/postrm usr/bin/reqly usr/lib/reqly/reqly usr/lib/reqly/swift-backtrace'
 expected+=' usr/libexec/reqly/reqly-trust '
 [[ $programs == "$expected" ]] || fail "The programs are $programs"
 find "$tree" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
