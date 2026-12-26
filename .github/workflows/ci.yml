@@ -349,7 +349,7 @@ jobs:
           apt-get update --error-on=any
           apt-get install -y --no-install-recommends ./linux/.build/package/reqly_*.deb \
             tzdata libgl1-mesa-dri libegl1 \
-            fonts-cantarell fonts-dejavu-core adwaita-icon-theme librsvg2-common ${{ matrix.system.fonts }} \
+            fonts-cantarell fonts-dejavu-core adwaita-icon-theme ${{ matrix.system.fonts }} \
             libgtk-4-bin xvfb xauth dbus at-spi2-core python3-pyatspi libglib2.0-bin x11-utils imagemagick
 
       # Debian 13's GNOME has no Adwaita Sans package, so it's Cantarell, GNOME's font before 48.
@@ -365,13 +365,14 @@ jobs:
 
   # The package on each system Reqly for Linux supports, Ubuntu 24.04, Ubuntu 26.04 and Debian 13,
   # as apt installs it: first without Recommends, so its Depends alone must be enough for
-  # reqly --version, then, after a purge, with them. In between, the desktop file and the AppStream
-  # metainfo it installs are checked, and the launcher's Crashes folder: only its account can open
-  # it. It writes add_repository=no and checks every source first, as linux-app-elsewhere does. On
-  # Ubuntu 24.04 x64, the build's own system, lintian checks the package, failing on any error or
-  # warning its overrides don't explain, and dpkg-shlibdeps says what the programs need, each of
-  # which Depends must name or bring: a library counts when apt-cache depends, following only
-  # Depends, reaches it from the package.
+  # reqly --version, and must bring GTK's SVG loader, without which GTK 4.14 and 4.18 show no
+  # symbolic icon, Adwaita's or Reqly's own; then, after a purge, with them. In between, the desktop
+  # file and the AppStream metainfo it installs are checked, and the launcher's Crashes folder: only
+  # its account can open it. It writes add_repository=no and checks every source first, as
+  # linux-app-elsewhere does. On Ubuntu 24.04 x64, the build's own system, lintian checks the
+  # package, failing on any error or warning its overrides don't explain, and dpkg-shlibdeps says
+  # what the programs need, each of which Depends must name or bring: a library counts when
+  # apt-cache depends, following only Depends, reaches it from the package.
   linux-package:
     name: Linux package on ${{ matrix.system.name }} (${{ matrix.arch }})
     needs: linux-app-release
@@ -407,6 +408,8 @@ jobs:
           apt-get update --error-on=any
           apt-get install -y --no-install-recommends ./package/reqly_*.deb
           dpkg --verify reqly
+          ls /usr/lib/*/gdk-pixbuf-2.0/2.10.0/loaders/ | grep -q svg ||
+            { echo "::error::GTK has no SVG loader, so it shows no symbolic icons"; exit 1; }
 
       - name: Start it
         shell: bash
@@ -473,7 +476,7 @@ jobs:
         shell: bash
         run: |
           apt-get install -y ./package/reqly_*.deb
-          for recommended in librsvg2-common gsettings-desktop-schemas tzdata; do
+          for recommended in gsettings-desktop-schemas tzdata; do
             [[ $(dpkg-query -W -f='${db:Status-Abbrev}' "$recommended") == ii* ]]
           done
           runuser -u tester -- env -i HOME=/home/tester PATH=/usr/bin:/bin reqly --version

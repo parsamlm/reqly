@@ -3,8 +3,8 @@ Version: @VERSION@
 Architecture: @ARCH@
 Maintainer: Parsa <71695842+parsamlm@users.noreply.github.com>
 Installed-Size: @INSTALLED_SIZE@
-Depends: libc6 (>= 2.38), libstdc++6, libgcc-s1, libglib2.0-0t64, libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), libgtksourceview-5-0 (>= 5.12), libsecret-1-0, libsqlite3-0, zlib1g, ca-certificates, openssl, pkexec, libnss3-tools
-Recommends: librsvg2-common, gsettings-desktop-schemas, tzdata
+Depends: libc6 (>= 2.38), libstdc++6, libgcc-s1, libglib2.0-0t64, libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), libgtksourceview-5-0 (>= 5.12), libsecret-1-0, libsqlite3-0, zlib1g, ca-certificates, openssl, pkexec, libnss3-tools, librsvg2-common
+Recommends: gsettings-desktop-schemas, tzdata
 Suggests: adb, gnome-shell-extension-appindicator
 Section: net
 Priority: optional
