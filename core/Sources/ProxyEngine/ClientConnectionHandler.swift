@@ -380,7 +380,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             engine.emit(.reverseProxy(exchange, route.localAddress))
         }
         if isLoop(target.authority) {
-            reject(exchange, .loopDetected, status: .loopDetected, context: context)
+            reject(
+                exchange, .loopDetected, status: .loopDetected, answeringHead: head.method == .HEAD, context: context)
             return
         }
         var forwarding = Forwarding(
@@ -420,7 +421,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             serverHead.headers.replaceOrAdd(name: "Accept-Encoding", value: "identity")
         }
         if isLoop(destination.authority) {
-            reject(exchange, .loopDetected, status: .loopDetected, context: context)
+            reject(
+                exchange, .loopDetected, status: .loopDetected, answeringHead: forwarding.appAskedForHead,
+                context: context)
             return
         }
         forwarding.destination = destination
@@ -1136,7 +1139,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         case .send(let request):
             let (head, destination) = request.applied(to: head, destination: destination)
             if isLoop(destination.authority) {
-                reject(exchange, .loopDetected, status: .loopDetected, context: context)
+                reject(
+                    exchange, .loopDetected, status: .loopDetected, answeringHead: forwarding.appAskedForHead,
+                    context: context)
                 return
             }
             pauseOrSendRequest(head, body: request.body, to: destination, context: context)
@@ -1380,7 +1385,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             state = .closed
             context.close(promise: nil)
         } else {
-            respond(.badGateway, failure.message, context: context, close: true)
+            respond(
+                .badGateway, failure.message, context: context, close: true, answeringHead: forwarding.appAskedForHead)
         }
     }
 
@@ -1594,10 +1600,11 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         _ exchange: ExchangeID,
         _ failure: ExchangeFailure,
         status: HTTPResponseStatus,
+        answeringHead: Bool = false,
         context: ChannelHandlerContext
     ) {
         engine.emit(.failed(exchange, failure, at: Date()))
-        respond(status, failure.message, context: context, close: true)
+        respond(status, failure.message, context: context, close: true, answeringHead: answeringHead)
     }
 
     /// Answers with Reqly's setup page for devices, or the certificate it offers. These are
@@ -1636,10 +1643,11 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     }
 
     /// Answers the app itself, for a request Reqly can't or won't forward. With `exchange`, the
-    /// answer is recorded as the exchange's response.
+    /// answer is recorded as the exchange's response. An answer to HEAD is the head alone, with the
+    /// length of the message a GET gets.
     private func respond(
         _ status: HTTPResponseStatus, _ message: String, context: ChannelHandlerContext, close: Bool,
-        recordingAs exchange: ExchangeID? = nil
+        recordingAs exchange: ExchangeID? = nil, answeringHead: Bool = false
     ) {
         state = close ? .closed : .idle
         let body = ByteBuffer(string: message + "\n")
@@ -1652,11 +1660,15 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         let head = HTTPResponseHead(version: .http1_1, status: status, headers: headers)
         if let exchange {
             engine.emit(.responseHead(exchange, ResponseHead(head), at: Date()))
-            engine.emit(.responseBody(exchange, Data(body.readableBytesView)))
+            if !answeringHead {
+                engine.emit(.responseBody(exchange, Data(body.readableBytesView)))
+            }
             engine.emit(.responseEnd(exchange, at: Date()))
         }
         context.write(wrapOutboundOut(.head(head)), promise: nil)
-        context.write(wrapOutboundOut(.body(.byteBuffer(body))), promise: nil)
+        if !answeringHead {
+            context.write(wrapOutboundOut(.body(.byteBuffer(body))), promise: nil)
+        }
         let written = context.eventLoop.makePromise(of: Void.self)
         context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: written)
         if close {

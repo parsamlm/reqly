@@ -327,6 +327,32 @@ import Testing
         }
     }
 
+    @Test func answersHeadWithTheHeadAloneWhenTheServerCantBeReached() async throws {
+        try await withHarness { harness in
+            let reply = try await withRawConnection(port: harness.proxyPort) { app in
+                try await app.send(proxyRequest("HEAD", "http://127.0.0.1:\(refusingPort)", "/"))
+                return try await app.readToEnd()
+            }
+            #expect(reply.hasPrefix("HTTP/1.1 502 Bad Gateway\r\n"))
+            #expect(reply.hasSuffix("\r\n\r\n"))
+            #expect(reply.components(separatedBy: "\r\n\r\n").count == 2)
+        }
+    }
+
+    @Test func answersHeadWithTheHeadAloneWhenItWouldLoop() async throws {
+        try await withHarness { harness in
+            let port = try await freePort()
+            await harness.proxy.setReverseProxies([ReverseProxy(localPort: port, serverURL: harness.originURL)])
+            let reply = try await withRawConnection(port: harness.proxyPort) { app in
+                try await app.send(proxyRequest("HEAD", "http://127.0.0.1:\(port)", "/"))
+                return try await app.readToEnd()
+            }
+            #expect(reply.hasPrefix("HTTP/1.1 508 Loop Detected\r\n"))
+            #expect(reply.hasSuffix("\r\n\r\n"))
+            #expect(reply.components(separatedBy: "\r\n\r\n").count == 2)
+        }
+    }
+
     // MARK: - Requests Reqly sends
 
     @Test func recordsAnAnswerToAHeadReqlySendsWithNoBody() async throws {
