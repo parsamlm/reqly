@@ -398,15 +398,17 @@ def check_license(name, license, text):
         raise Problem(f"{name}'s license is no longer the {license}. Check it, then update PACKAGES.")
 
 
-def extra_text(name, missing, warnings):
-    """A license text the checkouts don't carry, if someone saved a copy in tools/licenses."""
+def extra_text(name, missing, warnings, required=False):
+    """A license text the checkouts don't carry, if someone saved a copy in tools/licenses. With `required`,
+    one that's missing stops the script, rather than leaving the list without it."""
     needed_texts.add(missing["file"])
     path = os.path.join(EXTRA_TEXTS, missing["file"])
     if os.path.exists(path):
         return {"title": missing["title"], "text": tidy(read(path))}
-    warnings.append(
-        f"{name}: {missing['why']} To add it, save it as {os.path.relpath(path, ROOT)}, from {missing['source']}"
-    )
+    where = f"{missing['why']} To add it, save it as {os.path.relpath(path, ROOT)}, from {missing['source']}"
+    if required:
+        raise Problem(f"{name}: {where}")
+    warnings.append(f"{name}: {where}")
     return None
 
 
@@ -724,8 +726,9 @@ def nuget_packages(warnings):
     return listed
 
 
-def runtimes(specs, warnings):
-    """The runtimes an app carries, from `specs`: for Windows, .NET, and Swift's, with ICU."""
+def runtimes(specs, warnings, required=False):
+    """The runtimes an app carries, from `specs`: for Windows, .NET, and Swift's, with ICU. With `required`,
+    every text must be in tools/licenses."""
     listed = []
     for spec in specs:
         notices = [{"title": spec["about"][0], "text": spec["about"][1]}] if "about" in spec else []
@@ -739,6 +742,7 @@ def runtimes(specs, warnings):
                     "source": text["source"],
                 },
                 warnings,
+                required,
             )
             for text in spec["texts"]
         ]
@@ -801,7 +805,8 @@ def linux_list(arguments, warnings):
         raise Problem("ReqlyKit and linux/ resolve different packages. Resolve both again.")
     packages = [package(identity, pin, arguments.checkouts, warnings) for identity, pin in linux_resolved.items()]
     packages += [quickjs(), brotli()]
-    packages += runtimes(LINUX_RUNTIMES, warnings)
+    # Every text of Linux's runtimes is on GitHub, so none may be missing.
+    packages += runtimes(LINUX_RUNTIMES, warnings, required=True)
     return packages
 
 
