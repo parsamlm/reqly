@@ -38,15 +38,16 @@
 # Release's fields never change: Origin and Label Reqly, Suite and Codename the suite's name,
 # Components main, Architectures amd64 arm64, Description Reqly for Linux, Acquire-By-Hash yes, and
 # no Valid-Until, so nothing has to sign it again on a timer. Only SHA256 sums. --keyring is the
-# repository's public key, as the package carries it: one main key, with the signing subkey,
-# --signing-key, whose secret part must be in $GNUPGHOME, which must be set, so a run never signs
-# with what's in your own ~/.gnupg. It signs InRelease and Release.gpg with that subkey alone, with
-# SHA-512. It stops if the subkey has ended or ends within 14 days, and warns when it ends within a
-# year and the keyring has no subkey that ends later. --passphrase-file holds the subkey's
-# passphrase, read once. --previous is the tree served now, such as a checkout of the site's
-# branch: the indexes its Release files name are carried forward by hash, as a cache may serve its
-# old InRelease for 10 minutes, and apt then asks for them by hash. Nothing else is kept between
-# runs. build then checks the tree's sums and signatures, with gpgv, and with sqv when it's there.
+# repository's public key, as the package carries it: one main key, which only certifies and
+# hasn't expired or been revoked, as package.sh asks, with the signing subkey, --signing-key, whose
+# secret part must be in $GNUPGHOME, which must be set, so a run never signs with what's in your
+# own ~/.gnupg. It signs InRelease and Release.gpg with that subkey alone, with SHA-512. It stops
+# if the subkey has ended or ends within 14 days, and warns when it ends within a year and the
+# keyring has no subkey that ends later. --passphrase-file holds the subkey's passphrase, read
+# once. --previous is the tree served now, such as a checkout of the site's branch: the indexes its
+# Release files name are carried forward by hash, as a cache may serve its old InRelease for 10
+# minutes, and apt then asks for them by hash. Nothing else is kept between runs. build then
+# checks the tree's sums and signatures, with gpgv, and with sqv when it's there.
 # list prints the releases build would take, newest first: the tag, the Debian version and its
 # suites. It downloads nothing.
 # check is for a container of a system Reqly supports, as root: apt reads the tree through a file:
@@ -255,10 +256,11 @@ chooseReleases() {
 
 # --- Keys -----------------------------------------------------------------------------------------
 
-# A keyring as the package carries it: binary, of public keys in OpenPGP's version 4, one main key,
-# as package.sh asks.
+# A keyring as the package carries it, as package.sh asks: binary, of public keys in OpenPGP's
+# version 4, and one main key, which only certifies, so it can't sign a list itself, and hasn't
+# expired or been revoked. keysOf gives a key's own uses in lowercase.
 checkKeyring() {
-    local file=$1 first tag packets keys old
+    local file=$1 first tag packets keys old gone signs
     [[ -f $file ]] || fail "There's no keyring at $file."
     first=$(od -An -tu1 -N1 "$file" | tr -d ' ')
     [[ -n $first ]] && ((first & 0x80)) || fail "$file isn't a binary OpenPGP keyring: it may be armored text."
@@ -270,6 +272,10 @@ checkKeyring() {
         if ($0 !~ /^\tversion 4,/) old++ } END { print keys + 0, old + 0 }' <<<"$packets")
     ((keys == 1)) || fail "$file has $keys main keys, not 1."
     ((old == 0)) || fail "$file has keys that aren't OpenPGP's version 4."
+    read -r gone signs < <(keysOf "$file" | awk '$1 == "pub" { if ($5 ~ /^[eri]$/) gone++; if ($3 ~ /s/) signs++ }
+        END { print gone + 0, signs + 0 }')
+    ((gone == 0)) || fail "$file's main key has expired, or has been revoked."
+    ((signs == 0)) || fail "$file's main key can sign. Reqly's main key only certifies, and its subkey signs."
 }
 
 # Whether a keyring holds this subkey, able to sign and in force.

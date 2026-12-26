@@ -281,6 +281,27 @@ refuses "an armored keyring" "isn't a binary OpenPGP keyring" env GNUPGHOME="$wo
 cat "$work/keyring.pgp" "$work/other.pgp" >"$work/two.pgp"
 refuses "a keyring with two main keys" "has 2 main keys" env GNUPGHOME="$work/gnupg" bash "$script" build \
     --folder "$A" --keyring "$work/two.pgp" --signing-key "$subkey" "$work/out"
+# A main key that can sign, and one that has expired, made as if it were 2020, each with a subkey
+# that signs, as package.sh refuses them too.
+oddKey() {
+    local home=$1 name=$2 uses=$3 end=$4 main
+    shift 4
+    install -d -m 0700 "$home"
+    local gpg=(gpg --homedir "$home" --batch --pinentry-mode loopback --passphrase '' "$@")
+    "${gpg[@]}" --quick-gen-key "$name" ed25519 "$uses" "$end" 2>/dev/null
+    main=$(gpg --homedir "$home" --batch --with-colons --list-keys | awk -F: '$1 == "fpr" && !n++ { print $10 }')
+    "${gpg[@]}" --quick-add-key "$main" ed25519 sign never 2>/dev/null
+    gpgconf --homedir "$home" --kill gpg-agent
+    gpg --homedir "$home" --batch --export >"$home.pgp"
+    gpg --homedir "$home" --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10 }' | tail -n 1
+}
+signer=$(oddKey "$work/signs" 'Main key signs <signs@reqly.invalid>' sign,cert never)
+refuses "a keyring whose main key can sign" "main key can sign" env GNUPGHOME="$work/signs" bash "$script" build \
+    --folder "$A" --keyring "$work/signs.pgp" --signing-key "$signer" "$work/out"
+signer=$(oddKey "$work/gone" 'Expired main key <gone@reqly.invalid>' cert 2020-06-01 \
+    --faked-system-time 20200101T000000)
+refuses "a keyring whose main key has expired" "main key has expired" env GNUPGHOME="$work/gone" bash "$script" \
+    build --folder "$A" --keyring "$work/gone.pgp" --signing-key "$signer" "$work/out"
 refuses "the main key as the signing key" "is the subkey's fingerprint, not the main key's" env \
     GNUPGHOME="$work/gnupg" bash "$script" build --folder "$A" --keyring "$work/keyring.pgp" --signing-key "${key[0]}" \
     "$work/out"
