@@ -502,6 +502,34 @@ def holder(line):
     return " ".join(re.sub(r"[\d,-]+", " ", line).split()).lower()
 
 
+def copyright_lines(text):
+    """The copyright statements in a text, each on one line. A statement may sit behind comment markers, as the
+    notices quoted in ICU's license do, and go on to the lines after it: ones it's inside the parentheses of,
+    ones indented further, and ones that start with "and". A sentence about copyright, such as "Copyright
+    remains Eric Young's", isn't one."""
+    rows = []
+    for line in text.split("\n"):
+        markers = re.match(r"(\s|/\*+|\*/|\*|//+|#|;)*", line).end()
+        words = " ".join(re.sub(r"\s*\*/\s*$", "", line[markers:]).split())
+        rows.append((len(line[:markers].expandtabs()), words))
+    statements = []
+    for number, (indent, statement) in enumerate(rows):
+        if not re.match(r"Copyright\b", statement) or re.match(r"Copyright [a-z]", statement):
+            continue
+        if "[yyyy]" in statement:
+            continue
+        for following, words in rows[number + 1 :]:
+            open_parenthesis = statement.count("(") > statement.count(")")
+            goes_on = open_parenthesis or following > indent or words.startswith("and ")
+            if not words or words.startswith("Copyright") or not goes_on:
+                break
+            statement = f"{statement} {words}"
+        if statement.count("(") > statement.count(")"):
+            raise Problem(f"A copyright statement doesn't close its parentheses: {statement}. Check it.")
+        statements.append(statement)
+    return statements
+
+
 def pins(path):
     with open(path, encoding="utf-8") as f:
         return {pin["identity"]: pin for pin in json.load(f)["pins"]}
@@ -955,10 +983,7 @@ def copyright_file(packages):
             for name in license_of_notice(package, spec, notice):
                 if name not in names:
                     names.append(name)
-            for line in notice["text"].split("\n"):
-                line = " ".join(line.split())
-                if line.startswith("Copyright") and "[yyyy]" not in line and line not in holders:
-                    holders.append(line)
+            holders += [line for line in copyright_lines(notice["text"]) if line not in holders]
             kept = DEP5_LICENSE_NOTICES.get(notice["title"])
             if kept:
                 licenses.setdefault(kept, []).append(notice["text"])

@@ -775,10 +775,12 @@ Copyright: Copyright 2017, 2018 The SwiftNIO Project
  Copyright (c) 2015, Intel Inc.
  Copyright (C) 2006, Network Resonance, Inc.
  Copyright (C) 2011, RTFM, Inc.
- Copyright (c) 2015-2016 the fiat-crypto authors (see
+ Copyright (c) 1998-2011 The OpenSSL Project. All rights reserved.
+ Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com)
+ Copyright (c) 2015-2016 the fiat-crypto authors (see https://github.com/mit-plv/fiat-crypto/blob/master/AUTHORS).
  Copyright (c) 2009 The Go Authors. All rights reserved.
  Copyright 2015 The Chromium Authors. All rights reserved.
- Copyright (c) 2015-2020 the fiat-crypto authors (see
+ Copyright (c) 2015-2020 the fiat-crypto authors (see https://github.com/mit-plv/fiat-crypto/blob/master/AUTHORS).
 License: Apache-2.0 and ISC and OpenSSL and Expat
 Comment: swift-nio-ssl 2.37.5, from https://github.com/apple/swift-nio-ssl, linked into usr/lib/reqly/reqly.
  .
@@ -1245,6 +1247,17 @@ Comment: Swift 6.4.1, from https://www.swift.org, linked into usr/lib/reqly/reql
 Files: usr/lib/swift_static/linux/lib_FoundationICU.a
 Copyright: Copyright © 2016-2024 Unicode, Inc.
  Copyright (c) 1995-2016 International Business Machines Corporation and others
+ Copyright (C) 2006-2008, Google Inc.
+ Copyright (c) 1999 TaBE Project.
+ Copyright (c) 1999 Pai-Hsiang Hsiao.
+ Copyright (c) 1999 Computer Systems and Communication Lab, Institute of Information Science, Academia Sinica. All rights reserved.
+ Copyright 1996 Chih-Hao Tsai @ Beckman Institute, University of Illinois
+ Copyright 2000, 2001, 2002, 2003 Nara Institute of Science and Technology. All Rights Reserved.
+ Copyright (C) 2016 and later: Unicode, Inc. and others.
+ Copyright (c) 2015 International Business Machines Corporation and others. All Rights Reserved.
+ Copyright (C) 2013 Brian Eugene Wilson, Robert Martin Campbell.
+ Copyright (c) 2014 International Business Machines Corporation and others. All Rights Reserved.
+ Copyright (c) 2013, LeRoy Benjamin Sharon
  Copyright 2006-2011, the V8 project authors. All rights reserved.
  Copyright (c) 2013-2022 Niels Lohmann
  Copyright © 2004 Scott James Remnant <scott@netsplit.com>.
