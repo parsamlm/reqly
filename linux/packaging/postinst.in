@@ -11,14 +11,23 @@
 # The source is /etc/apt/sources.list.d/reqly.sources. It's added only when /etc/default/reqly
 # doesn't say add_repository=no, Reqly hasn't added it before, which repository_added=yes there
 # says, so a source you deleted stays deleted, and no other source names apt.reqly.net, since two
-# different Signed-By files for one repository stop apt reading any source. Once it's there, a
-# later package writes it again only while it's exactly as a package of Reqly's wrote it: so a
-# beta's moves to stable when a release is installed over it, and one you changed stays as you
-# left it. Each suite's text differs in a comment as well as in its Suites line, so changing only
-# the suite, as to have betas, counts as a change. The source is written before the line that
+# different Signed-By files for one repository stop apt reading any source. In that file, a value
+# that isn't yes or no, or a line that sets one in a way postinst can't read, counts as no for
+# add_repository and as yes for repository_added: when in doubt, it doesn't add the source. Once
+# it's there, a later package writes it again only while it's exactly as a package of Reqly's wrote
+# it: so a beta's moves to stable when a release is installed over it, and one you changed stays as
+# you left it. Each suite's text differs in a comment as well as in its Suites line, so changing
+# only the suite, as to have betas, counts as a change. The source is written before the line that
 # says so, and a postinst that stopped between the two writes the line the next time, when it
 # finds the source exactly as Reqly writes it. With add_repository=no, the package never writes
 # it. postrm keeps it all on remove, and takes out what Reqly wrote on purge.
+# A source exactly as Reqly writes it, but for an Enabled: no line after it, is switched off: by
+# Ubuntu's release upgrader, which switches off every source that isn't Ubuntu's, or by you, with
+# Software & Updates, which writes the same line. So whenever postinst finds the source on, it
+# notes the system's release, by the code name /etc/os-release gives, in /var/lib/reqly/codename,
+# and it turns a source that's off back on only once the system has moved to another release
+# since. A source you switch off stays off until then; after a release upgrade, Reqly's next
+# package can't tell your line from the upgrader's, and turns it on.
 set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
@@ -29,6 +38,9 @@ carried=/usr/share/reqly/reqly-archive-keyring.pgp
 keyring=/usr/share/keyrings/reqly-archive-keyring.pgp
 source=/etc/apt/sources.list.d/reqly.sources
 settings=/etc/default/reqly
+noted=/var/lib/reqly/codename
+# The byte-order mark some editors put at the start of a file.
+bom=$(printf '\357\273\277')
 
 case ${1:-} in
     configure) ;;
@@ -39,7 +51,10 @@ case ${1:-} in
         ;;
 esac
 
-# The source Reqly writes, for a suite. Its first line is how postrm knows it's Reqly's.
+# The source Reqly writes, for a suite. Its first line is how postrm knows it's Reqly's. Computers
+# keep what an older version wrote, so once a version that writes these texts is released, they
+# stay: a later version may write a new text, but reqlys() must still take each of these as
+# Reqly's, and postrm its first line. linux/scripts/check-package-apt.sh holds them to Reqly 1.0's.
 written() {
     cat <<EOF
 # Added by Reqly's package, which keeps it up to date through apt. To stop that, delete this
@@ -66,12 +81,12 @@ Signed-By: $keyring
 EOF
 }
 
-# Whether the source is exactly as a package of Reqly's writes it, for either suite: a file, never
-# a link to somewhere else. Sets wrote to that suite.
+# Whether the source is exactly as a package of Reqly's writes it, for either suite, with the line
+# given after it, if one is: a file, never a link to somewhere else. Sets wrote to that suite.
 reqlys() {
     { [ -f "$source" ] && [ ! -L "$source" ]; } || return 1
     for wrote in stable beta; do
-        if written "$wrote" | cmp -s - "$source"; then
+        if { written "$wrote"; [ $# -eq 0 ] || echo "$1"; } | cmp -s - "$source"; then
             return 0
         fi
     done
@@ -85,11 +100,27 @@ writeSource() {
 }
 
 # A setting in /etc/default/reqly, a file of name=value lines, read rather than run: the value the
-# last line that sets it gives, without quotes around it, or blanks, a comment or a CR after it.
+# last line that sets it gives, in lowercase, without quotes around it, or blanks, a comment or a
+# CR after it, or ? when that line sets it in a way this can't read. The name may be in any case,
+# with export before it, as in a shell, and the file may start with a byte-order mark.
 setting() {
     [ -f "$settings" ] || return 0
-    value="[[:space:]]*=[[:space:]]*[\"']\{0,1\}\([^\"'#[:space:]]*\)[\"']\{0,1\}[[:space:]]*\(#.*\)\{0,1\}\$"
-    sed -n "s/^[[:space:]]*$1$value/\1/p" "$settings" | tail -n 1
+    line=$(LC_ALL=C sed -n -e "1s/^$bom//" \
+        -e "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}$1[[:space:]]*=[[:space:]]*/=/Ip" "$settings" |
+        tail -n 1)
+    [ -n "$line" ] || return 0
+    end='[[:space:]]*\(#.*\)\{0,1\}$'
+    printf '%s\n' "$line" | LC_ALL=C sed -n -e "s/^=\"\([^\"]*\)\"$end/\1/p" -e t \
+        -e "s/^='\([^']*\)'$end/\1/p" -e t -e "s/^=\([^\"'#[:space:]]*\)$end/\1/p" -e t -e 's/.*/?/p' |
+        LC_ALL=C tr '[:upper:]' '[:lower:]'
+}
+
+# Whether Reqly has added the source before, as repository_added says: when in doubt, it has.
+added() {
+    case $(setting repository_added) in
+        '' | no | false | 0 | off) return 1 ;;
+    esac
+    return 0
 }
 
 # Says Reqly has added the source, which a later package reads. A file with nothing in it, as one
@@ -112,6 +143,27 @@ EOF
     fi
 }
 
+# The system's release, by the code name /etc/os-release gives, such as noble, read rather than run.
+release() {
+    LC_ALL=C sed -n "s/^VERSION_CODENAME=[\"']\{0,1\}\([A-Za-z0-9._-]\{1,\}\)[\"']\{0,1\}[[:space:]]*\$/\1/p" \
+        /etc/os-release 2>/dev/null | tail -n 1
+}
+
+# The release noted when postinst last found the source on.
+noted() {
+    cat "$noted" 2>/dev/null || true
+}
+
+# Notes the system's release, when it isn't what's noted already.
+note() {
+    now=$(release)
+    { [ -n "$now" ] && [ "$(noted)" != "$now" ]; } || return 0
+    mkdir -p "${noted%/*}"
+    echo "$now" >"$noted.new"
+    chmod 0644 "$noted.new"
+    mv -f "$noted.new" "$noted"
+}
+
 # Whether a source apt reads, outside its comments, names this: sources.list, or a .list or
 # .sources file in sources.list.d, the files apt reads there.
 named() {
@@ -125,7 +177,7 @@ named() {
 }
 
 # Files are written beside where they go, then moved into place, so apt never reads half of one.
-trap 'rm -f "$keyring.new" "$source.new"' EXIT
+trap 'rm -f "$keyring.new" "$source.new" "$noted.new"' EXIT
 
 mkdir -p /usr/share/keyrings
 cp "$carried" "$keyring.new"
@@ -134,13 +186,17 @@ mv -f "$keyring.new" "$keyring"
 
 # A system without apt has nowhere to add it.
 [ -d /etc/apt/sources.list.d ] || exit 0
-[ "$(setting add_repository)" != no ] || exit 0
+case $(setting add_repository) in
+    '' | yes | true | 1 | on) ;;
+    *) exit 0 ;;
+esac
 
-if [ "$(setting repository_added)" != yes ]; then
+if ! added; then
     if [ -e "$source" ] || [ -L "$source" ]; then
         # Never over a file of someone else's, even one that names another address. One exactly as
-        # Reqly writes it is Reqly's, from a postinst that stopped before it said it had added it.
-        reqlys || exit 0
+        # Reqly writes it, on or off, is Reqly's, from a postinst that stopped before it said it had
+        # added it.
+        reqlys || reqlys 'Enabled: no' || exit 0
     elif named apt.reqly.net; then
         exit 0
     else
@@ -149,8 +205,16 @@ if [ "$(setting repository_added)" != yes ]; then
     record
 fi
 
-# The other suite's source, exactly as a package of Reqly's wrote it, becomes this one's.
-if reqlys && [ "$wrote" != "$suite" ]; then
-    writeSource
+if reqlys; then
+    # The other suite's source, exactly as a package of Reqly's wrote it, becomes this one's.
+    [ "$wrote" = "$suite" ] || writeSource
+    note
+elif reqlys 'Enabled: no'; then
+    # Switched off: back on only once the system has moved to another release since it was on.
+    now=$(release) was=$(noted)
+    if [ -n "$now" ] && [ -n "$was" ] && [ "$now" != "$was" ]; then
+        writeSource
+        note
+    fi
 fi
 exit 0

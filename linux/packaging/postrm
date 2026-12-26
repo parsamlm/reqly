@@ -4,13 +4,15 @@
 # account, so the computer trusts no certificate of Reqly's once Reqly is gone. apt has no window
 # to ask in, and a package doesn't touch home folders, so the copies in each account's browsers
 # and Firefox, and the keys, stay; linux/README.md says how to take those out. On remove, Reqly's
-# apt source, its key and /etc/default/reqly stay, so apt install reqly brings Reqly back. Only a
-# package's postinst brings a new key, so once the repository signs with a subkey the key that
-# stays doesn't have, apt update fails on the source until Reqly is installed again or purged. On
-# purge, what postinst wrote goes: the source only when its first line is still Reqly's;
-# /etc/default/reqly only when Reqly wrote it, and otherwise the lines in it that say Reqly added
-# the source, through a link if it's one, which stays; and the key only when no source apt reads
-# names it, so a source you set up by hand keeps working. linux/scripts/package.sh packs it.
+# apt source, its key, /etc/default/reqly and /var/lib/reqly stay, so apt install reqly brings
+# Reqly back. Only a package's postinst brings a new key, so once the repository signs with a
+# subkey the key that stays doesn't have, apt update fails on the source until Reqly is installed
+# again or purged. On purge, what postinst wrote goes: the source only when it's a file, not a
+# link, whose first line is still Reqly's; /etc/default/reqly only when Reqly wrote it, and
+# otherwise the lines in it that say Reqly added the source, through a link if it's one, which
+# stays; the key only when no source apt reads names it, so a source you set up by hand keeps
+# working; and /var/lib/reqly, where postinst notes the system's release. linux/scripts/package.sh
+# packs it.
 #   postrm remove   takes the roots out
 #   postrm purge    takes the roots out, and what postinst wrote
 #   postrm upgrade|failed-upgrade|abort-install|abort-upgrade|disappear ...
@@ -25,12 +27,19 @@ hooks=/etc/ca-certificates/update.d
 keyring=/usr/share/keyrings/reqly-archive-keyring.pgp
 source=/etc/apt/sources.list.d/reqly.sources
 settings=/etc/default/reqly
-# The first lines postinst writes in the source and in /etc/default/reqly.
+state=/var/lib/reqly
+# The first lines postinst writes in the source and in /etc/default/reqly. Computers keep what an
+# older version wrote, so once a version that writes these is released, they stay: a later version
+# that writes another first line adds it here, beside these.
 sourceHeader="# Added by Reqly's package, which keeps it up to date through apt. To stop that, delete this"
 settingsHeader="# Written by Reqly's package. repository_added=yes says it has added Reqly's apt source,"
-# A line postinst reads as repository_added=yes: with or without quotes, and with blanks, a
-# comment or a CR after it.
-recorded="^[[:space:]]*repository_added[[:space:]]*=[[:space:]]*[\"']\{0,1\}yes[\"']\{0,1\}[[:space:]]*\(#.*\)\{0,1\}\$"
+# A line that says repository_added is yes, true, 1 or on, as postinst reads it: in any case, with
+# export before it or a byte-order mark at the file's start, with or without quotes, and with
+# blanks, a comment or a CR after it. A line that sets it to anything else stays.
+bom=$(printf '\357\273\277')
+yes='\(yes\|true\|1\|on\)'
+recorded="^\($bom\)\{0,1\}[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}repository_added[[:space:]]*=[[:space:]]*"
+recorded="$recorded\(\"$yes\"\|'$yes'\|$yes\)[[:space:]]*\(#.*\)\{0,1\}\$"
 
 case ${1:-} in
     remove | purge) ;;
@@ -79,17 +88,18 @@ named() {
 roots
 [ "$1" = purge ] || exit 0
 
-if [ -f "$source" ] && [ "$(head -n 1 "$source")" = "$sourceHeader" ]; then
+if [ -f "$source" ] && [ ! -L "$source" ] && [ "$(head -n 1 "$source")" = "$sourceHeader" ]; then
     rm -f "$source"
 fi
 if [ -f "$settings" ]; then
     if [ "$(head -n 1 "$settings")" = "$settingsHeader" ]; then
         rm -f "$settings"
-    elif grep -q "$recorded" "$settings"; then
-        sed -i --follow-symlinks "/$recorded/d" "$settings"
+    elif LC_ALL=C grep -qi -- "$recorded" "$settings"; then
+        LC_ALL=C sed -i --follow-symlinks "/$recorded/Id" "$settings"
     fi
 fi
 if [ -f "$keyring" ] && ! named "$keyring"; then
     rm -f "$keyring"
 fi
+rm -rf "$state"
 exit 0
