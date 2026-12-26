@@ -4,6 +4,7 @@ import Foundation
 import LinuxDesktop
 import LinuxSystem
 import LinuxTrust
+import ReqlyBuild
 
 /// `reqly --remove-certificate`: removes Reqly's certificate for your account, with no window, for
 /// scripts or before uninstalling Reqly: from your browsers, Firefox and the computer's list,
@@ -28,8 +29,8 @@ func removeCertificateFromCommandLine(options: Options) -> Int32 {
         }
     }
     // The Reqly that's open would go on decrypting with the certificate, and could trust it again
-    // once its key had gone.
-    if ProxyGuard.isRunning() {
+    // once its key had gone. Both builds share it, so a development build that's open counts too.
+    if Build.all.contains(where: { ProxyGuard.isRunning(appName: $0.appID) }) {
         StandardError.write("Reqly is open. Quit Reqly first, then remove its certificate.\n")
         return 1
     }

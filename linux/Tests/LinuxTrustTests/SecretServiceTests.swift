@@ -1,4 +1,5 @@
 import Foundation
+import ReqlyBuild
 import Testing
 
 @testable import LinuxTrust
@@ -50,6 +51,19 @@ import Testing
             try secrets.save([:])
             #expect(try others.load() == nil)
         }
+
+        // Each build's secrets are an item of its own, so a development build never reads or
+        // replaces the package's.
+        let packages = SecretServiceKeyring(item: .secrets(for: .package), timeLimit: 20)
+        let developments = SecretServiceKeyring(item: .secrets(for: .development), timeLimit: 20)
+        try packages.save(Data("package".utf8))
+        #expect(try developments.load() == nil)
+        try developments.save(Data("development".utf8))
+        #expect(try packages.load() == Data("package".utf8))
+        #expect(try developments.load() == Data("development".utf8))
+        try developments.remove()
+        #expect(try packages.load() == Data("package".utf8))
+        try packages.remove()
 
         // Through the storage: the keyring, and no file.
         try Fixtures.withFolder { folder throws in

@@ -1,4 +1,5 @@
 import Foundation
+import ReqlyBuild
 import Synchronization
 import Testing
 
@@ -130,15 +131,21 @@ import Testing
     @Test func writesTheLoginEntry() throws {
         let folder = try TestEnvironment.folder()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let entry = LoginEntry(
-            environment: [
-                "HOME": "/home/ana", "XDG_CONFIG_HOME": folder.path, "XDG_STATE_HOME": folder.path + "/state",
-            ])
+        let environment = [
+            "HOME": "/home/ana", "XDG_CONFIG_HOME": folder.path, "XDG_STATE_HOME": folder.path + "/state",
+        ]
+        let entry = LoginEntry(environment: environment, build: .package)
         #expect(entry.file.path == folder.path + "/autostart/net.reqly.Reqly-restore-proxy.desktop")
         #expect(entry.folderNote?.path == folder.path + "/state/reqly/MadeAutostartFolder")
         #expect(
-            LoginEntry(environment: ["HOME": "/home/ana"]).file.path
+            LoginEntry(environment: ["HOME": "/home/ana"], build: .package).file.path
                 == "/home/ana/.config/autostart/net.reqly.Reqly-restore-proxy.desktop")
+        // A development build's is its own, beside the package's.
+        let development = LoginEntry(environment: environment, build: .development)
+        #expect(development.file.path == folder.path + "/autostart/net.reqly.Reqly.Devel-restore-proxy.desktop")
+        #expect(development.folderNote?.path == folder.path + "/state/reqly-devel/MadeAutostartFolder")
+        #expect(LoginEntry(environment: environment).file == (Build.current.isPackage ? entry : development).file)
+        #expect(LoginEntry.fileName == LoginEntry.fileName(for: .current))
         let restoreFile = URL(filePath: "/home/ana/.local/state/reqly/ProxyRestore.json")
         try entry.write(executable: "/usr/lib/reqly/reqly", restoreFile: restoreFile)
         #expect(
@@ -167,7 +174,7 @@ import Testing
             environment: ["HOME": folder.path, "XDG_CONFIG_HOME": folder.path + "/config"])
         let autostart = entry.file.deletingLastPathComponent()
         let restoreFile = folder.appending(path: "ProxyRestore.json")
-        #expect(entry.folderNote?.path == folder.path + "/.local/state/reqly/MadeAutostartFolder")
+        #expect(entry.folderNote?.path == folder.path + "/.local/state/\(Build.current.folderName)/MadeAutostartFolder")
 
         try entry.write(executable: "/usr/bin/reqly", restoreFile: restoreFile)
         entry.remove()
@@ -233,6 +240,19 @@ import Testing
         let didRestore = restored.load(ordering: .relaxed)
         #expect(!didRestore)
         #expect(entry.exists)
+    }
+
+    /// Each watcher's service is named after the build's app ID and Reqly's process, so a
+    /// development build's never takes the place of an installed Reqly's.
+    @Test func namesTheWatchersAfterTheBuild() {
+        #expect(ProxyGuard.watcherUnit(pid: 4242, started: 1, build: .package) == "net.reqly.Reqly-restore-4242")
+        #expect(ProxyGuard.watcherUnit(pid: 4242, started: 3, build: .package) == "net.reqly.Reqly-restore-4242-3")
+        #expect(
+            ProxyGuard.watcherUnit(pid: 4242, started: 1, build: .development) == "net.reqly.Reqly.Devel-restore-4242")
+        #expect(
+            ProxyGuard.watcherUnit(pid: 4242, started: 2, build: .development)
+                == "net.reqly.Reqly.Devel-restore-4242-2")
+        #expect(ProxyGuard.appName == Build.current.appID)
     }
 
     @Test func startsTheWatcherAsAUserService() {

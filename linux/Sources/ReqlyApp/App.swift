@@ -4,7 +4,7 @@ import CGtk
 import CGtkSource
 import Foundation
 import GtkBinding
-import LinuxDesktop
+import ReqlyBuild
 
 /// Reqly for Linux: the application, its windows and its actions.
 ///
@@ -22,7 +22,11 @@ import LinuxDesktop
 @MainActor
 final class App {
     /// The app ID: the name a running Reqly holds on the session bus, and its desktop file's name.
-    static let id = ProxyGuard.appName
+    /// It's `net.reqly.Reqly` only for the package's build, and `net.reqly.Reqly.Devel` for every
+    /// other: see ``Build``.
+    static let id = Build.current.appID
+    /// Whether this is a development build, which never checks for updates.
+    static let isDevelopmentBuild = Build.current.isDevelopment
     /// Reqly for Linux's version, as About and `--version` show it.
     static let version = "1.0.0-dev"
     /// Where Sponsor Reqly goes, as on the Mac.
@@ -138,6 +142,13 @@ final class App {
     /// The first Reqly only: its styles, its actions and the signals it quits on, then the session.
     private func startUp() {
         Styles.install(theme: options.theme)
+        // A development build's windows have libadwaita's striped header bars, as GNOME's own
+        // development builds do, so they're never taken for an installed Reqly's.
+        if Self.isDevelopmentBuild {
+            connect(application, "window-added") { (arguments: Arguments) in
+                gtk_widget_add_css_class(cast(arguments.object(1)), "devel")
+            }
+        }
         Icons.install()
         Icons.installAppIcon()
         PreviewView.clearOpened()

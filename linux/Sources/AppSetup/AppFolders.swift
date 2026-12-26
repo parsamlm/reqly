@@ -1,11 +1,13 @@
 import CoreInterface
 import Foundation
 import LinuxSystem
+import ReqlyBuild
 
 /// Where this run keeps each of its files: where the command line puts them, or else as the XDG
 /// base directories say, through ``LinuxFolders``. Your settings and the other files Windows keeps
 /// beside them go in `~/.config/reqly`, live sessions in `~/.local/state/reqly/Sessions`, and the
-/// certificate and the secrets in `~/.local/share/reqly` when there's no keyring for them.
+/// certificate and the secrets in `~/.local/share/reqly` when there's no keyring for them. A
+/// development build keeps all but the certificate in `reqly-devel` folders instead.
 public struct AppFolders: Sendable {
     /// Your settings for Reqly, ``AppSettings``.
     public var settingsFile: URL
@@ -35,12 +37,15 @@ public struct AppFolders: Sendable {
     /// Whether the command line named the sessions folder, which may then be a folder of yours.
     private let namesSessionsFolder: Bool
 
-    /// The files for a run with `options`, in the folders `environment` names, such as the
-    /// process's own. A stand-in for your proxy settings keeps its restore file beside it, such
+    /// The files for a run with `options`, in `build`'s folders that `environment` names, such as
+    /// the process's own. A stand-in for your proxy settings keeps its restore file beside it, such
     /// as `ProxySettings-Restore.json` for `ProxySettings.json`, unless the command line names
     /// one: a test run never touches the restore file of the Reqly you use, which runs beside it.
-    public init(options: Options, environment: [String: String] = ProcessInfo.processInfo.environment) {
-        let linux = LinuxFolders(environment: environment)
+    public init(
+        options: Options, environment: [String: String] = ProcessInfo.processInfo.environment,
+        build: Build = .current
+    ) {
+        let linux = LinuxFolders(environment: environment, build: build)
         func file(_ option: String?, _ fallback: URL) -> URL {
             option.map { URL(filePath: $0) } ?? fallback
         }
