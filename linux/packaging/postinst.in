@@ -11,16 +11,18 @@
 # The source is /etc/apt/sources.list.d/reqly.sources. It's added only when /etc/default/reqly
 # doesn't say add_repository=no, Reqly hasn't added it before, which repository_added=yes there
 # says, so a source you deleted stays deleted, and no other source names apt.reqly.net, since two
-# different Signed-By files for one repository stop apt reading any source. In that file, a value
-# that isn't yes or no, or a line that sets one in a way postinst can't read, counts as no for
-# add_repository and as yes for repository_added: when in doubt, it doesn't add the source. Once
-# it's there, a later package writes it again only while it's exactly as a package of Reqly's wrote
-# it: so a beta's moves to stable when a release is installed over it, and one you changed stays as
-# you left it. Each suite's text differs in a comment as well as in its Suites line, so changing
-# only the suite, as to have betas, counts as a change. The source is written before the line that
-# says so, and a postinst that stopped between the two writes the line the next time, when it
-# finds the source exactly as Reqly writes it. With add_repository=no, the package never writes
-# it. postrm keeps it all on remove, and takes out what Reqly wrote on purge.
+# different Signed-By files for one repository stop apt reading any source. In that file,
+# add_repository adds the source only when it's yes, true, 1, on or empty, or isn't set, and
+# repository_added counts as not yet added only when it's no, false, 0, off or empty, or isn't set,
+# in capitals or not. Any other value, or a line that sets one in a way postinst can't read, counts
+# as no for add_repository and as yes for repository_added: when in doubt, it doesn't add the
+# source. Once it's there, a later package writes it again only while it's exactly as a package of
+# Reqly's wrote it: so a beta's moves to stable when a release is installed over it, and one you
+# changed stays as you left it. Each suite's text differs in a comment as well as in its Suites
+# line, so changing only the suite, as to have betas, counts as a change. The source is written
+# before the line that says so, and a postinst that stopped between the two writes the line the
+# next time, when it finds the source exactly as Reqly writes it. With add_repository=no, the
+# package never writes it. postrm keeps it all on remove, and takes out what Reqly wrote on purge.
 # A source exactly as Reqly writes it, but for an Enabled: no line after it, is switched off: by
 # Ubuntu's release upgrader, which switches off every source that isn't Ubuntu's, or by you, with
 # Software & Updates, which writes the same line. So whenever postinst finds the source on, it
