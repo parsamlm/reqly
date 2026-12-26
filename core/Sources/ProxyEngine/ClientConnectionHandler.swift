@@ -317,6 +317,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 releaseHeldRequest(body, context: context)
             } else {
                 sendEnd(trailers, for: forwarding.exchange, context: context)
+                // The server may have answered while the app was sending, with a response the app gets no
+                // body of, whose body is still coming.
+                endWithoutTheServersBody(context: context)
             }
         case (.tunnelRequested(let exchange, let authority), .end):
             engine.emit(.requestEnd(exchange, at: Date()))

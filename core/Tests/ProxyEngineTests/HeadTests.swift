@@ -341,6 +341,42 @@ import Testing
         }
     }
 
+    @Test func endsTheResponseWithTheRequestWhenTheServersBodyDoesntEnd() async throws {
+        // The server answers an upload as soon as it has the head, with a body that never ends, and a rule
+        // gives its response the status 204, so the app's response is whole at its head while the app is
+        // still sending.
+        let server = try await CannedOriginServer.start { method, path in
+            switch (method, path) {
+            case ("POST", "/upload"):
+                ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n", false)
+            default:
+                ("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", false)
+            }
+        }
+        defer { Task { await server.stop() } }
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(Rule(name: "No body", match: RequestMatch(path: "/upload"), action: .rewrite([.setStatus(204)]))))
+            let origin = "http://127.0.0.1:\(server.port)"
+            // Once the request ends, so does the exchange, and the app's next request gets its response.
+            let got = try await withCollectingConnection(port: harness.proxyPort) { app in
+                try await app.send(proxyRequest("POST", origin, "/upload", headers: "Content-Length: 10\r\n") + "12345")
+                await app.received.wait { $0.text.contains("\r\n\r\n") }
+                try await app.send("67890")
+                try await app.send(proxyRequest("GET", origin, "/hello"))
+                return await app.received.wait { $0.text.hasSuffix("hello") }.text
+            }
+            let parts = got.components(separatedBy: "\r\n\r\n")
+            #expect(parts.first == "HTTP/1.1 204 No Content")
+            #expect(parts.dropFirst().first?.hasPrefix("HTTP/1.1 200 OK\r\n") == true)
+            #expect(parts.count == 3 && parts.last == "hello")
+            let recorded = try await recordedResponses(harness.log, count: 2)
+            #expect(recorded.map(\.body) == [Data(), Data("hello".utf8)])
+            #expect(harness.log.events.compactMap(\.requestData).reduce(Data(), +) == Data("1234567890".utf8))
+            #expect(harness.log.events.compactMap(\.failure).isEmpty)
+        }
+    }
+
     @Test(arguments: BodyTheAppDoesntGet.allCases)
     func endsTheStreamAtItsHeadWhenTheServersBodyDoesntEnd(_ way: BodyTheAppDoesntGet) async throws {
         let server = try await Self.startEndlessServer()
