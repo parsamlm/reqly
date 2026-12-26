@@ -44,8 +44,11 @@ extension SelfCheck {
     /// having the focus once the question closes; a toast in Rules, Devices, a composer and the
     /// script editor, kept up while a screen reader runs, and gone as its request goes on; and
     /// capturing stopped with a request held, as the live window hides. GTK warns of nothing
-    /// meanwhile. First, toasts that slide past one another, in a copy of Reqly whose freed memory
-    /// is poisoned, which says why it crashed, if it does, where the same toasts later in this run
+    /// meanwhile, but for its known complaint as Settings, which Reqly keeps, opens again after
+    /// another window was the one you're in and a screen reader read Reqly's windows, as before
+    /// About over Settings. First, toasts that slide past one another, in a copy of Reqly whose
+    /// freed memory is poisoned, which says why it crashed, if it does, where the same toasts later
+    /// in this run
     /// would end it.
     func checkBreakpoints() async throws {
         // Wide enough for the details beside the list, where the paused editor shows by itself.
@@ -63,6 +66,11 @@ extension SelfCheck {
         try await startWithNoRules()
         let traffic = try await startTraffic()
         defer { traffic.server.stop() }
+        // When the step that opens Settings opened it, by the clock GLib's messages give: GTK
+        // complains as Settings, which Reqly keeps, opens again after another window was the one
+        // you're in and a screen reader read Reqly's windows, as parts before this one have it in
+        // the whole self-check, and as About over Settings' step has it.
+        var settingsOpened: ClosedRange<String>?
         do {
             let steps: [(String, () async throws -> Void)] = [
                 ("toasts that slide, in a copy", { try await self.checkToastSlidesInACopy() }),
@@ -78,21 +86,25 @@ extension SelfCheck {
                 ("a narrow window", { try await self.checkNarrowWhileHeld(traffic) }),
                 ("said once in the live window", { try await self.checkSaidOnce(traffic) }),
                 ("Show in a toast in About", { try await self.checkShowInADialog(traffic) }),
-                ("Show in a toast in Settings", { try await self.checkShowUnderSettings(traffic, holding: .editor) }),
+                (
+                    "Show in a toast in Settings",
+                    { settingsOpened = try await self.checkShowUnderSettings(traffic, holding: .editor) }
+                ),
                 (
                     "Show in a toast in Settings, with what a removal left",
-                    { try await self.checkShowUnderSettings(traffic, holding: .whatsLeft) }
+                    { settingsOpened = try await self.checkShowUnderSettings(traffic, holding: .whatsLeft) }
                 ),
                 (
                     "Show in a toast in About over Settings",
-                    { try await self.checkShowUnderSettings(traffic, holding: .aboutOver) }
+                    { settingsOpened = try await self.checkShowUnderSettings(traffic, holding: .aboutOver) }
                 ),
                 ("a notification's click under Rename…", { try await self.checkClickUnderRename(traffic) }),
                 ("held while another window is in front", { try await self.checkHeldBehind(traffic) }),
                 ("capturing stopped while held", { try await self.checkStopWhileHeld(traffic) }),
             ]
             for (name, step) in steps {
-                try await withoutGTKWarnings(name, step)
+                settingsOpened = nil
+                try await withoutGTKWarnings(name, settingsOpened: { settingsOpened }, step)
             }
         } catch {
             if let session = model.session {
@@ -1088,9 +1100,13 @@ extension SelfCheck {
     /// opens again: Settings and what it holds stay, with the keyboard's focus, the request shows
     /// behind it, and once you close Settings, the request's editor has the focus. With About over
     /// Settings, `.aboutOver`, Show closes About, which drops nothing, and Settings under it stays
-    /// the same way. The editor is held for the whole step, with its rows, which a Show that closed
-    /// Settings would free as it took the editor away.
-    private func checkShowUnderSettings(_ traffic: Traffic, holding: SettingsHolds) async throws {
+    /// the same way, Settings opening again after a composer was the window you're in and a screen
+    /// reader read Reqly's windows, as under Orca. The editor is held for the whole step, with its
+    /// rows, which a Show that closed Settings would free as it took the editor away. Gives when
+    /// Settings opened, by the clock GLib's messages give.
+    private func checkShowUnderSettings(_ traffic: Traffic, holding: SettingsHolds) async throws
+        -> ClosedRange<String>?
+    {
         let session = try await session()
         let port = traffic.server.port
         let details = window.details
@@ -1105,6 +1121,16 @@ extension SelfCheck {
         try await until("the details to fold under the list") {
             adw_navigation_split_view_get_collapsed(self.window.inner) != 0
         }
+        if holding == .aboutOver {
+            // Another of Reqly's windows the one you're in, and a screen reader reading Reqly's
+            // windows once you're back, as parts before this one do in the whole self-check, and
+            // as Orca does: then GTK complains as Settings opens again, which the step lets pass.
+            let composer = try await openComposer(RequestDraft(url: "https://"))
+            defer { destroy(composer) }
+            try FakeInput.focus(composer.window)
+            try await until("the composer in front") { gtk_window_is_active(cast(composer.window)) != 0 }
+            try await close(composer)
+        }
         gtk_window_present(cast(window.window))
         try FakeInput.focus(window.window)
         try await until("the live window in front") { gtk_window_is_active(cast(self.window.window)) != 0 }
@@ -1117,7 +1143,13 @@ extension SelfCheck {
             details.shown == other.id && gtk_widget_get_mapped(self.window.listPane) == 0
         }
         await settle()
+        if holding == .aboutOver {
+            _ = try await AccessibilityTree.read()
+        }
+        let start = Self.time()
         _ = try await openSettingsPage(holding == .whatsLeft ? "https" : ConnectionsPage.name)
+        // None if it went past midnight, where the times start again.
+        let opening = start.flatMap { start in Self.time().flatMap { start <= $0 ? start...$0 : nil } }
         let settings = try present(window.settings, "Settings didn't open")
         let connections = try present(settings.connectionsPage, "Settings has no Connections page")
         let httpsPage = try present(settings.httpsPage, "Settings has no HTTPS page")
@@ -1239,6 +1271,7 @@ extension SelfCheck {
                     + "and once Settings closed, the request's editor had the focus"
             }
         note(summary)
+        return opening
     }
 
     /// A notification's click while Rename… asks for a device's name over the live window, as a
