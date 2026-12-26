@@ -138,11 +138,23 @@ public struct ProxyGuard: Sendable {
         }
         if arguments.count == 2, arguments[0] == loginArgument {
             let restoreFile = URL(filePath: arguments[1])
-            return restoreAtLogin(restoreFile: restoreFile, loginEntry: LoginEntry()) {
+            // Run by hand, it may be given the other build's restore file: that build's Reqly is
+            // the one to wait for, and its login entry the one to remove.
+            let build = build(ofRestoreFile: restoreFile)
+            let loginEntry = LoginEntry(build: build)
+            return restoreAtLogin(restoreFile: restoreFile, loginEntry: loginEntry, appName: build.appID) {
                 try UserProxySwitch.restoreLeftBehind(settings: DesktopProxyStore(), restoreFile: restoreFile)
             }
         }
         return nil
+    }
+
+    /// The build a restore file is for, by the folder it's in, as each build keeps its state in a
+    /// folder named after it: a development build's `reqly-devel`, or the package's `reqly`. Any
+    /// other folder's, such as a test run's, is this program's build's.
+    public static func build(ofRestoreFile restoreFile: URL) -> Build {
+        let folder = restoreFile.absoluteURL.deletingLastPathComponent().lastPathComponent
+        return Build.all.first { $0.folderName == folder } ?? .current
     }
 
     /// The watcher: waits for Reqly, process `pid`, to end, then puts your settings back with
@@ -190,8 +202,8 @@ public struct ProxyGuard: Sendable {
         }
     }
 
-    /// The login entry's run: unless Reqly is running, which keeps it, puts your settings back,
-    /// with `restore` in the tests, then removes the entry.
+    /// The login entry's run: unless the Reqly that holds `appName` is running, which keeps it,
+    /// puts your settings back, with `restore` in the tests, then removes the entry.
     static func restoreAtLogin(
         restoreFile: URL, loginEntry: LoginEntry, appName: String = appName, restore: () throws -> Bool
     ) -> Int32 {

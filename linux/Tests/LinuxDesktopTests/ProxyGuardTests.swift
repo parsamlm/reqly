@@ -242,6 +242,25 @@ import Testing
         #expect(entry.exists)
     }
 
+    /// A restore file is the build's whose folder it's in, so `--restore-proxy` run by hand with
+    /// the other build's file waits for that build's Reqly and removes that build's login entry.
+    /// A file elsewhere, such as a test run's, is this build's.
+    @Test func takesTheBuildFromTheRestoreFilesFolder() {
+        for (path, build) in [
+            ("/home/ana/.local/state/reqly/ProxyRestore.json", Build.package),
+            ("/home/ana/.local/state/reqly-devel/ProxyRestore.json", .development),
+            ("/s/reqly-devel/ProxyRestore.json", .development),
+            ("/tmp/reqly-test/ProxyRestore.json", .current),
+            ("/tmp/ProxySettings-Restore.json", .current),
+        ] {
+            #expect(ProxyGuard.build(ofRestoreFile: URL(filePath: path)) == build, "\(path)")
+        }
+        let folder = FileManager.default.currentDirectoryPath
+        #expect(
+            ProxyGuard.build(ofRestoreFile: URL(filePath: "ProxyRestore.json"))
+                == ProxyGuard.build(ofRestoreFile: URL(filePath: folder + "/ProxyRestore.json")))
+    }
+
     /// Each watcher's service is named after the build's app ID and Reqly's process, so a
     /// development build's never takes the place of an installed Reqly's.
     @Test func namesTheWatchersAfterTheBuild() {
