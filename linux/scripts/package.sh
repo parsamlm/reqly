@@ -6,7 +6,7 @@
 #       -Xswiftc -DREQLY_PACKAGE --disable-local-rpath
 # It's refused unless the second line of its --version is exactly "App ID: net.reqly.Reqly".
 # <version> is the package's Debian version: 1.0.0-1 for Reqly 1.0.0, 1.0.0~beta.1-1 for
-# 1.0.0-beta.1, and CI's 1.0.0~ci<run>-1, which sort before them. <arch> is amd64 or arm64, the
+# 1.0.0-beta.1, and CI's 1.0.0~~ci<run>-1, which sorts before both. <arch> is amd64 or arm64, the
 # program's. <keyring> is the apt repository's public key, as a binary OpenPGP keyring, which the
 # package carries as /usr/share/reqly/reqly-archive-keyring.pgp; armored text, or a keyring with a
 # secret key in it, is refused. <out-dir> gets reqly_<version>_<arch>.deb, and beside it
@@ -156,9 +156,11 @@ install -d -m 0755 "$tree/usr/share/man/man1"
 gzip -9n <"$packaging/reqly.1" >"$tree/usr/share/man/man1/reqly.1.gz"
 chmod 0644 "$tree/usr/share/man/man1/reqly.1.gz"
 # The changelog every package has: one entry, for this version, pointing to its release's page,
-# where the notes are. A beta's Debian version has a ~ where its app version has a -.
+# where the notes are. A beta's Debian version has a ~ where its app version has a -, and CI's
+# has two.
 upstream=${version%-*}
-app=${upstream/\~/-}
+app=${upstream/\~\~/\~}
+app=${app/\~/-}
 maintainer=$(sed -n 's/^Maintainer: //p' "$packaging/control.in")
 distribution=stable
 [[ $upstream != *~* ]] || distribution=beta

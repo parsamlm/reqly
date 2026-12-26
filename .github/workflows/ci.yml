@@ -220,8 +220,9 @@ jobs:
   # -DREQLY_PACKAGE, so it's net.reqly.Reqly, as no other build is, with Swift's runtime inside and no
   # RUNPATH, packed by linux/scripts/package.sh as a .deb, with its debug information apart. Its
   # keyring is a throwaway key made in the run, never the apt repository's, and its version is the
-  # app's with ~ci<run>-1, such as 1.0.0~ci<run>-1, below any release's, so nothing CI builds can pass
-  # for one. The key is shaped like the real one: a main key that only certifies, and a signing
+  # app's numbers with ~~ci<run>-1, such as 1.0.0~~ci<run>-1, which dpkg puts below every beta and
+  # release of those numbers, such as 1.0.0~beta.1-1 and 1.0.0-1, so nothing CI builds can pass for
+  # one. The key is shaped like the real one: a main key that only certifies, and a signing
   # subkey. It's built once, here, for the package's checks and the self-check on the newer systems
   # below, beside the linux-app job rather than in it, since a job that needs another waits for all of
   # it, tests and self-check too. The .deb, both halves of the key and the debug file are kept with
@@ -274,7 +275,9 @@ jobs:
           "${gpg[@]}" --armor --export-secret-subkeys > linux/.build/package/ci-signing-key.asc
 
       # As the image's ordinary account, which gets the folder the package goes in. The version is
-      # the app's, without what follows its -, such as -dev.
+      # the app's numbers, without what follows its -, such as -dev or -beta.1, and two tildes, which
+      # sort before one: 1.0.0~~ci42-1 comes before 1.0.0~beta.1-1, while 1.0.0~ci42-1 would come
+      # after it.
       - name: Make the package
         shell: bash
         run: |
@@ -282,7 +285,7 @@ jobs:
           [[ -n $app ]]
           chown ubuntu: linux/.build/package
           runuser -u ubuntu -- linux/scripts/package.sh \
-            linux/.build/release/reqly "$app~ci${{ github.run_number }}-1" \
+            linux/.build/release/reqly "$app~~ci${{ github.run_number }}-1" \
             ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }} linux/.build/package/ci-keyring.pgp linux/.build/package
 
       - name: Keep it with the run
