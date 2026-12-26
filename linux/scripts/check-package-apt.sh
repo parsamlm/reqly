@@ -203,7 +203,7 @@ subkey=$(gpg --batch --with-colons --fixed-list-mode --show-keys "$keyring" 2>/d
     want && $1 == "fpr" { print $10; want = 0; found = 1 }')
 [[ -n $subkey ]] || fail "ci-keyring.pgp has no signing subkey."
 bash "$scripts/apt-repository.sh" build --folder "$releases" --keyring "$keyring" --signing-key "$subkey" "$work/repo"
-bash "$scripts/apt-repository.sh" check "$work/repo" --verifier "$verifier"
+bash "$scripts/apt-repository.sh" check "$work/repo" --keyring "$keyring" --verifier "$verifier"
 gpgconf --kill gpg-agent
 # The job's source has a copy of the key of its own, so the package's key is never one it names.
 install -m 0644 "$keyring" "$work/ci-keyring.pgp"

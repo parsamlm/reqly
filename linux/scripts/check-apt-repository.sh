@@ -1,10 +1,12 @@
 #!/bin/bash
 # Checks linux/scripts/apt-repository.sh with stand-in packages of a few KB, made here, and keys
-# made here and thrown away: which releases each suite takes, from a folder and from GitHub's list
-# read from a file, with file: addresses, so nothing reaches the network; what it refuses; the
-# subkey's dates; the by-hash files it carries forward, a generation and no more; and that apt
-# reads what it builds, through check. Run it as root in a throwaway container of a system Reqly
-# supports, as CI does, with apt-utils, gpg, gpg-agent, gpgv, xz-utils, curl and jq installed:
+# made here and thrown away: which releases each suite takes, from a folder, from GitHub's list
+# read from a file, with file: addresses, and from GitHub's pages through a stand-in for curl, so
+# nothing reaches the network; what it refuses; the keyrings the packages carry; the subkey's and
+# the main key's dates, and that no agent signs once it's done; the by-hash files it carries
+# forward, a generation and no more; that apt reads what it builds, through check; and that check,
+# and apt, refuse a tree that's been changed. Run it as root in a throwaway container of a system
+# Reqly supports, as CI does, with apt-utils, gpg, gpg-agent, gpgv, xz-utils, curl and jq installed:
 #   linux/scripts/check-apt-repository.sh [gpgv|sqv]
 # The argument is what apt must check signatures with there: gpgv on Ubuntu, sqv on Debian 13.
 set -euo pipefail
@@ -42,6 +44,9 @@ refuses() {
     grep -qF -- "$text" <<<"$said" || bad "$what: apt-repository.sh refused otherwise: $said"
     ok "$what"
 }
+
+# A copy of a folder, with its files' modes.
+copyOf() { rm -rf "$2" && cp -a "$1" "$2"; }
 
 # A GnuPG folder with a main key that only certifies, and a signing subkey for each end given, such
 # as never or 200d. Prints the main key's fingerprint and the subkeys', a line each.
@@ -168,6 +173,36 @@ printf '{"message": "Not Found"}\n' >"$work/odd.json"
 refuses "an answer that isn't a list" "isn't GitHub's list of releases" \
     bash "$script" list --github-json "$work/odd.json"
 
+# GitHub's pages, from a stand-in for curl first on PATH, which answers page N of the releases with
+# $PAGES/N.json, and an empty list past the last, and reads the headers it's given.
+mkdir -p "$work/bin" "$work/pages"
+cat >"$work/bin/curl" <<'EOF'
+#!/bin/bash
+out= url=
+while (($#)); do
+    case $1 in
+        -o | -K | --proto | --proto-redir | --retry) [[ $1 != -o ]] || out=$2; shift 2 ;;
+        -*) shift ;;
+        *) url=$1; shift ;;
+    esac
+done
+cat >/dev/null
+[[ -n $out && $url =~ ^https://api\.github\.com/repos/[^/]+/[^/]+/releases\?per_page=100\&page=([0-9]+)$ ]] || exit 22
+page=$PAGES/${BASH_REMATCH[1]}.json
+if [[ -f $page ]]; then cp "$page" "$out"; else echo '[]' >"$out"; fi
+EOF
+chmod 0755 "$work/bin/curl"
+fromPages() { env PATH="$work/bin:$PATH" PAGES="$work/pages" bash "$script" list --github owner/reqly; }
+jq -c '.' "$work/releases.json" | sed -n 1p >"$work/pages/1.json"
+jq -c '.' "$work/releases.json" | sed -n 2p >"$work/pages/2.json"
+said=$(fromPages)
+[[ $said == "$chosen" ]] || bad "list --github took:"$'\n'"$said"
+ok "list takes the same from GitHub's pages, read until an empty one"
+printf '<html>Unicorn</html>\n' >"$work/pages/2.json"
+refuses "a page of GitHub's that isn't JSON" "answer for page 2 of owner/reqly's releases isn't a list" fromPages
+printf 'null\n' >"$work/pages/2.json"
+refuses "a page of GitHub's that's null" "answer for page 2 of owner/reqly's releases isn't a list" fromPages
+
 # --- What it builds -------------------------------------------------------------------------------
 
 build --folder "$A" "$work/tree-a" >"$work/said" 2>&1 || bad "build --folder failed: $(cat "$work/said")"
@@ -214,8 +249,8 @@ Suite: $suite" ]] || bad "dists/$suite/Release's fields are:"$'\n'"$(cat "$relea
 done
 ok "Release's fields are the fixed ones, with no Valid-Until and SHA256 alone, signed by the subkey"
 
-bash "$script" check "$work/tree-a" ${verifier:+--verifier "$verifier"} >"$work/said" 2>&1 ||
-    bad "check failed: $(cat "$work/said")"
+bash "$script" check "$work/tree-a" --keyring "$work/keyring.pgp" ${verifier:+--verifier "$verifier"} \
+    >"$work/said" 2>&1 || bad "check failed: $(cat "$work/said")"
 grep -q "apt checked the signatures with ${verifier:-}" "$work/said" || bad "check said: $(cat "$work/said")"
 ok "apt reads it through a file: source, ${verifier:-and its verifier} accepts it, and every version downloads"
 
@@ -231,9 +266,71 @@ done
 diff -r "$work/tree-a/pool" "$work/tree-github/pool" >/dev/null || bad "From GitHub's list, the pool differs."
 ok "build from GitHub's list, with its files from their addresses, makes the same indexes and pool"
 
+# --- What check refuses ---------------------------------------------------------------------------
+
+check() { bash "$script" check "$@" ${verifier:+--verifier "$verifier"}; }
+refuses "check without --keyring" "check needs --keyring" check "$work/tree-a"
+copyOf "$work/tree-a" "$work/changed"
+cp "$work/other.pgp" "$work/changed/reqly-archive-keyring.pgp"
+refuses "a tree that serves another key" "serves another key" check "$work/changed" --keyring "$work/keyring.pgp"
+copyOf "$work/tree-a" "$work/changed"
+gpg --homedir "$work/other" --batch --enarmor <"$work/other.pgp" |
+    sed 's/PGP ARMORED FILE/PGP PUBLIC KEY BLOCK/; /^Comment: /d' >"$work/changed/reqly-archive-keyring.asc"
+refuses "a tree that serves another armored key" "serves another key" check "$work/changed" \
+    --keyring "$work/keyring.pgp"
+# Signed again by someone else, with Reqly's key still in it.
+copyOf "$work/tree-a" "$work/changed"
+for suite in stable beta; do
+    (
+        cd "$work/changed/dists/$suite"
+        sign=(gpg --homedir "$work/other" --batch --yes --pinentry-mode loopback --passphrase ''
+            --local-user "${other[1]}!" --digest-algo SHA512)
+        "${sign[@]}" --clearsign --output InRelease Release 2>/dev/null
+        "${sign[@]}" --armor --detach-sign --output Release.gpg Release 2>/dev/null
+    )
+done
+gpgconf --homedir "$work/other" --kill gpg-agent
+refuses "a tree signed by another key" "doesn't accept dists/stable/InRelease" check "$work/changed" \
+    --keyring "$work/keyring.pgp"
+refuses "a tree checked with another key" "serves another key" check "$work/tree-a" --keyring "$work/other.pgp"
+redate() { sed -i 's/^Date: .*/Date: Thu, 01 Jan 2026 00:00:00 UTC/' "$@"; }
+copyOf "$work/tree-a" "$work/changed"
+redate "$work/changed/dists/stable/InRelease" "$work/changed/dists/stable/Release"
+refuses "a tree whose InRelease and Release changed after signing" "doesn't accept dists/stable/InRelease" \
+    check "$work/changed" --keyring "$work/keyring.pgp"
+copyOf "$work/tree-a" "$work/changed"
+redate "$work/changed/dists/stable/Release"
+refuses "a tree whose Release changed after signing" "doesn't accept dists/stable/Release.gpg" \
+    check "$work/changed" --keyring "$work/keyring.pgp"
+copyOf "$work/tree-a" "$work/changed"
+printf 'x' >>"$work/changed/pool/main/r/reqly/reqly_1.1.0-1_amd64.deb"
+refuses "a tree whose pool has a changed .deb" "reqly_1.1.0-1_amd64.deb doesn't match dists/stable/main/binary-amd64" \
+    check "$work/changed" --keyring "$work/keyring.pgp"
+
+# apt itself, without check's own checks, through a file: source signed by Reqly's key: it reads the
+# tree as built, and refuses it once InRelease has changed.
+aptReads() {
+    local apt=$work/apt-alone
+    rm -rf "$apt"
+    mkdir -p "$apt/sources" "$apt/lists" "$apt/cache"
+    install -m 0644 "$work/keyring.pgp" "$apt/keyring.pgp"
+    printf 'Types: deb\nURIs: file:%s\nSuites: stable beta\nComponents: main\nSigned-By: %s\n' "$1" \
+        "$apt/keyring.pgp" >"$apt/sources/alone.sources"
+    chmod -R a+rX "$apt"
+    apt-get -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts="$apt/sources" \
+        -o Dir::State::Lists="$apt/lists" -o Dir::Cache="$apt/cache" update --error-on=any >"$work/apt.log" 2>&1
+}
+aptReads "$work/tree-a" || bad "apt didn't read the tree: $(cat "$work/apt.log")"
+copyOf "$work/tree-a" "$work/changed"
+redate "$work/changed/dists/stable/InRelease"
+if aptReads "$work/changed"; then
+    bad "apt read a tree whose InRelease changed after signing: $(cat "$work/apt.log")"
+fi
+ok "apt reads the tree through a file: source, and refuses it once its InRelease has changed"
+rm -rf "$work/changed"
+
 # --- What it refuses ------------------------------------------------------------------------------
 
-copyOf() { rm -rf "$2" && cp -a "$1" "$2"; }
 copyOf "$A" "$work/odd"
 printf 'x' >>"$work/odd/linux-v1.0.1/reqly-1.0.1-arm64.deb"
 refuses "a .deb that doesn't match SHA256SUMS" "doesn't match its SHA256SUMS" build --folder "$work/odd" "$work/out"
@@ -255,6 +352,31 @@ refuses "SHA256SUMS naming a file that isn't a release's .deb" "not reqly-1.0.1-
 copyOf "$A" "$work/odd"
 rm "$work/odd/linux-v1.0.1/SHA256SUMS"
 refuses "a release with no SHA256SUMS" "has no SHA256SUMS" build --folder "$work/odd" "$work/out"
+copyOf "$A" "$work/odd"
+rm "$work/odd/linux-v1.1.0/reqly-1.1.0-arm64.deb"
+(cd "$work/odd/linux-v1.1.0" && sha256sum reqly-*.deb >SHA256SUMS)
+refuses "a release with one architecture" "doesn't name reqly-1.1.0-arm64.deb" build --folder "$work/odd" "$work/out"
+
+copyOf "$A" "$work/odd"
+sums=$(cat "$work/odd/linux-v1.1.0/SHA256SUMS")
+printf '%s' "$sums" >"$work/odd/linux-v1.1.0/SHA256SUMS"
+build --folder "$work/odd" "$work/tree-odd" >"$work/said" 2>&1 || bad "build failed: $(cat "$work/said")"
+for arch in amd64 arm64; do
+    [[ $(packages "$work/tree-odd" stable $arch) == '1.1.0-1 1.0.1-1 1.0.0-1' ]] ||
+        bad "Without SHA256SUMS's last newline, stable's $arch has $(packages "$work/tree-odd" stable $arch)"
+done
+rm -rf "$work/tree-odd"
+ok "a SHA256SUMS whose last line has no newline still gives both architectures"
+
+# CI's versions may have one architecture. One without amd64 doesn't make the next one older.
+N=$work/releases-arch
+release "$N" linux-v1.0.0-ci1 1.0.0~~ci1-1 "$work/keyring.pgp"
+release "$N" linux-v1.0.0-ci2 1.0.0~~ci2-1 "$work/other.pgp"
+mkdir -p "$N/linux-v1.0.0-ci3"
+fakeDeb 1.0.0~~ci3-1 arm64 "$work/keyring.pgp" "$N/linux-v1.0.0-ci3/reqly-1.0.0-ci3-arm64.deb"
+(cd "$N/linux-v1.0.0-ci3" && sha256sum reqly-*.deb >SHA256SUMS)
+refuses "a suite's newest .deb for an architecture, after a newer version without it" \
+    "reqly 1.0.0~~ci2-1 for amd64, beta's newest, carries a keyring that won't do" build --folder "$N" "$work/out"
 mkdir -p "$work/odd/linux-v2"
 refuses "a folder that isn't named by a tag" "isn't named by a Linux release's tag" \
     bash "$script" list --folder "$work/odd"
@@ -263,12 +385,26 @@ refuses "a folder that isn't named by a tag" "isn't named by a Linux release's t
 copyOf "$A" "$work/odd"
 release "$work/odd" linux-v1.0.0 1.0.0-1 "$work/other.pgp"
 build --folder "$work/odd" "$work/tree-odd" >"$work/said" 2>&1 || bad "build failed: $(cat "$work/said")"
-grep -qF "Leaving reqly 1.0.0-1 for amd64 out of stable" "$work/said" || bad "build said: $(cat "$work/said")"
+grep -qF "Leaving reqly 1.0.0-1 for amd64 out of stable: its keyring hasn't the signing subkey" "$work/said" ||
+    bad "build said: $(cat "$work/said")"
 [[ $(packages "$work/tree-odd" stable arm64) == '1.1.0-1 1.0.1-1' ]] ||
     bad "stable has $(packages "$work/tree-odd" stable arm64)"
+rm -rf "$work/tree-odd"
 ok "an older .deb whose keyring hasn't the subkey is left out, with a warning"
 release "$work/odd" linux-v1.1.0 1.1.0-1 "$work/other.pgp"
-refuses "a suite's newest .deb whose keyring hasn't the subkey" "stable's newest, carries a keyring without" \
+refuses "a suite's newest .deb whose keyring hasn't the subkey" "stable's newest, carries a keyring that won't do" \
+    build --folder "$work/odd" "$work/out"
+# One that carries Reqly's key and another, which apt would trust as much.
+cat "$work/keyring.pgp" "$work/other.pgp" >"$work/both.pgp"
+copyOf "$A" "$work/odd"
+release "$work/odd" linux-v1.0.0 1.0.0-1 "$work/both.pgp"
+build --folder "$work/odd" "$work/tree-odd" >"$work/said" 2>&1 || bad "build failed: $(cat "$work/said")"
+grep -qF "Leaving reqly 1.0.0-1 for arm64 out of stable: its keyring has 2 main keys, not 1." "$work/said" ||
+    bad "build said: $(cat "$work/said")"
+rm -rf "$work/tree-odd"
+ok "an older .deb whose keyring has another main key is left out, with a warning"
+release "$work/odd" linux-v1.1.0 1.1.0-1 "$work/both.pgp"
+refuses "a suite's newest .deb whose keyring has another main key" "its keyring has 2 main keys" \
     build --folder "$work/odd" "$work/out"
 
 mkdir -p "$work/full" && touch "$work/full/file"
@@ -329,6 +465,47 @@ GNUPGHOME=$work/next bash "$script" build --folder "$empty" --keyring "$work/nex
 ! grep -qF "warning" "$work/said" || bad "build warned: $(cat "$work/said")"
 ok "a subkey that ends within a year, with a next one in the keyring, signs without a warning"
 
+# A package's copy of the key may be older than --keyring's, with an earlier end for the subkey, which
+# apt then goes by on the computers that install it.
+mapfile -t short < <(newKey "$work/short" 'Short <short@reqly.invalid>' '' 7d)
+gpg --homedir "$work/short" --batch --export >"$work/short-7d.pgp"
+gpg --homedir "$work/short" --batch --pinentry-mode loopback --passphrase '' \
+    --quick-set-expire "${short[0]}" 200d "${short[1]}" 2>/dev/null
+gpg --homedir "$work/short" --batch --export >"$work/short-200d.pgp"
+gpg --homedir "$work/short" --batch --pinentry-mode loopback --passphrase '' \
+    --quick-set-expire "${short[0]}" never "${short[1]}" 2>/dev/null
+gpgconf --homedir "$work/short" --kill gpg-agent
+gpg --homedir "$work/short" --batch --export >"$work/short.pgp"
+S=$work/releases-short
+release "$S" linux-v1.0.0 1.0.0-1 "$work/short-7d.pgp"
+refuses "a suite's newest .deb whose copy of the subkey ends within 14 days" \
+    "by its keyring, the signing subkey ends on" env GNUPGHOME="$work/short" bash "$script" build --folder "$S" \
+    --keyring "$work/short.pgp" --signing-key "${short[1]}" "$work/out"
+release "$S" linux-v1.0.0 1.0.0-1 "$work/short-200d.pgp"
+GNUPGHOME=$work/short bash "$script" build --folder "$S" --keyring "$work/short.pgp" --signing-key "${short[1]}" \
+    "$work/tree-short" >"$work/said" 2>&1 || bad "build with a package's copy of 200 days failed: $(cat "$work/said")"
+grep -qF "is stable's newest, and by its keyring, the signing subkey ends on" "$work/said" ||
+    bad "build didn't warn: $(cat "$work/said")"
+ok "a suite's newest .deb whose copy of the subkey ends within a year signs with a warning"
+
+# A subkey ends with its main key.
+signer=$(oddKey "$work/main-soon" 'Main key soon <main-soon@reqly.invalid>' cert 7d)
+refuses "a main key that ends within 14 days" "The main key ends on" env GNUPGHOME="$work/main-soon" \
+    bash "$script" build --folder "$empty" --keyring "$work/main-soon.pgp" --signing-key "$signer" "$work/out"
+signer=$(oddKey "$work/main-year" 'Main key in a year <main-year@reqly.invalid>' cert 200d)
+GNUPGHOME=$work/main-year bash "$script" build --folder "$empty" --keyring "$work/main-year.pgp" \
+    --signing-key "$signer" "$work/tree-main-year" >"$work/said" 2>&1 ||
+    bad "build with a main key of 200 days failed: $(cat "$work/said")"
+grep -qF "The main key ends on" "$work/said" && grep -qF ", with its main key." "$work/said" ||
+    bad "build didn't say the main key ends: $(cat "$work/said")"
+ok "a main key that ends within a year signs with a warning, and the subkey's end is the main key's"
+
+# A keyring named without a slash is the file in this folder, as gpgv would otherwise look in its own.
+(cd "$work" && GNUPGHOME=$work/gnupg bash "$script" build --folder "$empty" --keyring keyring.pgp \
+    --signing-key "$subkey" "$work/tree-bare") >"$work/said" 2>&1 ||
+    bad "build with --keyring keyring.pgp failed: $(cat "$work/said")"
+ok "--keyring with a file's name alone, in this folder, signs and checks"
+
 mapfile -t locked < <(newKey "$work/locked" 'Locked <locked@reqly.invalid>' 'a passphrase of its own' never)
 gpg --homedir "$work/locked" --batch --export >"$work/locked.pgp"
 printf 'not it\n' >"$work/wrong"
@@ -340,13 +517,19 @@ GNUPGHOME=$work/locked bash "$script" build --folder "$empty" --keyring "$work/l
     --signing-key "${locked[1]}" --passphrase-file "$work/right" "$work/tree-locked" >"$work/said" 2>&1 ||
     bad "build with a passphrase failed: $(cat "$work/said")"
 ok "a subkey with a passphrase signs with --passphrase-file"
+if printf 'x\n' | gpg --homedir "$work/locked" --batch --pinentry-mode loopback --passphrase '' \
+    --local-user "${locked[1]}!" --detach-sign >/dev/null 2>&1; then
+    bad "After build, gpg signs with the subkey without its passphrase: its agent kept it."
+fi
+gpgconf --homedir "$work/locked" --kill gpg-agent
+ok "after build, nothing signs with the subkey without its passphrase"
 
 # An empty repository, the first one published, which apt reads too.
 for arch in amd64 arm64; do
     [[ ! -s $work/tree-next/dists/stable/main/binary-$arch/Packages ]] || bad "The empty tree has packages."
 done
-bash "$script" check "$work/tree-next" ${verifier:+--verifier "$verifier"} >"$work/said" 2>&1 ||
-    bad "check of the empty tree failed: $(cat "$work/said")"
+bash "$script" check "$work/tree-next" --keyring "$work/next.pgp" ${verifier:+--verifier "$verifier"} \
+    >"$work/said" 2>&1 || bad "check of the empty tree failed: $(cat "$work/said")"
 ok "an empty repository, with no releases yet, builds and apt reads it"
 
 # --- The previous tree ----------------------------------------------------------------------------
@@ -364,8 +547,8 @@ for suite in stable beta; do
     done < <(hashes "$work/tree-a/dists/$suite/Release")
 done
 ok "the previous tree's indexes are carried forward by hash"
-bash "$script" check "$work/tree-b" ${verifier:+--verifier "$verifier"} >"$work/said" 2>&1 ||
-    bad "check of the tree with carried files failed: $(cat "$work/said")"
+bash "$script" check "$work/tree-b" --keyring "$work/keyring.pgp" ${verifier:+--verifier "$verifier"} \
+    >"$work/said" 2>&1 || bad "check of the tree with carried files failed: $(cat "$work/said")"
 build --folder "$B" --previous "$work/tree-b" "$work/tree-c" >"$work/said" 2>&1 ||
     bad "build with --previous failed: $(cat "$work/said")"
 for suite in stable beta; do

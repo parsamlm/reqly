@@ -4,7 +4,7 @@
 #   linux/scripts/apt-repository.sh build <releases> --keyring <file> --signing-key <fingerprint>
 #       [--passphrase-file <file>] [--previous <tree>] <out-dir>
 #   linux/scripts/apt-repository.sh list <releases>
-#   linux/scripts/apt-repository.sh check <tree> [--keyring <file>] [--verifier gpgv|sqv]
+#   linux/scripts/apt-repository.sh check <tree> --keyring <file> [--verifier gpgv|sqv]
 # <releases> says where the releases come from, and is one of:
 #   --github <owner>/<repo>  the repository's published releases, which GitHub's API lists, with
 #                            $GITHUB_TOKEN when it's set, for its rate limit; their files come from
@@ -22,12 +22,14 @@
 # in beta alone; GitHub must call a beta a prerelease, and a release not. Its Debian version has a ~
 # for the first -, and -1 after: 1.0.0-1, 1.0.0~beta.1-1. Each suite keeps its newest 3 by Debian
 # version. A release's files are SHA256SUMS and the .debs it names, reqly-<version>-amd64.deb and
-# reqly-<version>-arm64.deb: each must match its sum, its Package must be reqly, its Version the
-# tag's, and its Architecture the one its name says. Its keyring, which postinst copies into place,
-# must hold the signing subkey, or a computer that installs it couldn't read the repository: an
-# older version without it is left out, with a warning, and a suite's newest without it stops the
-# run. So does a .deb whose pool file in --previous has other bytes, since apt would then refuse
-# it.
+# reqly-<version>-arm64.deb, both of them, though one of CI's versions may have one: each must
+# match its sum, its Package must be reqly, its Version the tag's, and its Architecture the one its
+# name says. Its keyring, which postinst copies into place, must be one package.sh takes, as
+# --keyring is below, and hold the signing subkey, which must not end within 14 days by its own
+# copy of the keys, or a computer that installs it couldn't read the repository: an older version
+# whose keyring won't do is left out, with a warning, and a suite's newest for an architecture
+# stops the run. So does a .deb whose pool file in --previous has other bytes, since apt would
+# then refuse it.
 # build writes this, newer files in a scratch folder first, then moves it to <out-dir>, which must
 # be empty or missing:
 #   index.html                           what this is, and a link to the install page
@@ -42,21 +44,24 @@
 # hasn't expired or been revoked, as package.sh asks, with the signing subkey, --signing-key, whose
 # secret part must be in $GNUPGHOME, which must be set, so a run never signs with what's in your
 # own ~/.gnupg. It signs InRelease and Release.gpg with that subkey alone, with SHA-512. It stops
-# if the subkey has ended or ends within 14 days, and warns when it ends within a year and the
-# keyring has no subkey that ends later. --passphrase-file holds the subkey's passphrase, read
-# once. --previous is the tree served now, such as a checkout of the site's branch: the indexes its
-# Release files name are carried forward by hash, as a cache may serve its old InRelease for 10
-# minutes, and apt then asks for them by hash. Nothing else is kept between runs. build then
-# checks the tree's sums and signatures, with gpgv, and with sqv when it's there.
+# if the subkey has ended or ends within 14 days, or its main key does, since a subkey ends with
+# it, and warns when it ends within a year and the keyring has no subkey that ends later. Once it
+# has signed, it stops $GNUPGHOME's gpg-agent, so nothing can sign with the subkey after the run.
+# --passphrase-file holds the subkey's passphrase, read once. --previous is the tree served now,
+# such as a checkout of the site's branch: the indexes its Release files name are carried forward
+# by hash, as a cache may serve its old InRelease for 10 minutes, and apt then asks for them by
+# hash. Nothing else is kept between runs. build then checks the tree's sums and signatures, with
+# gpgv, and with sqv when it's there.
 # list prints the releases build would take, newest first: the tag, the Debian version and its
 # suites. It downloads nothing.
 # check is for a container of a system Reqly supports, as root: apt reads the tree through a file:
-# source, signed by --keyring, by default the tree's own, with lists and a cache of its own, so the
-# system's sources are neither read nor changed, and apt-get update fails on anything it can't
-# read. apt must list each version this machine's architecture has in each suite, and download
-# each. It also checks every sum Release and Packages give, and the signatures with gpgv and sqv,
-# where they're installed. With --verifier, apt must have checked the signatures with that one: on
-# Ubuntu it's gpgv, on Debian 13 sqv.
+# source, signed by --keyring, which the tree's own keyring must be, binary and armored, with lists
+# and a cache of its own, so the system's sources are neither read nor changed, and apt-get update
+# fails on anything it can't read. apt must list each version this machine's architecture has in
+# each suite, and download each. It also checks every sum Release and Packages give, and the
+# signatures with gpgv and sqv, where they're installed. With --verifier, apt must have checked
+# the signatures with that one: on Ubuntu it's gpgv, on Debian 13 sqv. --keyring is needed, never
+# the tree's own: a tree's key vouches for nothing about who signed it.
 # It uses bash, coreutils, dpkg-deb, apt-ftparchive (apt-utils), gpg (and gpg-agent to sign),
 # gpgv, xz and tar; curl and jq for GitHub; and apt-get and apt-cache for check.
 set -euo pipefail
@@ -117,11 +122,22 @@ while [[ $# -gt 0 ]]; do
         *) positional+=("$1"); shift ;;
     esac
 done
+# gpgv reads a keyring named without a slash from its own folder, not from this one.
+[[ -z $keyring || $keyring == */* ]] || keyring=./$keyring
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/reqly-apt.XXXXXX")
-trap 'rm -rf "$scratch"' EXIT
 # A GnuPG folder of its own for reading keyrings, so nothing is imported into $GNUPGHOME.
 readHome=$scratch/read-gnupg
+# build signs through $GNUPGHOME's gpg-agent, which keeps the subkey's passphrase for a while, so
+# anything run as this account could sign with it: the agent goes with the run.
+cleanUp() {
+    if [[ $command == build && -n ${GNUPGHOME:-} ]]; then
+        gpgconf --kill gpg-agent 2>/dev/null || true
+    fi
+    gpgconf --homedir "$readHome" --kill gpg-agent 2>/dev/null || true
+    rm -rf "$scratch"
+}
+trap cleanUp EXIT
 install -d -m 0700 "$readHome"
 readKeys() { gpg --homedir "$readHome" --batch --with-colons --fixed-list-mode --show-keys "$1" 2>/dev/null; }
 
@@ -168,9 +184,10 @@ newestFirst() {
 
 # --- Listing the releases -------------------------------------------------------------------------
 
-# GitHub's list of releases, every page, into one file.
+# GitHub's list of releases, every page, into one file. A page that isn't a list stops the run,
+# rather than end the list there.
 fetchList() {
-    local page=1 answer=$scratch/page.json
+    local page=1 answer=$scratch/page.json size
     need curl jq
     [[ $github =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "$github isn't a repository such as parsamlm/reqly."
     : >"$scratch/releases.json"
@@ -183,10 +200,13 @@ fetchList() {
         } | curl -fsS --proto =https --retry 3 -K - -o "$answer" \
             "https://api.github.com/repos/$github/releases?per_page=100&page=$page" ||
             fail "GitHub's list of $github's releases didn't come."
-        [[ $(jq 'length' "$answer") -gt 0 ]] || break
+        size=$(jq -e 'if type == "array" then length else error("not a list") end' "$answer" 2>/dev/null) ||
+            fail "GitHub's answer for page $page of $github's releases isn't a list of releases."
+        ((size > 0)) || break
         cat "$answer" >>"$scratch/releases.json"
         page=$((page + 1))
     done
+    ((page <= 50)) || fail "$github has more than 5,000 releases, more than this reads."
     [[ -s $scratch/releases.json ]] || echo '[]' >"$scratch/releases.json"
     json=$scratch/releases.json
 }
@@ -256,26 +276,48 @@ chooseReleases() {
 
 # --- Keys -----------------------------------------------------------------------------------------
 
-# A keyring as the package carries it, as package.sh asks: binary, of public keys in OpenPGP's
-# version 4, and one main key, which only certifies, so it can't sign a list itself, and hasn't
-# expired or been revoked. keysOf gives a key's own uses in lowercase.
-checkKeyring() {
-    local file=$1 first tag packets keys old gone signs
-    [[ -f $file ]] || fail "There's no keyring at $file."
+# What's wrong with a keyring as the package would carry it, said of name, or nothing when it's as
+# package.sh asks: binary, of public keys in OpenPGP's version 4, and one main key, which only
+# certifies, so it can't sign a list itself, and hasn't expired or been revoked. keysOf gives a
+# key's own uses in lowercase.
+keyringProblem() {
+    local file=$1 name=$2 first tag packets keys old gone signs
+    if [[ ! -f $file ]]; then
+        echo "There's no keyring at $file."
+        return 0
+    fi
     first=$(od -An -tu1 -N1 "$file" | tr -d ' ')
-    [[ -n $first ]] && ((first & 0x80)) || fail "$file isn't a binary OpenPGP keyring: it may be armored text."
+    if [[ -z $first ]] || ! ((first & 0x80)); then
+        echo "$name isn't a binary OpenPGP keyring: it may be armored text."
+        return 0
+    fi
     if ((first & 0x40)); then tag=$((first & 0x3f)); else tag=$(((first >> 2) & 0x0f)); fi
-    ((tag == 6)) || fail "$file doesn't start with a public key."
-    packets=$(gpg --homedir "$readHome" --batch --list-packets "$file" 2>&1) || fail "gpg can't read $file: $packets"
-    ! grep -q '^:secret \(sub \)\{0,1\}key packet:' <<<"$packets" || fail "$file has a secret key in it."
-    read -r keys old < <(awk '/^:public key packet:/ { keys++ } /^:public (sub )?key packet:/ { getline
-        if ($0 !~ /^\tversion 4,/) old++ } END { print keys + 0, old + 0 }' <<<"$packets")
-    ((keys == 1)) || fail "$file has $keys main keys, not 1."
-    ((old == 0)) || fail "$file has keys that aren't OpenPGP's version 4."
-    read -r gone signs < <(keysOf "$file" | awk '$1 == "pub" { if ($5 ~ /^[eri]$/) gone++; if ($3 ~ /s/) signs++ }
-        END { print gone + 0, signs + 0 }')
-    ((gone == 0)) || fail "$file's main key has expired, or has been revoked."
-    ((signs == 0)) || fail "$file's main key can sign. Reqly's main key only certifies, and its subkey signs."
+    if ((tag != 6)); then
+        echo "$name doesn't start with a public key."
+    elif ! packets=$(gpg --homedir "$readHome" --batch --list-packets "$file" 2>&1); then
+        echo "gpg can't read $name: $packets"
+    elif grep -q '^:secret \(sub \)\{0,1\}key packet:' <<<"$packets"; then
+        echo "$name has a secret key in it."
+    else
+        read -r keys old < <(awk '/^:public key packet:/ { keys++ } /^:public (sub )?key packet:/ { getline
+            if ($0 !~ /^\tversion 4,/) old++ } END { print keys + 0, old + 0 }' <<<"$packets")
+        read -r gone signs < <(keysOf "$file" | awk '$1 == "pub" { if ($5 ~ /^[eri]$/) gone++; if ($3 ~ /s/) signs++ }
+            END { print gone + 0, signs + 0 }')
+        if ((keys != 1)); then
+            echo "$name has $keys main keys, not 1."
+        elif ((old != 0)); then
+            echo "$name has keys that aren't OpenPGP's version 4."
+        elif ((gone != 0)); then
+            echo "$name's main key has expired, or has been revoked."
+        elif ((signs != 0)); then
+            echo "$name's main key can sign. Reqly's main key only certifies, and its subkey signs."
+        fi
+    fi
+}
+checkKeyring() {
+    local problem
+    problem=$(keyringProblem "$1" "$1")
+    [[ -z $problem ]] || fail "$problem"
 }
 
 # Whether a keyring holds this subkey, able to sign and in force.
@@ -284,9 +326,29 @@ hasSigningKey() {
         END { exit !found }'
 }
 
-# The subkey that signs: in the keyring, able to sign, and not ending within 14 days.
+# When signing with this subkey stops working, as a keyring has it: when the subkey ends, or when
+# its main key does, if that's sooner, since a subkey ends with its main key. Prints the time, or
+# never, and subkey or main for which key's end it is.
+endOf() {
+    keysOf "$1" | awk -v fpr="$2" '
+        $1 == "pub" { main = $4 }
+        $1 == "sub" && $2 == fpr { own = $4 }
+        END {
+            if (main != "never" && (own == "never" || main + 0 < own + 0)) print main, "main"
+            else print own, "subkey"
+        }'
+}
+# The subkeys in a keyring that can sign, are in force and end after this time.
+laterSubkeys() {
+    keysOf "$1" | awk -v ends="$2" '
+        $1 == "sub" && $3 ~ /s/ && $5 !~ /[re]/ && ($4 == "never" || $4 + 0 > ends + 0) { print $2 }'
+}
+day() { date -u -d "@$1" +%F; }
+
+# The subkey that signs: in the keyring, able to sign, and not ending within 14 days, nor its main
+# key.
 checkSigningKey() {
-    local now ends later
+    local now ends whose
     signing=${signing%!}
     signing=${signing//[[:space:]]/}
     signing=${signing^^}
@@ -294,16 +356,48 @@ checkSigningKey() {
     hasSigningKey "$keyring" "$signing" || fail "$keyring has no subkey $signing that can sign and is in force." \
         "--signing-key is the subkey's fingerprint, not the main key's."
     now=$(date +%s)
-    ends=$(keysOf "$keyring" | awk -v fpr="$signing" '$2 == fpr { print $4 }')
-    if [[ $ends != never ]]; then
-        ((ends - now > 14 * 86400)) || fail "The signing subkey $signing ends on $(date -u -d "@$ends" +%F)," \
-            "within 14 days. Sign with the next one."
+    read -r ends whose < <(endOf "$keyring" "$signing")
+    [[ $ends != never ]] || return 0
+    if [[ $whose == main ]]; then
+        ((ends - now > 14 * 86400)) || fail "The main key ends on $(day "$ends"), within 14 days, and the signing" \
+            "subkey $signing with it. Extend the main key's end, and ship the keyring in a release."
         if ((ends - now < 365 * 86400)); then
-            later=$(keysOf "$keyring" | awk -v ends="$ends" '$1 == "sub" && $3 ~ /s/ && $5 !~ /[re]/ &&
-                ($4 == "never" || $4 > ends) { print $2 }')
-            [[ -n $later ]] || warn "The signing subkey $signing ends on $(date -u -d "@$ends" +%F)," \
-                "and the keyring has no subkey that ends later. Add the next one, and ship it in a release."
+            warn "The main key ends on $(day "$ends"), and every subkey with it. Extend its end, and ship the" \
+                "keyring in a release."
         fi
+        return 0
+    fi
+    ((ends - now > 14 * 86400)) || fail "The signing subkey $signing ends on $(day "$ends"), within 14 days." \
+        "Sign with the next one."
+    if ((ends - now < 365 * 86400)) && [[ -z $(laterSubkeys "$keyring" "$ends") ]]; then
+        warn "The signing subkey $signing ends on $(day "$ends"), and the keyring has no subkey that ends later." \
+            "Add the next one, and ship it in a release."
+    fi
+}
+
+# The keyring a .deb carries, which postinst copies into place, and apt then checks the repository
+# with: it must be one package.sh takes, as --keyring is, with the signing subkey in force, and by
+# its own copy of the keys, which may be older than --keyring's, neither the subkey nor its main
+# key may end within 14 days. Sets issue to what's wrong, or nothing, and soon when, by that copy,
+# they end within a year and it has no subkey that ends later.
+checkCarried() {
+    local file=$1 ends whose now what
+    issue= soon=
+    issue=$(keyringProblem "$file" "its keyring")
+    [[ -z $issue ]] || return 0
+    if ! hasSigningKey "$file" "$signing"; then
+        issue="its keyring hasn't the signing subkey $signing, able to sign and in force."
+        return 0
+    fi
+    read -r ends whose < <(endOf "$file" "$signing")
+    [[ $ends != never ]] || return 0
+    now=$(date +%s)
+    what="the signing subkey"
+    [[ $whose == subkey ]] || what="the signing subkey's main key"
+    if ((ends - now <= 14 * 86400)); then
+        issue="by its keyring, $what ends on $(day "$ends"), within 14 days."
+    elif ((ends - now < 365 * 86400)) && [[ $whose == main || -z $(laterSubkeys "$file" "$ends") ]]; then
+        soon="by its keyring, $what ends on $(day "$ends"), and it has no subkey that ends later."
     fi
 }
 
@@ -341,15 +435,18 @@ releaseFiles() {
     done < <(grep -v '^[[:space:]]*$' "$dir/SHA256SUMS" || true)
 }
 
-# Checks a release's files, and puts its .debs in the pool. Adds a line to debsOf for each: its
-# tag, its architecture, and whether its keyring has the signing subkey.
+# Checks a release's files, and puts its .debs in the pool. Adds a line to debsOf for each, its tag
+# and its architecture, with what's wrong with its keyring in issueOf, and soonOf, as checkCarried
+# says.
 debsOf=()
+declare -A issueOf=() soonOf=()
 takeRelease() {
-    local tag=$1 dir=$2 version debian line hash name arch deb fields poolName prior names=
+    local tag=$1 dir=$2 version debian line hash name arch deb fields poolName prior names= issue soon
     version=$(appVersion "$tag")
     debian=$(debianVersion "$tag")
     [[ -f $dir/SHA256SUMS ]] || fail "The release $tag has no SHA256SUMS."
-    while IFS= read -r line; do
+    # A last line without its newline counts too.
+    while IFS= read -r line || [[ -n $line ]]; do
         [[ $line =~ ^[[:space:]]*$ ]] && continue
         [[ $line =~ ^([0-9a-f]{64})\ [\ *](.+)$ ]] ||
             fail "The release $tag's SHA256SUMS has a line it can't read: $line"
@@ -377,13 +474,23 @@ takeRelease() {
         cp "$deb" "$tree/$pool/$poolName"
         # The keyring it carries, which postinst copies into place.
         if dpkg-deb --fsys-tarfile "$deb" | tar -xOf - ./usr/share/reqly/reqly-archive-keyring.pgp \
-            >"$scratch/carried.pgp" 2>/dev/null && hasSigningKey "$scratch/carried.pgp" "$signing"; then
-            debsOf+=("$tag $arch yes")
+            >"$scratch/carried.pgp" 2>/dev/null; then
+            checkCarried "$scratch/carried.pgp"
         else
-            debsOf+=("$tag $arch no")
+            issue="it has no /usr/share/reqly/reqly-archive-keyring.pgp." soon=
         fi
+        debsOf+=("$tag $arch")
+        issueOf["$tag $arch"]=$issue
+        soonOf["$tag $arch"]=$soon
     done <"$dir/SHA256SUMS"
     [[ -n $names ]] || fail "The release $tag's SHA256SUMS names no .deb."
+    # Every release and beta has both. Only CI's versions may have one.
+    if [[ $tag =~ $releaseTag ]]; then
+        for arch in "${architectures[@]}"; do
+            [[ " $names " == *" $arch "* ]] ||
+                fail "The release $tag's SHA256SUMS doesn't name reqly-$version-$arch.deb, which every release has."
+        done
+    fi
 }
 
 # --- Writing the tree -----------------------------------------------------------------------------
@@ -394,7 +501,7 @@ ftparchive=(apt-ftparchive -o APT::FTPArchive::MD5=false -o APT::FTPArchive::SHA
 # Each suite's Packages for each architecture, newest first, from the stanzas apt-ftparchive
 # writes for the pool.
 writeIndexes() {
-    local suite arch entry tag a has index newest
+    local suite arch entry tag index newest
     mkdir -p "$scratch/stanzas"
     (cd "$tree" && "${ftparchive[@]}" packages "$pool") | awk -v dir="$scratch/stanzas" '
         BEGIN { RS = ""; FS = "\n" }
@@ -406,25 +513,28 @@ writeIndexes() {
             index=$tree/dists/$suite/main/binary-$arch
             mkdir -p "$index"
             : >"$index/Packages"
+            # The newest version that has a .deb for this architecture.
             newest=true
             for tag in "${chosen[@]+"${chosen[@]}"}"; do
                 [[ " ${suitesOf[$tag]} " == *" $suite "* ]] || continue
                 for entry in "${debsOf[@]}"; do
-                    read -r _ a has <<<"$entry"
-                    [[ $entry == "$tag "* && $a == "$arch" ]] || continue
-                    if [[ $has == no ]]; then
+                    [[ $entry == "$tag $arch" ]] || continue
+                    if [[ -n ${issueOf[$entry]} ]]; then
                         if $newest; then
-                            fail "reqly $(debianVersion "$tag") for $arch, $suite's newest, carries a keyring without" \
-                                "the signing subkey $signing, so a computer that installs it couldn't read the" \
-                                "repository. Sign with a subkey its keyring has."
+                            fail "reqly $(debianVersion "$tag") for $arch, $suite's newest, carries a keyring that" \
+                                "won't do, so a computer that installs it couldn't read the repository, or would" \
+                                "trust more than Reqly's key: ${issueOf[$entry]}"
                         fi
-                        warn "Leaving reqly $(debianVersion "$tag") for $arch out of $suite: its keyring hasn't" \
-                            "the signing subkey $signing."
-                        continue
+                        warn "Leaving reqly $(debianVersion "$tag") for $arch out of $suite: ${issueOf[$entry]}"
+                    else
+                        if $newest && [[ -n ${soonOf[$entry]} ]]; then
+                            warn "reqly $(debianVersion "$tag") for $arch is $suite's newest, and ${soonOf[$entry]}" \
+                                "Ship a keyring with the next subkey in a release."
+                        fi
+                        cat "$scratch/stanzas/reqly_$(debianVersion "$tag")_$arch.deb" >>"$index/Packages"
                     fi
-                    cat "$scratch/stanzas/reqly_$(debianVersion "$tag")_$arch.deb" >>"$index/Packages"
+                    newest=false
                 done
-                newest=false
             done
             xz -9 -c "$index/Packages" >"$index/Packages.xz"
         done
@@ -691,20 +801,27 @@ case $command in
                 echo "$suite, $arch: ${versions:-nothing}"
             done
         done
-        ends=$(keysOf "$keyring" | awk -v fpr="$signing" '$2 == fpr { print $4 }')
-        [[ $ends == never ]] || ends=$(date -u -d "@$ends" +%F)
+        read -r ends whose < <(endOf "$keyring" "$signing")
+        [[ $ends == never ]] || ends=$(day "$ends")
+        [[ $whose == subkey ]] || ends="$ends, with its main key"
         echo "Signed by the subkey $signing, which ends: $ends. The tree is in $out."
         ;;
 
     check)
         ((${#positional[@]} == 1)) || usage
         root=$(cd "${positional[0]}" && pwd) || fail "There's no tree at ${positional[0]}."
-        keyring=${keyring:-$root/reqly-archive-keyring.pgp}
+        [[ -n $keyring ]] || fail "check needs --keyring, Reqly's key, which the tree must be signed with." \
+            "The tree's own keyring vouches for nothing: whoever signed the tree could have put theirs there."
         [[ $(id -u) -eq 0 ]] || fail "check runs apt-get update, so it runs as root, in a container."
         need apt-get apt-cache dpkg gpg sha256sum xz cmp od
         [[ $root =~ ^[A-Za-z0-9/._-]+$ ]] ||
             fail "apt reads $root as a file: address only without spaces or other signs."
         checkKeyring "$keyring"
+        # The key the tree serves, for people who add the source by hand.
+        cmp -s "$root/reqly-archive-keyring.pgp" "$keyring" &&
+            gpg --homedir "$readHome" --batch --dearmor <"$root/reqly-archive-keyring.asc" 2>/dev/null |
+            cmp -s - "$keyring" ||
+            fail "$root serves another key than $keyring, in reqly-archive-keyring.pgp or .asc."
         checkSums "$root"
         checkSignatures "$root" "$keyring"
 
