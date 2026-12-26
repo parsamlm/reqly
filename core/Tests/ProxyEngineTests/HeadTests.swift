@@ -163,6 +163,48 @@ import Testing
         }
     }
 
+    @Test func sendsNoBodyToAHeadAScriptSendsAsAGet() async throws {
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(
+                        name: "As GET", match: RequestMatch(path: "/hello"),
+                        action: .script(Script(code: "function onRequest(r) { r.method = 'GET' }")))))
+            let (head, rest) = try await headThenGet(
+                port: harness.proxyPort, head: proxyRequest("HEAD", harness.originURL, "/hello"),
+                get: proxyRequest("GET", harness.originURL, "/chunked"), through: "\r\n0\r\n\r\n")
+            // The server sent a body, which the app that asked with HEAD doesn't get.
+            #expect(head.contains("Content-Length: 5\r\n"))
+            #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            // Nor does the exchange show it: what's recorded is what the app got.
+            let recorded = try await recordedResponses(harness.log, count: 2)
+            #expect(recorded.first?.body == Data())
+        }
+    }
+
+    @Test func givesAGetAScriptSendsAsAHeadAnEmptyBody() async throws {
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(
+                        name: "As HEAD", match: RequestMatch(path: "/hello"),
+                        action: .script(Script(code: "function onRequest(r) { r.method = 'HEAD' }")))))
+            // The server's response to HEAD has a GET's length, and the app that asked with GET
+            // would wait for a body that never comes.
+            let both = try await withRawConnection(port: harness.proxyPort) { app in
+                try await app.send(proxyRequest("GET", harness.originURL, "/hello"))
+                let first = try await app.read(through: "\r\n\r\n")
+                try await app.send(proxyRequest("GET", harness.originURL, "/chunked"))
+                return (first, try await app.read(through: "\r\n0\r\n\r\n"))
+            }
+            #expect(both.0.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(both.0.contains("Content-Length: 0\r\n"))
+            #expect(both.1.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            let recorded = try await recordedResponses(harness.log, count: 2)
+            #expect(recorded.first?.head.headers["Content-Length"] == "0")
+        }
+    }
+
     // MARK: - Reqly's own answers
 
     @Test func answersHeadWithTheHeadOfABlockRulesAnswer() async throws {

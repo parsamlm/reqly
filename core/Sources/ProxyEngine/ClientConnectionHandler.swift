@@ -865,6 +865,13 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 state = .forwarding(forwarding)
                 return
             }
+            let code = head.status.code
+            if forwarding.serverAskedForHead, !forwarding.appAskedForHead, code >= 200, code != 204, code != 304 {
+                // A breakpoint or a script sent the app's request as HEAD, so the server's length is
+                // for a body that doesn't come. The app gets the empty one Reqly has.
+                head.headers.remove(name: "Transfer-Encoding")
+                head.headers.replaceOrAdd(name: "Content-Length", value: "0")
+            }
             forwarding.responseStarted = true
             state = .forwarding(forwarding)
             engine.emit(.responseHead(forwarding.exchange, ResponseHead(head), at: Date()))
@@ -875,6 +882,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 state = .forwarding(forwarding)
                 return
             }
+            // A breakpoint or a script sent the app's HEAD as another method. The app gets no body,
+            // and the exchange records what the app got.
+            guard !forwarding.appAskedForHead else { return }
             engine.emit(.responseBody(forwarding.exchange, Data(buffer.readableBytesView)))
             context.write(wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
         case .end(let trailers):
