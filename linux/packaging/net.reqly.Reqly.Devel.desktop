@@ -18,3 +18,8 @@ Keywords=proxy;http;https;traffic;har;debug;
 MimeType=application/x-reqly-session;application/har+json;
 StartupNotify=true
 StartupWMClass=net.reqly.Reqly.Devel
+Actions=start-capturing;
+
+[Desktop Action start-capturing]
+Name=Start Capturing
+Exec=reqly-devel --start-capturing

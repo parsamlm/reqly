@@ -37,6 +37,7 @@ import Testing
         #expect(settings.startsCapturingOnLaunch)
         #expect(settings.decryptedHosts.entries.map(\.pattern.rawValue) == ["api.example.com", "*.test"])
         #expect(settings.decryptedHosts.entries.map(\.isOn) == [true, false])
+        #expect(!settings.showsNotificationIcon)
     }
 
     /// Each setting on its own: one that's missing or wrong keeps its first value, and the
@@ -106,6 +107,32 @@ import Testing
         settings.hasSeenWelcome = true
         settings.sidebarFoldedDevices = ["device:Pixel"]
         try settings.save(to: file)
+        #expect(AppSettings.load(from: file) == settings)
+    }
+
+    /// The notification area's icon shows at first, and Reqly hasn't yet said that it goes on in
+    /// the panel, with Windows' names.
+    @Test func remembersTheNotificationIcon() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "Settings.json")
+        let first = AppSettings()
+        #expect(first.showsNotificationIcon && !first.hasSaidItGoesOn)
+
+        try Data(#"{"showsNotificationIcon": false, "hasSaidItGoesOn": true}"#.utf8).write(to: file)
+        let read = AppSettings.load(from: file)
+        #expect(!read.showsNotificationIcon && read.hasSaidItGoesOn)
+
+        try Data(#"{"showsNotificationIcon": "no", "hasSaidItGoesOn": 1, "proxyPort": 9191}"#.utf8).write(to: file)
+        let lenient = AppSettings.load(from: file)
+        #expect(lenient.showsNotificationIcon && !lenient.hasSaidItGoesOn && lenient.proxyPort == 9191)
+
+        var settings = AppSettings()
+        settings.showsNotificationIcon = false
+        settings.hasSaidItGoesOn = true
+        try settings.save(to: file)
+        let saved = try String(contentsOf: file, encoding: .utf8)
+        #expect(saved.contains(#""showsNotificationIcon" : false"#) && saved.contains(#""hasSaidItGoesOn" : true"#))
         #expect(AppSettings.load(from: file) == settings)
     }
 

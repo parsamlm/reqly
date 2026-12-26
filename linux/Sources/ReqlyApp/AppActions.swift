@@ -40,6 +40,8 @@ extension App {
         add("protobuf-settings") { [weak self] in self?.forLive { $0.showProtobufSettings() } }
         add("about", waitsForDialogs: false) { [weak self] in self?.inFront { $0.showAbout() } }
         add("quit", accelerator: "<Control>q", waitsForDialogs: false) { [weak self] in self?.quit() }
+        // The desktop file's Start Capturing, from a later launch, as the panel's menu does it.
+        add("start-capturing", waitsForDialogs: false) { [weak self] in self?.startCapturingFromDesktop() }
 
         for kind in RuleKind.allCases {
             let action = g_simple_action_new_stateful(kind.actionName, nil, g_variant_new_boolean(0))!

@@ -29,6 +29,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var allowsNetworkDevices = false
     /// Whether Welcome to Reqly has opened. It opens once, the first time Reqly does.
     public var hasSeenWelcome = false
+    /// Whether Reqly puts its icon in your panel's notification area, where your desktop shows one,
+    /// as it does at first, as on Windows and the Mac.
+    public var showsNotificationIcon = true
+    /// Whether Reqly has said, once, that it goes on in the panel as you close its window.
+    public var hasSaidItGoesOn = false
     /// The devices folded away in the sidebar, by their rows' keys, each once. Linux's own: Windows
     /// keeps them only while it runs.
     public var sidebarFoldedDevices: [String] = []
@@ -59,6 +64,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             (.hidesSecretsInSessions, \.hidesSecretsInSessions), (.hidesSecretsInHar, \.hidesSecretsInHar),
             (.harIncludesResponseBodies, \.harIncludesResponseBodies),
             (.allowsNetworkDevices, \.allowsNetworkDevices), (.hasSeenWelcome, \.hasSeenWelcome),
+            (.showsNotificationIcon, \.showsNotificationIcon), (.hasSaidItGoesOn, \.hasSaidItGoesOn),
         ]
         for (key, setting) in switches {
             if let isOn = try? container.decodeIfPresent(Bool.self, forKey: key) {

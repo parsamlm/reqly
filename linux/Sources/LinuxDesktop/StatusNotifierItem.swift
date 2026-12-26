@@ -128,6 +128,8 @@ public final class StatusNotifierItem {
     /// Counts each start and stop, so an answer that comes after the item stopped, or started
     /// again, changes nothing.
     private var generation = 0
+    /// Whether the watcher that's there has taken the item, so its answer about a host counts.
+    private var isTaken = false
 
     public init(
         connection: OpaquePointer, id: String, title: String = "Reqly", iconName: String, iconThemePath: String,
@@ -172,6 +174,7 @@ public final class StatusNotifierItem {
             guard let self, self.generation == generation else { return }
             guard owned != nil else {
                 problem = "Reqly couldn't take the name \(busName) on the session bus."
+                isTaken = false
                 state = .noWatcher
                 return
             }
@@ -181,6 +184,7 @@ public final class StatusNotifierItem {
                     if owner != nil {
                         register()
                     } else {
+                        isTaken = false
                         state = .noWatcher
                     }
                 }
@@ -208,12 +212,14 @@ public final class StatusNotifierItem {
         busUnregister(objects, on: connection)
         objects = []
         menu.unregister()
+        isTaken = false
         state = .off
     }
 
     /// Registers with the watcher that's on the bus, by the item's name.
     private func register() {
         let generation = generation
+        isTaken = false
         state = .registering
         busCall(
             "RegisterStatusNotifierItem", of: Self.watcherName, at: Self.watcherPath, on: Self.watcherName,
@@ -224,6 +230,7 @@ public final class StatusNotifierItem {
             case .success:
                 registered += 1
                 problem = nil
+                isTaken = true
                 readHost()
             case .failure(let error):
                 problem = error.message
@@ -232,15 +239,15 @@ public final class StatusNotifierItem {
         }
     }
 
-    /// Reads whether a host shows icons. A watcher that doesn't say counts as one with a host.
+    /// Reads whether a host shows icons, once the watcher has taken the item. A watcher that
+    /// doesn't say counts as one with a host.
     private func readHost() {
         let generation = generation
         busRead(
             "IsStatusNotifierHostRegistered", of: Self.watcherName, at: Self.watcherPath, on: Self.watcherName,
             over: connection
         ) { [weak self] answer in
-            guard let self, self.generation == generation else { return }
-            guard case .registered = state else { return }
+            guard let self, self.generation == generation, isTaken else { return }
             switch answer {
             case .success(let value): state = .registered(hostShows: variantBool(value) ?? true)
             case .failure: state = .registered(hostShows: true)

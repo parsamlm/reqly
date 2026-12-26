@@ -147,6 +147,20 @@ import Testing
         #expect(try Options(["--settings-file", "/t/Settings.json", "--sets-system-proxy", "yes"]).setsSystemProxy)
     }
 
+    /// The desktop file's Start Capturing, which a real run takes, with files or without, and the
+    /// tray part's stand-in for logind. Neither makes a test run.
+    @Test func takesStartCapturingAndAStandInForLogind() throws {
+        let start = try Options(["--start-capturing"])
+        #expect(start.startCapturing && start.command == .open && !start.isTestRun && start.files.isEmpty)
+        #expect(try !Options([]).startCapturing)
+        #expect(try Options(["--start-capturing", "session.reqly"]).files == ["session.reqly"])
+        let logind = try Options(["--logind-bus", "unix:path=/t/logind"])
+        #expect(logind.logindBus == "unix:path=/t/logind" && !logind.isTestRun)
+        #expect(try Options([]).logindBus == nil)
+        #expect(throws: Options.UsageError("--logind-bus needs a value.")) { try Options(["--logind-bus"]) }
+        #expect(Options.help.contains("--start-capturing") && Options.help.contains("--logind-bus <address>"))
+    }
+
     @Test func takesTheLastOfAnOptionGivenTwice() throws {
         let options = try Options(["--port", "9191", "--sets-system-proxy", "yes", "--port", "9292"])
         #expect(options.port == 9292)

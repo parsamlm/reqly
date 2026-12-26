@@ -445,8 +445,9 @@ final class MainWindow {
             guard let self, !self.isShowingCapture else { return }
             self.captureSwitched(on: gtk_switch_get_active(cast(self.captureSwitch)) != 0)
         }
-        // A file's window closes alone; the live one hides, once capturing has stopped. The app
-        // quits once no window shows.
+        // A file's window closes alone; the live one hides, into the panel while Reqly's icon
+        // shows there, or else once capturing has stopped, and the app quits once no window
+        // shows: see App.closeWindow(_:).
         connect(window, "close-request") { [weak self] (arguments: Arguments) in
             if let self {
                 app.closeWindow(self)

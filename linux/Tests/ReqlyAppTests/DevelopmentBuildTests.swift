@@ -17,7 +17,8 @@ import Testing
 
     /// The development build's desktop file is the package's, but for its name, its program, its
     /// icon and its window's class, which are its own, so the two never mix in a menu or a dock,
-    /// and `reqly`, the package's program, is never a development build's.
+    /// and `reqly`, the package's program, is never a development build's, in its Start Capturing
+    /// either.
     @Test func hasADesktopFileOfItsOwn() throws {
         func lines(_ name: String) throws -> [String] {
             try String(contentsOf: Self.packaging.appending(path: name), encoding: .utf8)
@@ -32,12 +33,14 @@ import Testing
         #expect(
             development.filter(isOwn) == [
                 "Name=Reqly (Development)", "Exec=reqly-devel %F", "Icon=net.reqly.Reqly.Devel",
-                "StartupWMClass=net.reqly.Reqly.Devel",
+                "StartupWMClass=net.reqly.Reqly.Devel", "Name=Start Capturing", "Exec=reqly-devel --start-capturing",
             ])
         #expect(
             package.filter(isOwn) == [
                 "Name=Reqly", "Exec=reqly %F", "Icon=net.reqly.Reqly", "StartupWMClass=net.reqly.Reqly",
+                "Name=Start Capturing", "Exec=reqly --start-capturing",
             ])
+        #expect(package.contains("Actions=start-capturing;") && package.contains("[Desktop Action start-capturing]"))
     }
 
     /// A development build opens Reqly's files too, and installed by hand in your own applications
@@ -61,6 +64,20 @@ import Testing
             ["if [ -e /usr/share/applications/net.reqly.Reqly.desktop ]; then"]
             + types.map { "    gio mime \($0) net.reqly.Reqly.desktop" } + ["fi"]
         #expect(steps.contains(lines.joined(separator: "\n") + "\n"))
+    }
+
+    /// The notification area's glyph, which the package installs, is the one a run writes to its
+    /// icons' folder, under the build's name, a development build's too, with no mask or clip path,
+    /// which would keep GTK from painting it, and with KDE's style, by which Plasma paints it.
+    @Test func hasTheGlyphItWrites() throws {
+        let file = Icons.builtFrom.appending(path: "hicolor/symbolic/apps/net.reqly.Reqly-symbolic.svg")
+        let glyph = try String(contentsOf: file, encoding: .utf8)
+        #expect(glyph == Icons.glyph)
+        #expect(Icons.glyphName == "\(Build.current.appID)-symbolic")
+        #expect(!glyph.contains("<mask") && !glyph.contains("clip-path") && !glyph.contains("<clipPath"))
+        #expect(glyph.contains(#"<style id="current-color-scheme""#) && glyph.contains(".ColorScheme-Text"))
+        #expect(glyph.contains(#"viewBox="0 0 16 16""#) && !glyph.contains("<image"))
+        #expect(glyph.split(separator: "\n").allSatisfy { $0.count <= 110 })
     }
 
     /// Its icon is at each of the sizes the package's is, in the hicolor theme's folders.

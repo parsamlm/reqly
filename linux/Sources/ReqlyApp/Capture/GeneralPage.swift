@@ -8,8 +8,9 @@ extension SettingsDialog {
     static let ports = 1024...65535
 
     /// Settings › General: the port Reqly captures on, whether capturing starts when Reqly opens,
-    /// and which of your desktop's proxy settings it changes. Each change is saved at once, but a
-    /// port a reverse proxy listens on, which Reqly refuses, as the Mac does.
+    /// and which of your desktop's proxy settings it changes, then whether Reqly's icon shows in
+    /// the notification area. Each change is saved at once, but a port a reverse proxy listens on,
+    /// which Reqly refuses, as the Mac does.
     func generalPage() -> Widget {
         let page = adw_preferences_page_new()!
         adw_preferences_page_set_title(cast(page), "General")
@@ -75,6 +76,7 @@ extension SettingsDialog {
         adw_preferences_group_add(cast(capture), starts)
 
         adw_preferences_page_add(cast(page), cast(capture))
+        adw_preferences_page_add(cast(page), cast(notificationAreaGroup()))
         // Each time Settings opens: capturing may have started on another port since.
         whenPresented { [weak self] in
             guard let self else { return }
@@ -83,6 +85,40 @@ extension SettingsDialog {
             showPort(port, problem: nil)
         }
         return page
+    }
+
+    /// The title of the switch for the notification area's icon, as Windows' row has it, in a
+    /// group of its own.
+    static let notificationAreaTitle = "Show Reqly in the Notification Area"
+
+    /// The switch for the notification area's icon, on at first, as on Windows and the Mac. While
+    /// it's on and no notification area shows, its subtitle says why closing Reqly's window quits
+    /// Reqly, and it changes as one comes or goes.
+    private func notificationAreaGroup() -> Widget {
+        let group = adw_preferences_group_new()!
+        let row = adw_switch_row_new()!
+        adw_preferences_row_set_title(cast(row), Self.notificationAreaTitle)
+        adw_switch_row_set_active(cast(row), cBool(model.settings.showsNotificationIcon))
+        connect(row, "notify::active") { [weak self] in
+            let isOn = adw_switch_row_get_active(cast(row)) != 0
+            guard let self, isOn != model.settings.showsNotificationIcon else { return }
+            save { $0.showsNotificationIcon = isOn }
+        }
+        adw_preferences_group_add(cast(group), row)
+        // As the setting and the notification area change elsewhere. libadwaita leaves a subtitle
+        // that doesn't change as it is.
+        let show: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            let isOn = model.settings.showsNotificationIcon
+            if (adw_switch_row_get_active(cast(row)) != 0) != isOn {
+                adw_switch_row_set_active(cast(row), cBool(isOn))
+            }
+            adw_action_row_set_subtitle(
+                cast(row), isOn && model.notificationArea == .none ? TrayWords.noNotificationArea : "")
+        }
+        model.observe(show)
+        show()
+        return group
     }
 
     /// Which of your desktop's proxy settings capturing changes, as Windows' "Your network

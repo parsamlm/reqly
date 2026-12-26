@@ -529,6 +529,10 @@ jobs:
             icon=/usr/share/icons/hicolor/${size}x$size/apps/net.reqly.Reqly.png
             [[ -f $icon ]] || { echo "::error::The package has no $icon"; exit 1; }
           done
+          # The notification area's glyph, which panels find by name in hicolor.
+          glyph=/usr/share/icons/hicolor/symbolic/apps/net.reqly.Reqly-symbolic.svg
+          cmp "$glyph" linux/packaging/icons/hicolor/symbolic/apps/net.reqly.Reqly-symbolic.svg ||
+            { echo "::error::The package has no $glyph, or another"; exit 1; }
 
       - name: Check its desktop file and metainfo
         run: |
