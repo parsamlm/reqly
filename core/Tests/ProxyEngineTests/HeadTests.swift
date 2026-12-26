@@ -320,6 +320,66 @@ import Testing
         }
     }
 
+    /// How the response an app gets comes to end without the connection, though the server's ends with it.
+    enum OwnFraming: String, CaseIterable, Sendable {
+        /// A rule gives it the status 204, so it has no body.
+        case rewrittenTo204
+        /// The same, with 304.
+        case rewrittenTo304
+        /// A response script holds it whole, and it goes on with its length.
+        case held
+        /// A response script gives it the status 204.
+        case heldAs204
+
+        var action: RuleAction {
+            switch self {
+            case .rewrittenTo204: .rewrite([.setStatus(204)])
+            case .rewrittenTo304: .rewrite([.setStatus(304)])
+            case .held: .script(Script(code: "function onResponse(r) { }"))
+            case .heldAs204: .script(Script(code: "function onResponse(r) { r.status = 204 }"))
+            }
+        }
+    }
+
+    @Test(arguments: OwnFraming.allCases)
+    func keepsTheConnectionAfterAResponseThatEndsOnItsOwnFromAServerThatEndsByClosing(_ way: OwnFraming)
+        async throws
+    {
+        let body = "all of this, until the close"
+        let server = try await CannedOriginServer.start { method, path in
+            switch (method, path) {
+            case ("GET", "/until-close"):
+                ("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n" + body, true)
+            default:
+                ("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", false)
+            }
+        }
+        defer { Task { await server.stop() } }
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(Rule(name: "Framed", match: RequestMatch(path: "/until-close"), action: way.action)))
+            let origin = "http://127.0.0.1:\(server.port)"
+            // The app's response ends with its head, or with the length Reqly gives it, and the head doesn't
+            // say to close, so the app's next request on the connection gets its response.
+            let (head, rest) = try await withRawConnection(port: harness.proxyPort) { app in
+                try await app.send(proxyRequest("GET", origin, "/until-close"))
+                var head = try await app.read(through: "\r\n\r\n")
+                if way == .held {
+                    head += try await app.read(through: body)
+                }
+                try await app.send(proxyRequest("GET", origin, "/hello"))
+                return (head, try await app.read(through: "hello"))
+            }
+            let status = way == .held ? "200 OK" : way == .rewrittenTo304 ? "304 Not Modified" : "204 No Content"
+            #expect(head.hasPrefix("HTTP/1.1 \(status)\r\n"))
+            #expect(!head.lowercased().contains("connection: close"))
+            #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(rest.hasSuffix("\r\n\r\nhello"))
+            let recorded = try await recordedResponses(harness.log, count: 2)
+            #expect(recorded.map(\.body) == [way == .held ? Data(body.utf8) : Data(), Data("hello".utf8)])
+        }
+    }
+
     @Test func answersWithTheHeadAloneWhenALocalAnswersStatusHasNoBody() async throws {
         let file = URL.temporaryDirectory.appending(path: "ReqlyTests-\(UUID().uuidString).json")
         try Data(#"{"forecast":"sunny"}"#.utf8).write(to: file)

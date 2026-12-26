@@ -170,9 +170,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         /// closes the stream right away, and that's no failure.
         var responseEnded = false
         var serverKeepsAlive = true
-        /// The app's connection can stay open after the response: the server's does, or the app asked
-        /// with HEAD, whose response ends with its head however the server ends its own, and the head
-        /// doesn't say to close.
+        /// The app's connection can stay open after the response: the server's does, or the response the
+        /// app gets ends on its own, with no body or with a length Reqly gave it, however the server ends
+        /// its own, and its head doesn't say to close.
         var responseKeepsAlive = true
         /// The response the app gets can have a body: the app didn't ask with HEAD, and the status the
         /// rules leave the server's response with allows one.
@@ -864,8 +864,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             }
             forwarding.serverKeepsAlive =
                 head.version.major >= 2 || Self.keepsAlive(head, toHead: forwarding.serverAskedForHead)
-            forwarding.responseKeepsAlive =
-                forwarding.serverKeepsAlive || (forwarding.appAskedForHead && Self.keepsAlive(head, toHead: true))
+            forwarding.responseKeepsAlive = forwarding.serverKeepsAlive
             forwarding.switchingProtocols = head.status == .switchingProtocols
             forwarding.webSocket = WebSocketSettings(response: head)
             let serverSendsBody = !forwarding.serverAskedForHead && Self.statusHasBody(head.status.code)
@@ -893,6 +892,12 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                     head.headers.remove(name: "Transfer-Encoding")
                     head.headers.replaceOrAdd(name: "Content-Length", value: "0")
                     serverEncoding?.remove(from: &head.headers, goingWith: Data())
+                }
+                if !forwarding.appGetsBody || !serverSendsBody {
+                    // The app's response ends with its head, however the server ends its own, so the app's
+                    // connection stays open unless the head says to close.
+                    forwarding.responseKeepsAlive =
+                        forwarding.serverKeepsAlive || Self.keepsAlive(head, toHead: true)
                 }
             }
             forwarding.responseStarted = true
@@ -1329,6 +1334,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         } else if lengthFromBody {
             head.headers.replaceOrAdd(name: "Content-Length", value: String(body.count))
         }
+        // Framed this way, the response ends on its own, however the server ended its own, so the app's
+        // connection stays open unless the head says to close.
+        forwarding.responseKeepsAlive = forwarding.serverKeepsAlive || Self.keepsAlive(head, toHead: true)
         forwarding.responseStarted = true
         state = .forwarding(forwarding)
         engine.emit(.responseHead(forwarding.exchange, ResponseHead(head), at: Date()))
