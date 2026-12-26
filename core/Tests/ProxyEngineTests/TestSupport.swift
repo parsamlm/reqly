@@ -205,12 +205,18 @@ final class OriginServer: Sendable {
     }
 }
 
+/// How many bytes of its body each `/endless` response had sent when its connection or stream closed,
+/// by the `id` its request named.
+let endlessResponsesClosed = Mutex<[String: Int]>([:])
+
 final class OriginHandler: ChannelInboundHandler {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
 
     private var head: HTTPRequestHead?
     private var body = ByteBuffer()
+    /// The `/endless` response being sent: its `id`, and how many bytes of its body have gone.
+    private var endless: (id: String, sent: Int)?
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         switch unwrapInboundIn(data) {
@@ -222,6 +228,27 @@ final class OriginHandler: ChannelInboundHandler {
         case .end:
             if let head {
                 respond(to: head, context: context)
+            }
+        }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        if let endless {
+            endlessResponsesClosed.withLock { $0[endless.id] = endless.sent }
+        }
+        context.fireChannelInactive()
+    }
+
+    /// Sends the next piece of an `/endless` body once the last has gone, right away or after `pause`.
+    private func sendEndlessPiece(of size: Int, every pause: TimeAmount?, context: ChannelHandlerContext) {
+        let piece = ByteBuffer(repeating: UInt8(ascii: "x"), count: size)
+        context.writeAndFlush(wrapOutboundOut(.body(.byteBuffer(piece)))).assumeIsolated().whenSuccess {
+            self.endless?.sent += size
+            let next = { self.sendEndlessPiece(of: size, every: pause, context: context) }
+            if let pause {
+                context.eventLoop.assumeIsolated().scheduleTask(in: pause, next)
+            } else {
+                context.eventLoop.assumeIsolated().execute(next)
             }
         }
     }
@@ -278,6 +305,17 @@ final class OriginHandler: ChannelInboundHandler {
         case "/version":
             // Tells which version of HTTP the request came over.
             send("HTTP/\(head.version.major).\(head.version.minor)", context: context)
+        case "/endless":
+            // A body that never ends, in pieces of `piece` bytes, as fast as the app takes them, or one every
+            // `every` milliseconds, until the connection or stream closes, which `endlessResponsesClosed`
+            // tells by `id`.
+            let query = URLComponents(string: head.uri)?.queryItems ?? []
+            let value = { (name: String) in query.first { $0.name == name }?.value }
+            endless = (value("id") ?? "", 0)
+            let pause = value("every").flatMap(Int64.init).map(TimeAmount.milliseconds)
+            let responseHead = HTTPResponseHead(version: .http1_1, status: .ok)
+            context.writeAndFlush(wrapOutboundOut(.head(responseHead)), promise: nil)
+            sendEndlessPiece(of: value("piece").flatMap(Int.init) ?? 16 << 10, every: pause, context: context)
         case "/trailers":
             // Answers as gRPC does: the body, then the status in trailers.
             context.write(wrapOutboundOut(.head(HTTPResponseHead(version: head.version, status: .ok))), promise: nil)

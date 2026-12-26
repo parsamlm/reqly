@@ -404,11 +404,22 @@ import Testing
         }
     }
 
-    @Test(arguments: [false, true])
-    func givesTheNextResponseNothingOfABodyTheAppDoesntGet(decrypted: Bool) async throws {
-        // The server's connection closes with much of the body still to come. What it had read by then,
-        // and over TLS what comes until the server hears of the close, mustn't go to the exchange after,
-        // which here waits on a script with no server of its own yet.
+    /// Where an app's requests go.
+    enum Route: String, CaseIterable, Sendable {
+        /// Through the proxy, over plain HTTP.
+        case plain
+        /// Through a decrypted tunnel, to a server on HTTP/1.1.
+        case decrypted
+        /// Through a decrypted tunnel, to a server on HTTP/2, which gives each exchange a stream of its own
+        /// on a connection they share.
+        case decryptedToHTTP2
+    }
+
+    @Test(arguments: Route.allCases)
+    func givesTheNextResponseNothingOfABodyTheAppDoesntGet(_ route: Route) async throws {
+        // The server's connection closes with much of the body still to come, or a stream is left to bring
+        // the rest. What it had read by then, and over TLS what comes until the server hears of the close,
+        // mustn't go to the exchange after, which here waits on a script with no server of its own yet.
         let set = rules(
             Rule(
                 name: "As GET", match: RequestMatch(path: "/bytes"),
@@ -423,14 +434,15 @@ import Testing
         }
         func check(_ got: String, _ log: EventLog) async throws {
             let parts = got.components(separatedBy: "\r\n\r\n")
-            #expect(parts.first?.contains("Content-Length: 400000") == true)
+            #expect(parts.first?.lowercased().contains("content-length: 400000") == true)
             #expect(parts.dropFirst().first?.hasPrefix("HTTP/1.1 200 OK\r\n") == true)
             #expect(parts.count == 3 && parts.last == "hello")
             let recorded = try await recordedResponses(log, count: 2)
             #expect(recorded.map(\.body) == [Data(), Data("hello".utf8)])
+            #expect(log.events.compactMap(\.failure).isEmpty)
         }
-        if decrypted {
-            try await withDecryptingHarness { harness in
+        if route != .plain {
+            try await withDecryptingHarness(http2Origin: route == .decryptedToHTTP2) { harness in
                 harness.proxy.setRules(set)
                 let host = harness.origin.authority
                 let got = try await harness.withSecureCollectingConnection(to: host) { app in
@@ -438,6 +450,13 @@ import Testing
                     return await app.received.wait { $0.text.hasSuffix("hello") }.text
                 }
                 try await check(got, harness.log)
+                if route == .decryptedToHTTP2 {
+                    // The next exchange gets a stream of its own on the connection the first one opened.
+                    let events = harness.log.events
+                    #expect(events.compactMap(\.serverProtocol) == ["HTTP/2", "HTTP/2"])
+                    #expect(events.compactMap(\.reusedAddress).count == 1)
+                    #expect(harness.origin.connectionCount == 1)
+                }
             }
         } else {
             try await withHarness { harness in
@@ -448,6 +467,75 @@ import Testing
                 }
                 try await check(got, harness.log)
             }
+        }
+    }
+
+    @Test(arguments: [1000, 100_000])
+    func keepsAnHTTP2ServersConnectionThroughManyResponsesWithNoBodyForTheApp(bodySize: Int) async throws {
+        // Servers limit how many streams a client may reset, as NIO's do, to 200 in 30 seconds, and close
+        // the connection past that, with what's on it. The app gets no body of these, a short one that comes
+        // with its head, or one longer than a server on HTTP/2 may send before Reqly asks for more.
+        try await withDecryptingHarness(http2Origin: true) { harness in
+            let port = try await freePort()
+            await harness.proxy.setReverseProxies([
+                ReverseProxy(localPort: port, serverURL: "https://\(harness.origin.authority)")
+            ])
+            harness.proxy.setRules(
+                rules(Rule(name: "No body", match: RequestMatch(path: "/bytes"), action: .rewrite([.setStatus(204)]))))
+            let count = 250
+            let statuses = try await withProxyConnection(port: port) { app in
+                var statuses: [Int] = []
+                while statuses.count < count,
+                    let response = try? await app.send(
+                        .GET, "/bytes?n=\(bodySize)", headers: ["Host": "localhost:\(port)"])
+                {
+                    statuses.append(response.status)
+                }
+                return statuses
+            }
+            #expect(statuses == Array(repeating: 204, count: count))
+            #expect(harness.origin.connectionCount == 1)
+            #expect(harness.log.events.compactMap(\.failure).isEmpty)
+        }
+    }
+
+    /// How a body the app doesn't get keeps coming on a stream.
+    enum EndlessBody: String, CaseIterable, Sendable {
+        /// As fast as the stream lets it.
+        case fast
+        /// A little at a time.
+        case slow
+
+        var query: String { self == .fast ? "" : "&piece=1024&every=50" }
+    }
+
+    @Test(arguments: EndlessBody.allCases)
+    func resetsAnHTTP2StreamWhoseBodyTheAppDoesntGetIfItKeepsComing(_ body: EndlessBody) async throws {
+        try await withDecryptingHarness(http2Origin: true) { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(
+                        name: "As GET", match: RequestMatch(path: "/endless"),
+                        action: .script(Script(code: "function onRequest(r) { r.method = 'GET' }")))))
+            let host = harness.origin.authority
+            let id = UUID().uuidString
+            let (head, rest) = try await harness.withSecureCollectingConnection(to: host) { app in
+                try await headThenGet(
+                    on: app, head: "HEAD /endless?id=\(id)\(body.query) HTTP/1.1\r\nHost: \(host)\r\n\r\n",
+                    get: "GET /hello HTTP/1.1\r\nHost: \(host)\r\n\r\n")
+            }
+            #expect(head.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(rest.hasSuffix("\r\n\r\nhello"))
+            // The stream is left to end on its own, which this one never does, so it's reset once more of the
+            // body has come than Reqly lets come, or it has gone on for longer than Reqly lets it, as this slow
+            // one does long before it has brought that much.
+            try await waitUntil { endlessResponsesClosed.withLock { $0[id] != nil } }
+            let sent = try #require(endlessResponsesClosed.withLock { $0[id] })
+            #expect(sent < 2 << 20)
+            let events = harness.log.events
+            #expect(events.compactMap(\.serverProtocol) == ["HTTP/2", "HTTP/2"])
+            #expect(events.compactMap(\.failure).isEmpty)
         }
     }
 

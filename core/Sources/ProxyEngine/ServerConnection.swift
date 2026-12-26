@@ -33,6 +33,14 @@ final class ServerConnection {
     /// The TLS version, once the handshake finished.
     var tlsVersion: String?
     private var pending: [(part: HTTPClientRequestPart, promise: EventLoopPromise<Void>?)] = []
+    /// How many more bytes of a body no app gets may come before the stream is reset, once Reqly has let go
+    /// of it: see `letGo()`.
+    private var bytesLeftToDrop: Int?
+
+    /// How much of a body no app gets a stream Reqly has let go of may bring, and for how long, before Reqly
+    /// resets it.
+    static let dropLimit = 1 << 20
+    static let dropTime = TimeAmount.seconds(2)
 
     init(
         authority: Authority, usesTLS: Bool, network: NetworkProfile? = nil, onlyHTTP1: Bool = true,
@@ -83,6 +91,37 @@ final class ServerConnection {
         failPending()
     }
 
+    /// Lets a stream bring the rest of a response no app gets, and drops it, rather than reset the stream
+    /// now. A server counts the streams a client resets, and past a limit, as NIO's 200 in 30 seconds,
+    /// closes the connection the requests to it share, with the ones on it, while a body nobody gets mostly
+    /// ends soon. One that brings more than `dropLimit` bytes, or hasn't ended within `dropTime`, is reset.
+    func letGo() {
+        guard let channel else {
+            close()
+            return
+        }
+        bytesLeftToDrop = Self.dropLimit
+        let resetting = channel.eventLoop.assumeIsolated().scheduleTask(in: Self.dropTime) { self.close() }
+        // Nothing else holds the connection now, and it has to last as long as its stream does.
+        channel.closeFuture.assumeIsolated().whenComplete { _ in
+            resetting.cancel()
+            self.bytesLeftToDrop = nil
+        }
+    }
+
+    /// Drops `part` if it came after Reqly let go of the stream, as it belongs to no exchange, and resets
+    /// the stream once it has brought more than it may. Returns whether it dropped it.
+    func drops(_ part: HTTPClientResponsePart) -> Bool {
+        guard let left = bytesLeftToDrop else { return false }
+        if case .body(let buffer) = part {
+            bytesLeftToDrop = left - buffer.readableBytes
+            if buffer.readableBytes > left {
+                close()
+            }
+        }
+        return true
+    }
+
     /// Parts that were never written still owe their promises an answer.
     private func failPending() {
         for (_, promise) in pending {
@@ -125,7 +164,9 @@ final class ServerResponseHandler: ChannelInboundHandler, RemovableChannelHandle
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        client?.serverRead(unwrapInboundIn(data), from: connection)
+        let part = unwrapInboundIn(data)
+        if connection?.drops(part) == true { return }
+        client?.serverRead(part, from: connection)
     }
 
     func channelReadComplete(context: ChannelHandlerContext) {

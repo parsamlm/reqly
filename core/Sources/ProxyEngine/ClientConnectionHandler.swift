@@ -1038,14 +1038,25 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     /// app asked with HEAD, which a breakpoint or a script sent as another method, or a rule gave the response
     /// a status that has no body. The app's next request mustn't wait on a body the app never gets, which may
     /// be long, or never end, so once the app's request has ended, and the server's body didn't end in the
-    /// read its head came in, the exchange ends, and the server's connection closes with the rest of the
-    /// body. A body that came with its head ends the exchange as any other does, and the connection stays.
+    /// read its head came in, the exchange ends, and Reqly lets go of its server. A body that came with its
+    /// head ends the exchange as any other does, and the connection stays.
     private func endWithoutTheServersBody(context: ChannelHandlerContext) {
-        guard case .forwarding(var forwarding) = state, forwarding.requestEnded, forwarding.responseStarted,
+        guard case .forwarding(let forwarding) = state, forwarding.requestEnded, forwarding.responseStarted,
             !forwarding.responseEnded, !forwarding.appGetsBody, forwarding.serverSendsBody
         else { return }
-        forwarding.serverKeepsAlive = false
-        state = .forwarding(forwarding)
+        if let connection = server {
+            server = nil
+            if connection.isStream {
+                // A stream carries this exchange alone, and is left to bring the rest of the body, as a
+                // stream that's reset counts against the resets a server allows on the connection the
+                // requests to it share.
+                connection.letGo()
+            } else {
+                // A connection carries one exchange after another, and closes with the rest of the body.
+                connection.close()
+            }
+            readFromAppAgain()
+        }
         endResponse(nil, context: context)
     }
 
