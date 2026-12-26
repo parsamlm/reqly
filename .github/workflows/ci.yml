@@ -314,8 +314,9 @@ jobs:
   # linux/docker/Dockerfile has for Ubuntu 24.04, and the desktop's own font, as GNOME sets it.
   # Like every job that installs the .deb, it says add_repository=no first, so the package never
   # adds apt.reqly.net here, and apt-get update fails on any source it can't read. The self-check
-  # runs the installed program, which finds its icons in /usr/share/icons, as an ordinary account,
-  # as above, with the scripts and saved sessions its parts use from the checkout.
+  # runs the installed program as an ordinary account, as above, with the scripts and saved sessions
+  # its parts use from the checkout. The program finds its icons in /usr/share/icons alone, never in
+  # the checkout, though it was built at the same path.
   linux-app-elsewhere:
     name: Linux app on ${{ matrix.system.name }} (${{ matrix.arch }})
     needs: linux-app-release
@@ -370,12 +371,12 @@ jobs:
   # as apt installs it: first without Recommends, so its Depends alone must be enough for
   # reqly --version, and must bring GTK's SVG loader, without which GTK 4.14 and 4.18 show no
   # symbolic icon, Adwaita's or Reqly's own; then, after a purge, with them. In between, the desktop
-  # file and the AppStream metainfo it installs are checked, and the launcher's Crashes folder: only
-  # its account can open it. It writes add_repository=no and checks every source first, as
-  # linux-app-elsewhere does. On Ubuntu 24.04 x64, the build's own system, lintian checks the
-  # package, failing on any error or warning its overrides don't explain, and dpkg-shlibdeps says
-  # what the programs need, each of which Depends must name or bring: a library counts when
-  # apt-cache depends, following only Depends, reaches it from the package.
+  # file and the AppStream metainfo it installs are checked, the app's icon at its 8 sizes, and the
+  # launcher's Crashes folder: only its account can open it. It writes add_repository=no and checks
+  # every source first, as linux-app-elsewhere does. On Ubuntu 24.04 x64, the build's own system,
+  # lintian checks the package, failing on any error or warning its overrides don't explain, and
+  # dpkg-shlibdeps says what the programs need, each of which Depends must name or bring: a library
+  # counts when apt-cache depends, following only Depends, reaches it from the package.
   linux-package:
     name: Linux package on ${{ matrix.system.name }} (${{ matrix.arch }})
     needs: linux-app-release
@@ -426,6 +427,10 @@ jobs:
           runuser -u tester -- env -i HOME=/home/tester PATH=/usr/bin:/bin reqly --version
           [[ $(stat -c %a /home/tester/.local/state/reqly/Crashes) == 700 ]]
           /usr/lib/reqly/swift-backtrace --help > /dev/null
+          for size in 16 24 32 48 64 128 256 512; do
+            icon=/usr/share/icons/hicolor/${size}x$size/apps/net.reqly.Reqly.png
+            [[ -f $icon ]] || { echo "::error::The package has no $icon"; exit 1; }
+          done
 
       - name: Check its desktop file and metainfo
         run: |

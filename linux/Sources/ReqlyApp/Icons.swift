@@ -1,6 +1,7 @@
 import CGtk
 import Foundation
 import GtkBinding
+import LinuxDesktop
 import ReqlyBuild
 
 /// The few symbolic icons Reqly shows that not every icon theme has: the lock in the list's
@@ -115,10 +116,12 @@ enum Icons {
     /// striped `net.reqly.Reqly.Devel`, for the window and About, when Reqly runs from its build
     /// folder: linux/packaging/icons, in the hicolor theme's folders, from the checkout it was
     /// built from, while that's where it was. A package puts its icons in /usr/share/icons, where
-    /// GTK looks anyway.
+    /// GTK looks anyway, so the program it installs never looks in a checkout, even one where
+    /// its build's was, as in CI.
     @MainActor
     static func installAppIcon() {
-        guard let display = gdk_display_get_default(), let theme = gtk_icon_theme_get_for_display(display),
+        guard usesCheckoutIcons(program: ProxyGuard.currentExecutable),
+            let display = gdk_display_get_default(), let theme = gtk_icon_theme_get_for_display(display),
             FileManager.default.fileExists(atPath: builtFrom.appending(path: "hicolor").path)
         else { return }
         gtk_icon_theme_add_search_path(theme, builtFrom.path)
@@ -127,6 +130,15 @@ enum Icons {
     /// linux/packaging/icons in the checkout this program was built from.
     static let builtFrom = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appending(path: "packaging/icons", directoryHint: .isDirectory)
+
+    /// The folder the package installs the program in.
+    static let installedFolder = "/usr/lib/reqly/"
+
+    /// Whether `program` takes the app's icon from the checkout it was built from: any program
+    /// but the package's, in ``installedFolder``.
+    static func usesCheckoutIcons(program: String) -> Bool {
+        !program.hasPrefix(installedFolder)
+    }
 
     /// The icons' folder: `build`'s in `XDG_RUNTIME_DIR`, named by its app ID, which only you can
     /// open, or its own in your cache folder.

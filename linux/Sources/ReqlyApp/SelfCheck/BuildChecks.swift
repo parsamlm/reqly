@@ -47,7 +47,8 @@ extension SelfCheck {
         note(isDevelopment ? "windows: striped, with libadwaita's devel style" : "windows: not striped")
 
         // The app's icon, at every size, where GTK finds it: in the checkout it was built from, for a
-        // run from the build folder, or in /usr/share/icons, where the package puts it.
+        // run from the build folder, or in /usr/share/icons, where the package puts it, and only
+        // there for the package's program.
         let theme = try present(gtk_icon_theme_get_for_display(gdk_display_get_default()), "there's no icon theme")
         try require(gtk_icon_theme_has_icon(theme, id) != 0, "the icon theme has no \(id)")
         var iconFolders: Set<String> = []
@@ -62,6 +63,10 @@ extension SelfCheck {
             try require(
                 path.hasSuffix("/hicolor" + place), "at \(size) pixels, the icon is \(path.isEmpty ? "missing" : path)")
             iconFolders.insert(String(path.dropLast(place.count)))
+        }
+        // The package's program takes only the icons the package installs.
+        if !Icons.usesCheckoutIcons(program: ProxyGuard.currentExecutable) {
+            try require(iconFolders == ["/usr/share/icons/hicolor"], "the installed program's icon isn't the package's")
         }
         note("app icon: \(id), at its 8 sizes, 16 to 512 pixels, from \(iconFolders.sorted().joined(separator: ", "))")
 
