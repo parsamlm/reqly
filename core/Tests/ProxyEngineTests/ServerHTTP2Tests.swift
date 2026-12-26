@@ -144,8 +144,10 @@ import Testing
     @Test func keepsAConnectionWhoseServerAnswersOnAStreamTheAppCancelledBeforeItWentOut() async throws {
         // The server lets a connection have two streams open at once, which two downloads that never end hold, so
         // NIO holds the upload that comes next until one of them ends. The app cancels the upload, and then the first
-        // download, so NIO sends the upload, whose stream Reqly is done with, and what the server sends on it comes
-        // for a stream NIO no longer has. That ends nothing else: the other download keeps coming.
+        // download, so NIO sends the upload, whose stream Reqly is done with, and the server resets its stream as its
+        // head comes, which comes for a stream NIO no longer has. That ends nothing else: the other download keeps
+        // coming. The upload sends no body, as NIO would hold that too, and Reqly would stop reading the rest of it
+        // from the app while it waits.
         try await withDecryptingHarness(http2Origin: true, originStreamLimit: 2) { harness in
             let origin = harness.origin.authority
             let app = try await harness.openSecureConnection(inside: .http2)
@@ -156,8 +158,8 @@ import Testing
             }
             try await waitUntil { downloads.allSatisfy { $0.watcher.bodyBytes > 0 } }
             let upload = try await openStream(
-                on: app, .POST, "/echo", origin, headers: ["Content-Length": "300000"], body: 60_000, ends: false)
-            try await harness.log.wait { $0.compactMap(\.requestData).reduce(0) { $0 + $1.count } == 60_000 }
+                on: app, .POST, "/reset-at-head", origin, headers: ["Content-Length": "300000"], ends: false)
+            try await harness.log.wait { $0.compactMap(\.requestHead).count == 3 }
             // Closing a stream the app is still on resets it, which the close tells of as an error.
             try? await upload.stream.close()
             try await harness.log.wait { $0.contains { if case .appClosed = $0.failure { true } else { false } } }

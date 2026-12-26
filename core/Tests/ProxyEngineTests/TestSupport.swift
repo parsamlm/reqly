@@ -271,6 +271,10 @@ final class OriginHandler: ChannelInboundHandler {
         case .head(let head):
             self.head = head
             body.clear()
+            if head.uri == "/reset-at-head" {
+                // Over HTTP/2, resets the stream as the request's head comes, without its body.
+                context.close(promise: nil)
+            }
         case .body(var buffer):
             body.writeBuffer(&buffer)
         case .end:
