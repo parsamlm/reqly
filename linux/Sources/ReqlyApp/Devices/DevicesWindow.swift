@@ -43,6 +43,10 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
     let switcher: Widget
     let switcherBar: Widget
     let narrow: OpaquePointer
+    /// Gives the keyboard's focus back to the widget that had it as the window's breakpoint
+    /// changes, which takes it away for a frame, or for a tab, the chosen tab where the tabs are
+    /// now.
+    private var keptFocus: BreakpointFocus?
     let phones: PhonesPage
     let emulators: EmulatorsPage
     /// Your Android App…, once it has opened.
@@ -123,6 +127,17 @@ final class DevicesWindow: SecondaryWindow, ShowsAttention {
             Value.bool(value).with { adw_breakpoint_add_setter(narrow, cast(object), property, $0) }
         }
         adw_application_window_add_breakpoint(cast(window), narrow)
+        // The tab that had it hides as the tabs move: the chosen page's tab, where they are now,
+        // has it instead, as in the details.
+        let tabs = [switcher, switcherBar]
+        keptFocus = BreakpointFocus(
+            window: window,
+            instead: { focus in
+                guard tabs.contains(where: { focus == $0 || gtk_widget_is_ancestor(focus, $0) != 0 }) else {
+                    return nil
+                }
+                return tabs.lazy.compactMap { DetailsPane.chosenTab(in: $0) }.first
+            })
         for (signal, isNarrow) in [("apply", true), ("unapply", false)] {
             connect(narrow, signal) { [weak self] in
                 self?.phones.narrow(isNarrow)

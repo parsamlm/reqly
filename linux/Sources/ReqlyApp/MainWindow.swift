@@ -384,6 +384,14 @@ final class MainWindow {
         for breakpoint in [columnsGo, headerNarrows, sizeGoes] {
             adw_application_window_add_breakpoint(cast(window), breakpoint)
         }
+        // As each changes, libadwaita hides all the window holds for a frame, as it hides the
+        // details as their tabs move: whatever had the keyboard's focus has it again, a row or the
+        // search's field as well as a widget in the details, whose leaving waits for it. One
+        // keeper for the whole window, so no second one takes the focus GTK moves meanwhile for
+        // its own.
+        if let kept = BreakpointFocus(window: window) {
+            details.keepFocus(with: kept)
+        }
         self.detailsOver = detailsOver
         self.sidebarFolds = sidebarFolds
         self.listNarrows = listNarrows

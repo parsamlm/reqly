@@ -254,6 +254,9 @@ final class ComposerWindow: SecondaryWindow, ShowsAttention {
         let splitView = split
         Value.bool(true).with { adw_breakpoint_add_setter(collapses, cast(splitView), "collapsed", $0) }
         adw_application_window_add_breakpoint(cast(window), collapses)
+        // As it changes, libadwaita hides all the window holds for a frame, as it hides the
+        // details as their tabs move.
+        details.keepFocus(in: window)
 
         let text = ComposerWords.editableText(draft.body)
         let isTooBig = text != nil && ComposerWords.isTooBigToEdit(draft.body)

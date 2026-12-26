@@ -70,6 +70,11 @@ final class ScriptEditor: SecondaryWindow {
     /// Whether the window is 600 sp wide or less, where the fields stack and the header bar has
     /// no Minimize, Maximize or window icon.
     private var isNarrow = false
+    /// Gives the keyboard's focus back to the widget that had it as the window's breakpoints
+    /// change, which takes it away for a frame, so you go on typing as the window narrows or
+    /// widens, and makes Save the window's default widget again, which GTK takes away then too,
+    /// so Enter in a field still saves.
+    private var keptFocus: BreakpointFocus?
     private let header: Widget
     /// One tag for each color, and one for punctuation, under them.
     private var tags: [CodeText.Color?: UnsafeMutablePointer<GtkTextTag>] = [:]
@@ -312,6 +317,7 @@ final class ScriptEditor: SecondaryWindow {
         adw_window_add_breakpoint(cast(window), narrow)
         narrowest = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 450sp"))
         adw_window_add_breakpoint(cast(window), narrowest)
+        keptFocus = BreakpointFocus(window: window)
 
         searchSettings = cast(gtk_source_search_settings_new())
         gtk_source_search_settings_set_wrap_around(cast(searchSettings), 1)
