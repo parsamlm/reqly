@@ -246,8 +246,9 @@ LINUX_SWIFT = "6.4.1"
 ICU = "76.1"
 
 
-def swift_runtime(version, about):
-    """Swift's runtime at `version`, with what an app says it carries."""
+def swift_runtime(version, about, texts=()):
+    """Swift's runtime at `version`, with what an app says it carries, and the texts of the code in it that
+    has a license of its own."""
     return {
         "name": "Swift",
         "version": version,
@@ -266,6 +267,7 @@ def swift_runtime(version, about):
                 "file": f"swift-foundation-{version}-NOTICE.txt",
                 "source": f"https://github.com/swiftlang/swift-foundation/blob/swift-{version}-RELEASE/NOTICE.txt",
             },
+            *texts,
         ],
     }
 
@@ -309,15 +311,31 @@ RUNTIMES = [
     ),
     ICU_RUNTIME,
 ]
+# Linux's Swift runtime also carries uuid.c, in swift-corelibs-foundation, and the copy of it in
+# swift-foundation, with the same notice, which has a license of its own that asks for its notice to
+# go with the program. Windows' does too, which a change of its own will add.
 LINUX_RUNTIMES = [
     swift_runtime(
         LINUX_SWIFT,
         "Reqly for Linux carries Swift's runtime, from the Swift project, linked into its program: the"
         " standard library, from swift and swift-experimental-string-processing, Dispatch, with"
         " BlocksRuntime, from swift-corelibs-libdispatch, and Foundation, from swift-corelibs-foundation,"
-        " swift-foundation and swift-foundation-icu. Beside the program is Swift's backtracer,"
-        " swift-backtrace, from swift, which writes a report when Reqly crashes. Each is under the license"
-        " in LICENSE.txt. Foundation also carries ICU, which this list has on its own.",
+        " swift-foundation, swift-foundation-icu and swift-collections, whose collections Foundation has as"
+        " _FoundationCollections. Beside the program is Swift's backtracer, swift-backtrace, from swift,"
+        " which writes a report when Reqly crashes. Each is under the license in LICENSE.txt, but for code"
+        " that came from elsewhere: swift-foundation's NOTICE.txt names the code it took from other"
+        " projects, with their licenses, and uuid.c, in swift-corelibs-foundation and swift-foundation, has"
+        " a license of its own. Foundation also carries ICU, which this list has on its own.",
+        [
+            {
+                "title": "uuid.c, in swift-corelibs-foundation and swift-foundation",
+                "file": f"swift-corelibs-foundation-{LINUX_SWIFT}-uuid.txt",
+                "source": "the notice at the top of https://github.com/swiftlang/swift-corelibs-foundation/blob/"
+                f"swift-{LINUX_SWIFT}-RELEASE/Sources/CoreFoundation/uuid.c, uncommented, without its"
+                " %Begin-Header% and %End-Header% lines",
+                "license": BSD,
+            }
+        ],
     ),
     ICU_RUNTIME,
 ]
@@ -777,9 +795,12 @@ def runtimes(specs, warnings, required=False):
             )
             for text in spec["texts"]
         ]
-        # The first text is the license.
+        # The first text is the license, and others may name theirs.
         if texts[0]:
             check_license(spec["name"], spec["license"], texts[0]["text"])
+        for text, found in zip(spec["texts"], texts):
+            if found and "license" in text:
+                check_license(f"{spec['name']}'s {text['title']}", text["license"], found["text"])
         notices += [text for text in texts if text]
         listed.append(
             {
@@ -847,6 +868,7 @@ DEP5_NAMES = {
     MIT: "Expat",
     APACHE: "Apache-2.0",
     APACHE_RLE: "Apache-2.0 with Swift exception",
+    BSD: "BSD-3-clause",
     UNICODE_V3: "Unicode-3.0",
     # The licenses of BoringSSL's files.
     "isc": "ISC",
@@ -863,6 +885,9 @@ DEP5_FILES = {
 }
 # Where Swift's Runtime Library Exception starts, after the Apache License 2.0, and ends.
 RUNTIME_EXCEPTION = (r"^As an exception, if you use this Software", r"4\(d\) of the License\.$")
+# The licenses whose words a notice has after its copyright lines: where they start and end, so that
+# the license's own paragraph has them, as well as the notice.
+DEP5_LICENSE_CUTS = {"BSD-3-clause": (r"^Redistribution and use in source and binary forms", r"^DAMAGE\.$")}
 # The notices whose text is a license paragraph of its own, so it's there once.
 DEP5_LICENSE_NOTICES = {"BoringSSL's LICENSE": "OpenSSL", UNICODE["title"]: "Unicode-3.0"}
 # The rule for Reqly's name and icon, in the words the Mac's and Windows' About have, as TRADEMARKS.md says.
@@ -875,7 +900,16 @@ TRADEMARK_TEXT = (
 )
 DEP5_TRADEMARK_FILES = "design/logo/* linux/packaging/icons/* usr/share/icons/*/apps/net.reqly.Reqly.*"
 # The order of the licenses' own paragraphs, at the end.
-DEP5_LICENSE_ORDER = ["Expat", "Apache-2.0", DEP5_NAMES[APACHE_RLE], "ISC", "OpenSSL", "Unicode-3.0", TRADEMARK]
+DEP5_LICENSE_ORDER = [
+    "Expat",
+    "Apache-2.0",
+    DEP5_NAMES[APACHE_RLE],
+    "BSD-3-clause",
+    "ISC",
+    "OpenSSL",
+    "Unicode-3.0",
+    TRADEMARK,
+]
 
 
 def prose(text):
@@ -911,7 +945,8 @@ def license_of_notice(package, spec, notice):
     title, text = notice["title"], notice["text"]
     if title == license_file(spec):
         return [DEP5_NAMES[package["license"]]]
-    parts = spec.get("copied", []) + spec.get("missing", [])
+    texts = [text for text in spec.get("texts", []) if "license" in text]
+    parts = spec.get("copied", []) + spec.get("missing", []) + texts
     part = next((part for part in parts if part["title"] == title), None)
     if part:
         return [DEP5_NAMES[part["license"]]]
@@ -998,6 +1033,9 @@ def copyright_file(packages):
             for name in license_of_notice(package, spec, notice):
                 if name not in names:
                     names.append(name)
+                if name in DEP5_LICENSE_CUTS and notice["title"] != license_file(spec):
+                    origin = f"{package['name']}'s {notice['title']}"
+                    licenses.setdefault(name, []).append(cut(notice["text"], *DEP5_LICENSE_CUTS[name], origin))
             holders += [line for line in copyright_lines(notice["text"]) if line not in holders]
             kept = DEP5_LICENSE_NOTICES.get(notice["title"])
             if kept:

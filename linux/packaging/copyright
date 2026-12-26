@@ -958,13 +958,14 @@ Files: usr/lib/swift_static/* usr/libexec/swift/linux/swift-backtrace-static usr
 Copyright: Apple Inc. and the Swift project authors
  Copyright (c) 2015-2016, Wojciech Muła, Alfred Klomp, Daniel Lemire
  Copyright (c) 2016 Nick Galbreath
-License: Apache-2.0 with Swift exception
+ Copyright (c) 2004 Apple Computer, Inc. All rights reserved.
+License: Apache-2.0 with Swift exception and BSD-3-clause
 Comment: Swift 6.4.1, from https://www.swift.org, linked into usr/lib/reqly/reqly, with its backtracer as
  usr/lib/reqly/swift-backtrace.
  .
  Swift's runtime:
  .
- Reqly for Linux carries Swift's runtime, from the Swift project, linked into its program: the standard library, from swift and swift-experimental-string-processing, Dispatch, with BlocksRuntime, from swift-corelibs-libdispatch, and Foundation, from swift-corelibs-foundation, swift-foundation and swift-foundation-icu. Beside the program is Swift's backtracer, swift-backtrace, from swift, which writes a report when Reqly crashes. Each is under the license in LICENSE.txt. Foundation also carries ICU, which this list has on its own.
+ Reqly for Linux carries Swift's runtime, from the Swift project, linked into its program: the standard library, from swift and swift-experimental-string-processing, Dispatch, with BlocksRuntime, from swift-corelibs-libdispatch, and Foundation, from swift-corelibs-foundation, swift-foundation, swift-foundation-icu and swift-collections, whose collections Foundation has as _FoundationCollections. Beside the program is Swift's backtracer, swift-backtrace, from swift, which writes a report when Reqly crashes. Each is under the license in LICENSE.txt, but for code that came from elsewhere: swift-foundation's NOTICE.txt names the code it took from other projects, with their licenses, and uuid.c, in swift-corelibs-foundation and swift-foundation, has a license of its own. Foundation also carries ICU, which this list has on its own.
  .
  swift-foundation's NOTICE.txt:
  .
@@ -1247,6 +1248,36 @@ Comment: Swift 6.4.1, from https://www.swift.org, linked into usr/lib/reqly/reql
  .
    * HOMEPAGE:
      * https://github.com/client9/stringencoders
+ .
+ uuid.c, in swift-corelibs-foundation and swift-foundation:
+ .
+ Copyright (c) 2004 Apple Computer, Inc. All rights reserved.
+ .
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions
+ are met:
+ 1. Redistributions of source code must retain the above copyright
+    notice, and the entire permission notice in its entirety,
+    including the disclaimer of warranties.
+ 2. Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+ 3. The name of the author may not be used to endorse or promote
+    products derived from this software without specific prior
+    written permission.
+ .
+ THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+ WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE, ALL OF
+ WHICH ARE HEREBY DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE
+ LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+ OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+ BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+ USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
+ DAMAGE.
 
 Files: usr/lib/swift_static/linux/lib_FoundationICU.a
 Copyright: Copyright © 2016-2024 Unicode, Inc.
@@ -1846,6 +1877,33 @@ License: Apache-2.0 with Swift exception
  portions of this Software are embedded into the binary product as a result,
  you may redistribute such product without providing attribution as would
  otherwise be required by Sections 4(a), 4(b) and 4(d) of the License.
+
+License: BSD-3-clause
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions
+ are met:
+ 1. Redistributions of source code must retain the above copyright
+ notice, and the entire permission notice in its entirety,
+ including the disclaimer of warranties.
+ 2. Redistributions in binary form must reproduce the above copyright
+ notice, this list of conditions and the following disclaimer in the
+ documentation and/or other materials provided with the distribution.
+ 3. The name of the author may not be used to endorse or promote
+ products derived from this software without specific prior
+ written permission.
+ .
+ THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+ WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE, ALL OF
+ WHICH ARE HEREBY DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE
+ LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+ OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+ BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+ LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+ USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
+ DAMAGE.
 
 License: ISC
  Permission to use, copy, modify, and/or distribute this software for any
