@@ -4,11 +4,13 @@
 # account, so the computer trusts no certificate of Reqly's once Reqly is gone. apt has no window
 # to ask in, and a package doesn't touch home folders, so the copies in each account's browsers
 # and Firefox, and the keys, stay; linux/README.md says how to take those out. On remove, Reqly's
-# apt source, its key and /etc/default/reqly stay, so apt update still works and apt install reqly
-# brings Reqly back. On purge, what postinst wrote goes: the source only when its first line is
-# still Reqly's; /etc/default/reqly only when Reqly wrote it, and otherwise the line in it that
-# says Reqly added the source; and the key only when no source apt reads names it, so a source you
-# set up by hand keeps working. linux/scripts/package.sh packs it.
+# apt source, its key and /etc/default/reqly stay, so apt install reqly brings Reqly back. Only a
+# package's postinst brings a new key, so once the repository signs with a subkey the key that
+# stays doesn't have, apt update fails on the source until Reqly is installed again or purged. On
+# purge, what postinst wrote goes: the source only when its first line is still Reqly's;
+# /etc/default/reqly only when Reqly wrote it, and otherwise the lines in it that say Reqly added
+# the source, through a link if it's one, which stays; and the key only when no source apt reads
+# names it, so a source you set up by hand keeps working. linux/scripts/package.sh packs it.
 #   postrm remove   takes the roots out
 #   postrm purge    takes the roots out, and what postinst wrote
 #   postrm upgrade|failed-upgrade|abort-install|abort-upgrade|disappear ...
@@ -26,6 +28,9 @@ settings=/etc/default/reqly
 # The first lines postinst writes in the source and in /etc/default/reqly.
 sourceHeader="# Added by Reqly's package, which keeps it up to date through apt. To stop that, delete this"
 settingsHeader="# Written by Reqly's package. repository_added=yes says it has added Reqly's apt source,"
+# A line postinst reads as repository_added=yes: with or without quotes, and with blanks, a
+# comment or a CR after it.
+recorded="^[[:space:]]*repository_added[[:space:]]*=[[:space:]]*[\"']\{0,1\}yes[\"']\{0,1\}[[:space:]]*\(#.*\)\{0,1\}\$"
 
 case ${1:-} in
     remove | purge) ;;
@@ -80,8 +85,8 @@ fi
 if [ -f "$settings" ]; then
     if [ "$(head -n 1 "$settings")" = "$settingsHeader" ]; then
         rm -f "$settings"
-    elif grep -qx 'repository_added=yes' "$settings"; then
-        sed -i '/^repository_added=yes$/d' "$settings"
+    elif grep -q "$recorded" "$settings"; then
+        sed -i --follow-symlinks "/$recorded/d" "$settings"
     fi
 fi
 if [ -f "$keyring" ] && ! named "$keyring"; then

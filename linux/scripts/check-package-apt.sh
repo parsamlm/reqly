@@ -10,24 +10,33 @@
 # signed with that key, and checks that apt reads it through a file: source, with --verifier: gpgv
 # on Ubuntu, sqv on Debian 13. Then the cases, each from a system without Reqly, all of them
 # unless some are named:
-#   opt-out    with add_repository=no in /etc/default/reqly, installs the package from the
-#              repository, as a source of the job's own, and upgrades it through apt: no source is
-#              written, the key is, and purge takes the key out and leaves the file as it was
-#   adds       installs the package: the source is Reqly's, line by line, with the key and
-#              /etc/default/reqly; configuring again changes nothing. With its URIs line pointed at
-#              the repository, apt-get update reads it through the package's own Signed-By, and apt
-#              upgrades to the next version, which replaces an older key, and leaves the changed
-#              file. remove keeps it all, and apt-get update still works; apt-get install reqly
-#              brings it back; purge leaves nothing
-#   deleted    over a source exactly as a release's package wrote it, a beta's writes its own; once
-#              you delete it, the next version doesn't add it again, and replaces an older key
-#   settings   with an /etc/default/reqly of your own, the package adds its line, and purge takes
-#              only that line out
-#   by-hand    beside a source you wrote, in reqly.sources or a .list, the package adds nothing,
-#              and purge keeps that source and its key. A source that's only a comment doesn't count
-#   arguments  postinst's and postrm's other arguments change nothing, and ones they don't know
-#              fail; a release's postinst moves the beta source to stable; a quoted
-#              add_repository="no" stops it too
+#   opt-out      with add_repository=no in /etc/default/reqly, installs the package from the
+#                repository, as a source of the job's own, and upgrades it through apt: no source
+#                is written, the key is, and purge takes the key out and leaves the file as it was
+#   adds         installs the package: the source is Reqly's, line by line, with the key and
+#                /etc/default/reqly; configuring again changes nothing. With its URIs line pointed
+#                at the repository, apt-get update reads it through the package's own Signed-By,
+#                and apt upgrades to the next version, which replaces an older key, and leaves the
+#                changed file. remove keeps it all, and apt-get update still works; apt-get install
+#                reqly brings it back; purge leaves nothing
+#   deleted      over a source exactly as a release's package wrote it, a beta's writes its own;
+#                once you delete it, the next version doesn't add it again, and replaces an older
+#                key
+#   interrupted  over a source exactly as Reqly writes it, with no /etc/default/reqly, or an empty
+#                one, as a postinst that stopped between the two leaves them, the package says it
+#                added the source, so once you delete it, the next version doesn't add it again
+#   settings     with an /etc/default/reqly of your own, the package adds its line, and purge
+#                takes only that line out, also through a link to a file elsewhere, which stays,
+#                and with a blank and a CR after the line
+#   by-hand      beside a source you wrote, in reqly.sources, another .sources, a .list or
+#                sources.list, and a reqly.sources of yours for another address, the package adds
+#                nothing, and purge keeps that source and its key. A source that's only a comment
+#                doesn't count
+#   arguments    postinst's and postrm's other arguments change nothing, even with no source, key
+#                or settings, and ones they don't know fail; a release's postinst moves the beta
+#                source to stable, but not one you changed to beta; add_repository=no stops it with
+#                quotes, blanks, a comment or a CR around it, and a hand-written
+#                repository_added=yes with a blank after it counts
 # Run it as root in a throwaway container, with apt-utils, gpg, gpg-agent, gpgv and xz-utils, and
 # Reqly's dependencies installed: it installs and purges Reqly, and writes in /etc. It never reaches
 # https://apt.reqly.net: apt fetches only in apt-get update, which runs here only while no source
@@ -48,7 +57,7 @@ fail() {
 [[ $# -ge 3 && $2 == --verifier && ($3 == gpgv || $3 == sqv) ]] || usage
 package=$(cd "$1" && pwd) verifier=$3
 shift 3
-all=(opt-out adds deleted settings by-hand arguments)
+all=(opt-out adds deleted interrupted settings by-hand arguments)
 cases=("$@")
 ((${#cases[@]})) || cases=("${all[@]}")
 for name in "${cases[@]}"; do
@@ -75,9 +84,12 @@ next=$app~~ci$run.1-1
 source=/etc/apt/sources.list.d/reqly.sources
 settings=/etc/default/reqly
 installed=/usr/share/keyrings/reqly-archive-keyring.pgp
-# The job's own source for the repository, and a source written by hand.
+# The job's own source for the repository, and sources and settings written by hand.
 ours=/etc/apt/sources.list.d/ci-repository.sources
 byHand=/etc/apt/sources.list.d/ci-by-hand.list
+byHandSources=/etc/apt/sources.list.d/ci-by-hand.sources
+list=/etc/apt/sources.list
+elsewhere=/etc/ci-settings
 guard=/etc/apt/apt.conf.d/00ci-closed-host
 postinst=/var/lib/dpkg/info/reqly.postinst
 postrm=/var/lib/dpkg/info/reqly.postrm
@@ -85,7 +97,24 @@ postrm=/var/lib/dpkg/info/reqly.postrm
 # apt reads the repository as _apt.
 work=$(mktemp -d /tmp/apt-cases.XXXXXX)
 chmod 0755 "$work"
-trap 'rm -rf "$work" "$guard" "$ours" "$byHand"' EXIT
+# sources.list as it was, which by-hand writes a line in, and puts back.
+listWas=
+saveList() {
+    if [[ -e $list ]]; then
+        cp -a "$list" "$work/sources.list"
+        listWas=copy
+    else
+        listWas=none
+    fi
+}
+restoreList() {
+    case $listWas in
+        copy) cp -a "$work/sources.list" "$list" ;;
+        none) rm -f "$list" ;;
+    esac
+    listWas=
+}
+trap 'restoreList; rm -rf "$work" "$guard" "$ours" "$byHand" "$byHandSources" "$elsewhere"' EXIT
 cat >"$guard" <<'EOF'
 // check-package-apt.sh's: nothing for apt.reqly.net leaves this computer while it runs.
 Acquire::http::Proxy::apt.reqly.net "http://127.0.0.1:9/";
@@ -111,6 +140,19 @@ written() {
     cat <<EOF
 # Added by Reqly's package, which keeps it up to date through apt. To stop that, delete this
 # file; Reqly won't add it again. https://reqly.net/docs/install/
+EOF
+    if [[ $1 == stable ]]; then
+        cat <<EOF
+# This source has Reqly's releases. To have its betas as well, change stable to beta below.
+# Reqly's package leaves a file you've changed as you left it.
+EOF
+    else
+        cat <<EOF
+# This source has Reqly's betas and releases. Once a release is installed, its package moves
+# this file to stable, unless you've changed it.
+EOF
+    fi
+    cat <<EOF
 Types: deb
 URIs: https://apt.reqly.net
 Suites: $1
@@ -172,7 +214,7 @@ fresh() {
     local status
     status=$(dpkg-query -W -f='${db:Status-Status}' reqly 2>/dev/null || true)
     [[ -z $status || $status == not-installed ]] || run dpkg --purge reqly
-    rm -f "$source" "$settings" "$installed" "$ours" "$byHand"
+    rm -f "$source" "$settings" "$installed" "$ours" "$byHand" "$byHandSources"
 }
 madison() {
     apt-cache madison reqly | awk -F'[|]' -v where="file:$work/repo beta/main $arch Packages" \
@@ -321,6 +363,28 @@ deleted() {
     leftovers
 }
 
+interrupted() {
+    local before
+    for before in 'no settings' 'empty settings'; do
+        fresh
+        # As a postinst left them that stopped once it had written the source: before it wrote
+        # /etc/default/reqly, or once it had made it, with nothing in it, as when /etc is full.
+        written beta >"$source"
+        chmod 0644 "$source"
+        [[ $before == 'no settings' ]] || install -m 0644 /dev/null "$settings"
+        run apt-get install -y --no-install-recommends "$deb"
+        written beta | holds "$source" "over a source as Reqly writes it, with $before"
+        reqlySettings | holds "$settings" "postinst says it added the source, which it had, with $before"
+        rm "$source"
+        run apt-get install -y --no-install-recommends "$work/next.deb"
+        gone "$source" "after an upgrade, once you deleted it, with $before at first"
+        run apt-get purge -y reqly
+        gone "$settings" "after purge, with $before at first"
+        gone "$installed" "after purge, with $before at first"
+        leftovers
+    done
+}
+
 settingsOfYourOwn() {
     fresh
     # Without its last line's newline.
@@ -334,6 +398,24 @@ settingsOfYourOwn() {
     gone "$installed" "after purge"
     printf '# Mine.\nsomething=1\n' | holds "$settings" "purge takes only its line out"
     rm "$settings"
+    leftovers
+
+    # A link to a file of yours elsewhere, whose line then has a blank and a CR after it, as an
+    # editor might leave it.
+    mkdir -p "$elsewhere"
+    printf '# Mine, elsewhere.\nsomething=1\n' >"$elsewhere/defaults"
+    ln -s "$elsewhere/defaults" "$settings"
+    run apt-get install -y --no-install-recommends "$deb"
+    written beta | holds "$source" "beside a link to settings of your own"
+    [[ $(readlink "$settings") == "$elsewhere/defaults" ]] || fail "postinst replaced the link to your settings."
+    printf '# Mine, elsewhere.\nsomething=1\nrepository_added=yes\n' |
+        holds "$elsewhere/defaults" "postinst adds its line through the link"
+    sed -i 's/^repository_added=yes$/repository_added=yes \r/' "$elsewhere/defaults"
+    run apt-get purge -y reqly
+    [[ $(readlink "$settings") == "$elsewhere/defaults" ]] || fail "purge replaced the link to your settings."
+    printf '# Mine, elsewhere.\nsomething=1\n' |
+        holds "$elsewhere/defaults" "purge takes its line out through the link, with a blank and a CR after it"
+    rm -r "$settings" "$elsewhere"
     leftovers
 }
 
@@ -363,7 +445,44 @@ byHand() {
     run apt-get purge -y reqly
     keyIn "after purge, as your .list names it"
     leftovers "$installed"
+    rm "$byHand" "$installed"
+
+    printf 'Types: deb\nURIs: https://apt.reqly.net\nSuites: stable\nComponents: main\nSigned-By: %s\n' \
+        "$installed" >"$byHandSources"
+    run apt-get install -y --no-install-recommends "$deb"
+    gone "$source" "beside another .sources you wrote"
+    gone "$settings" "beside another .sources you wrote"
+    keyIn "beside another .sources you wrote"
+    run apt-get purge -y reqly
+    keyIn "after purge, as your other .sources names it"
+    leftovers "$installed"
+    rm "$byHandSources" "$installed"
+
+    saveList
+    printf 'deb [signed-by=%s] https://apt.reqly.net stable main\n' "$installed" >>"$list"
+    run apt-get install -y --no-install-recommends "$deb"
+    gone "$source" "beside a line in sources.list"
+    gone "$settings" "beside a line in sources.list"
+    keyIn "beside a line in sources.list"
+    run apt-get purge -y reqly
+    keyIn "after purge, as sources.list names it"
+    leftovers "$installed"
+    restoreList
     rm "$installed"
+
+    # A reqly.sources of yours for another address, such as a mirror's, isn't Reqly's to write.
+    printf 'Types: deb\nURIs: https://mirror.invalid/reqly\nSuites: stable\nComponents: main\nSigned-By: %s\n' \
+        "$installed" >"$source"
+    hand=$(state "$source")
+    run apt-get install -y --no-install-recommends "$deb"
+    [[ $(state "$source") == "$hand" ]] || fail "postinst changed a reqly.sources of yours for another address."
+    gone "$settings" "beside a reqly.sources of yours for another address"
+    keyIn "beside a reqly.sources of yours for another address"
+    run apt-get purge -y reqly
+    [[ $(state "$source") == "$hand" ]] || fail "purge changed a reqly.sources of yours for another address."
+    keyIn "after purge, as your reqly.sources for another address names it"
+    leftovers "$source" "$installed"
+    rm "$source" "$installed"
 
     printf '# deb [signed-by=%s] https://apt.reqly.net stable main\n' "$installed" >"$byHand"
     run apt-get install -y --no-install-recommends "$deb"
@@ -377,7 +496,7 @@ byHand() {
 }
 
 arguments() {
-    local before argument script
+    local before argument script changed setting file
     fresh
     run apt-get install -y --no-install-recommends "$deb"
     before=$(snapshot)
@@ -385,6 +504,16 @@ arguments() {
         run "$postinst" "$argument" "$version"
         [[ $(snapshot) == "$before" ]] || fail "postinst $argument changed something."
     done
+    # And with none of them there, where configuring would write all three.
+    rm "$source" "$settings" "$installed"
+    for argument in abort-upgrade abort-remove abort-deconfigure; do
+        run "$postinst" "$argument" "$version"
+        gone "$source" "after postinst $argument"
+        gone "$settings" "after postinst $argument"
+        gone "$installed" "after postinst $argument"
+    done
+    run "$postinst" configure "$version"
+    [[ $(snapshot) == "$before" ]] || fail "Configuring didn't put the source, the key and the settings back."
     for argument in upgrade failed-upgrade abort-install abort-upgrade disappear; do
         run "$postrm" "$argument" "$version"
         [[ $(snapshot) == "$before" ]] || fail "postrm $argument changed something."
@@ -405,16 +534,39 @@ arguments() {
     reqlySettings | holds "$settings" "after a release over a beta"
     run "$postinst" configure "$version"
     written beta | holds "$source" "a beta's package rewrites the stable source exactly as Reqly wrote it"
-    for setting in 'add_repository="no"' "add_repository='no'" '  add_repository=no'; do
+    # Changed to have betas, the way the file says: then neither a beta's package nor a release's
+    # rewrites it.
+    run sh "$work/postinst-release" configure "$version"
+    written stable | holds "$source" "a release's package, again"
+    sed -i 's/^Suites: stable$/Suites: beta/' "$source"
+    changed=$(state "$source")
+    run "$postinst" configure "$version"
+    [[ $(state "$source") == "$changed" ]] || fail "A beta's package rewrote a source you changed to beta."
+    run sh "$work/postinst-release" configure "$version"
+    [[ $(state "$source") == "$changed" ]] || fail "A release's package rewrote a source you changed to beta."
+    # The opt-out however it's written, as the last line that sets it.
+    for setting in 'add_repository="no"' "add_repository='no'" '  add_repository=no' 'add_repository=no ' \
+        $'add_repository=no\t' $'add_repository=no\r' 'add_repository=no # I set up apt myself' \
+        "add_repository = 'no'  # off"; do
         rm -f "$source"
         printf '# Mine.\nadd_repository=yes\n%s\n' "$setting" >"$settings"
         chmod 0644 "$settings"
         run "$postinst" configure "$version"
-        gone "$source" "with $setting"
-        printf '# Mine.\nadd_repository=yes\n%s\n' "$setting" | holds "$settings" "with $setting"
+        gone "$source" "with $(printf %q "$setting")"
+        printf '# Mine.\nadd_repository=yes\n%s\n' "$setting" | holds "$settings" "with $(printf %q "$setting")"
     done
+    # A whole file with CRs, as one written on Windows.
+    rm -f "$source"
+    printf '# Mine.\r\nadd_repository=yes\r\nadd_repository=no\r\n' >"$settings"
+    run "$postinst" configure "$version"
+    gone "$source" "with a file whose lines end in CRs"
+    # And repository_added=yes, written by hand with a blank after it.
+    printf 'repository_added=yes \n' >"$settings"
+    run "$postinst" configure "$version"
+    gone "$source" "with repository_added=yes and a blank after it"
     run apt-get purge -y reqly
     gone "$installed" "after purge"
+    holds "$settings" "purge takes out repository_added=yes with a blank after it" </dev/null
     rm "$settings"
     leftovers
 }
@@ -425,6 +577,7 @@ for name in "${cases[@]}"; do
         opt-out) optOut ;;
         adds) adds ;;
         deleted) deleted ;;
+        interrupted) interrupted ;;
         settings) settingsOfYourOwn ;;
         by-hand) byHand ;;
         arguments) arguments ;;
