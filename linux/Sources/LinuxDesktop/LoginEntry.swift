@@ -38,7 +38,8 @@ public struct LoginEntry: Sendable {
         self.init(
             file: base("XDG_CONFIG_HOME", ".config").appending(path: "autostart", directoryHint: .isDirectory)
                 .appending(path: Self.fileName(for: build)),
-            folderNote: base("XDG_STATE_HOME", ".local/state").appending(path: "\(build.folderName)/MadeAutostartFolder"))
+            folderNote: base("XDG_STATE_HOME", ".local/state")
+                .appending(path: "\(build.folderName)/MadeAutostartFolder"))
     }
 
     /// The entry's text: it runs `executable --restore-proxy restoreFile`, and shows nowhere.

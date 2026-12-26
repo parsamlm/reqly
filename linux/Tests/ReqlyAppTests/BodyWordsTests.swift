@@ -141,7 +141,8 @@ import Testing
             PreviewView.openingFolder(environment: runtime, build: .package)?.path
                 == "/run/user/1000/net.reqly.Reqly/images")
         #expect(PreviewView.openingFolder(environment: cache, build: .package)?.path == "/home/u/.cache/reqly/images")
-        #expect(PreviewView.openingFolder(environment: relative, build: .package)?.path == "/home/u/.cache/reqly/images")
+        #expect(
+            PreviewView.openingFolder(environment: relative, build: .package)?.path == "/home/u/.cache/reqly/images")
         #expect(
             PreviewView.openingFolder(environment: runtime, build: .development)?.path
                 == "/run/user/1000/net.reqly.Reqly.Devel/images")
