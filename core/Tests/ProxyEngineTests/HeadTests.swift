@@ -522,6 +522,27 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true]) func recordsNoTrailersAfterAStatusThatHasNoBody(held: Bool) async throws {
+        try await withHarness { harness in
+            // A rule gives the server's response the status 204, or a script does, once it's held whole.
+            let action: RuleAction =
+                held
+                ? .script(Script(code: "function onResponse(r) { r.status = 204 }")) : .rewrite([.setStatus(204)])
+            harness.proxy.setRules(rules(Rule(name: "Empty", match: RequestMatch(path: "/trailers"), action: action)))
+            let (head, rest) = try await headThenGet(
+                port: harness.proxyPort, head: proxyRequest("GET", harness.originURL, "/trailers"),
+                get: proxyRequest("GET", harness.originURL, "/hello"))
+            #expect(head.hasPrefix("HTTP/1.1 204 No Content\r\n"))
+            #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(rest.hasSuffix("\r\n\r\nhello"))
+            // Trailers come after a body, which a 204 doesn't have. The app gets none, and the exchange
+            // shows none.
+            let recorded = try await recordedResponses(harness.log, count: 2)
+            #expect(recorded.map(\.body) == [Data(), Data("hello".utf8)])
+            #expect(harness.log.events.compactMap(\.responseTrailers).isEmpty)
+        }
+    }
+
     @Test func answersWithTheHeadAloneWhenALocalAnswersStatusHasNoBody() async throws {
         let file = URL.temporaryDirectory.appending(path: "ReqlyTests-\(UUID().uuidString).json")
         try Data(#"{"forecast":"sunny"}"#.utf8).write(to: file)
@@ -563,6 +584,10 @@ import Testing
         case blockedWith204
         /// A rule that gives the server's response the status 204.
         case rewrittenTo204
+        /// The same, for a response with trailers.
+        case rewrittenTo204WithTrailers
+        /// A script that gives the response with trailers the status 204, once it's held whole.
+        case heldAs204WithTrailers
 
         var request: (method: HTTPMethod, path: String) {
             switch self {
@@ -572,6 +597,8 @@ import Testing
             case .getSentAsHead: (.GET, "/hello")
             case .blockedWith204: (.GET, "/quiet")
             case .rewrittenTo204: (.GET, "/version")
+            case .rewrittenTo204WithTrailers: (.GET, "/trailers?empty")
+            case .heldAs204WithTrailers: (.GET, "/trailers?held")
             }
         }
     }
@@ -588,10 +615,16 @@ import Testing
                         action: .script(
                             Script(code: "function onRequest(r) { r.method = r.method == 'HEAD' ? 'GET' : 'HEAD' }"))),
                     Rule(
-                        name: "As GET", match: RequestMatch(path: "/trailers"),
+                        name: "As GET", match: RequestMatch(path: "/trailers", method: "HEAD"),
                         action: .script(Script(code: "function onRequest(r) { r.method = 'GET' }"))),
                     Rule(name: "Quiet", match: RequestMatch(path: "/quiet"), action: .block(.status(204))),
-                    Rule(name: "Empty", match: RequestMatch(path: "/version"), action: .rewrite([.setStatus(204)]))))
+                    Rule(name: "Empty", match: RequestMatch(path: "/version"), action: .rewrite([.setStatus(204)])),
+                    Rule(
+                        name: "Empty with trailers", match: RequestMatch(path: "/trailers?empty"),
+                        action: .rewrite([.setStatus(204)])),
+                    Rule(
+                        name: "Held with trailers", match: RequestMatch(path: "/trailers?held"),
+                        action: .script(Script(code: "function onResponse(r) { r.status = 204 }")))))
             let multiplexer = try await harness.openSecureConnection(inside: .http2)
             let host = harness.origin.authority
             let response = try await sendOverStream(multiplexer, way.request.method, way.request.path, authority: host)
@@ -610,7 +643,7 @@ import Testing
                 #expect(response.status == 200)
             case .getSentAsHead:
                 #expect(response.status == 200 && length == ["0"])
-            case .blockedWith204, .rewrittenTo204:
+            case .blockedWith204, .rewrittenTo204, .rewrittenTo204WithTrailers, .heldAs204WithTrailers:
                 #expect(response.status == 204 && length.isEmpty)
             }
             // The stream ended as it should, so the next one on the connection works.

@@ -175,7 +175,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         /// its own, and its head doesn't say to close.
         var responseKeepsAlive = true
         /// The response the app gets can have a body: the app didn't ask with HEAD, and the status the
-        /// rules leave the server's response with allows one.
+        /// rules, a script or a breakpoint leave the response with allows one.
         var appGetsBody = true
         var switchingProtocols = false
         /// What the server agreed to, when it switched to WebSocket.
@@ -993,10 +993,11 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         guard case .forwarding(var forwarding) = state else { return }
         forwarding.responseEnded = true
         state = .forwarding(forwarding)
-        // Trailers come after a body, which a response to HEAD doesn't have, even when a breakpoint or
-        // a script sent the request as a GET whose response has them. The app gets none, and the
-        // exchange shows none.
-        let trailers = forwarding.appAskedForHead ? nil : trailers
+        // Trailers come after a body, which the app's response doesn't have when the app asked with HEAD,
+        // even if a breakpoint or a script sent the request as a GET whose response has them, or when a
+        // rule, a script or a breakpoint gave it a 204 or a 304. The app gets none, and the exchange shows
+        // none.
+        let trailers = forwarding.appGetsBody ? trailers : nil
         if let trailers, !trailers.isEmpty {
             engine.emit(.responseTrailers(forwarding.exchange, Headers(trailers)))
         }
@@ -1356,6 +1357,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         } else if lengthFromBody {
             head.headers.replaceOrAdd(name: "Content-Length", value: String(body.count))
         }
+        forwarding.appGetsBody = hasBody
         // Framed this way, the response ends on its own, however the server ended its own, so the app's
         // connection stays open unless the head says to close.
         forwarding.responseKeepsAlive = forwarding.serverKeepsAlive || Self.keepsAlive(head, toHead: true)
