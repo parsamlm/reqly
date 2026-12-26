@@ -162,6 +162,40 @@ import Testing
         }
     }
 
+    @Test func closesEachSharedConnectionOnceItsStreamsEndAsTheUpstreamProxyChanges() async throws {
+        // Two apps on HTTP/2, whose connections share one event loop, and so the connections to the server, send 180
+        // requests that the server holds, as many as Reqly lets one connection have streams on, and the next request
+        // goes over another connection, which then has nothing on it. Once the upstream proxy changes, the requests
+        // that come next go the new way, so the second connection closes at once, and the first once the server has
+        // answered the rest.
+        try await withDecryptingHarness(http2Origin: true, originStreamLimit: 200, proxyOnOneLoop: true) { harness in
+            let origin = harness.origin.authority
+            let apps = [
+                try await harness.openSecureConnection(inside: .http2),
+                try await harness.openSecureConnection(inside: .http2),
+            ]
+            let (id, count) = (UUID().uuidString, 180)
+            try await withThrowingTaskGroup(of: String.self) { group in
+                for request in 0..<count {
+                    group.addTask {
+                        try await sendOverStream(apps[request % 2], .GET, "/held?id=\(id)", authority: origin).body
+                    }
+                }
+                try await waitUntil { heldResponseCount(id) == count }
+                let next = try await sendOverStream(apps[1], .GET, "/hello", authority: origin)
+                #expect(next.body == "hello")
+                #expect(harness.origin.connectionCount == 2)
+                harness.proxy.setUpstreamProxy(nil)
+                try await waitUntil { harness.origin.openConnectionCount == 1 }
+                releaseHeldResponses(count, of: id)
+                for try await body in group {
+                    #expect(body == "held")
+                }
+            }
+            try await waitUntil { harness.origin.openConnectionCount == 0 }
+        }
+    }
+
     @Test func letsAServerSendMuchMoreOnAConnectionThanOnAStreamBeforeAskingForMore() async throws {
         // Each stream may bring 64 KB before Reqly asks for more, which over a long way to the server takes a round
         // trip. Were the connection to bring no more than that either, its streams would share one stream's 64 KB,
