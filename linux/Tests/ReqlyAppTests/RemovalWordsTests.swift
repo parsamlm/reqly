@@ -1,3 +1,4 @@
+import ReqlyBuild
 import Testing
 
 @testable import ReqlyApp
@@ -24,5 +25,24 @@ import Testing
             HTTPSPage.removalQuestion(isStandIn: true, isKeyGone: false, reminder: reminder)
                 == "Reqly stops decrypting HTTPS, and removes this test run's certificate. Nothing on this computer "
                 + "changes. You can set up HTTPS again at any time.")
+    }
+
+    /// Remove Certificate… removes nothing while the other build is open, since both use the one
+    /// certificate, and says which build to quit. This build being open doesn't count: it's the one
+    /// asking.
+    @Test func waitsForTheOtherBuild() {
+        let other = Build.all.first { $0 != .current }!
+        #expect(HTTPSModel.otherBuildOpen { _ in false } == nil)
+        #expect(HTTPSModel.otherBuildOpen { $0 == Build.current.appID } == nil)
+        #expect(HTTPSModel.otherBuildOpen { $0 == other.appID } == other)
+        #expect(HTTPSModel.otherBuildOpen { _ in true } == other)
+        #expect(
+            HTTPSModel.openElsewhere(.package)
+                == "Reqly is open too, and decrypts with the same certificate. Quit it first, then remove the "
+                + "certificate.")
+        #expect(
+            HTTPSModel.openElsewhere(.development)
+                == "Reqly (Development) is open too, and decrypts with the same certificate. Quit it first, then "
+                + "remove the certificate.")
     }
 }
