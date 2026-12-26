@@ -124,11 +124,14 @@ extension SelfCheck {
         let text = RowText(row)
         let process = try present(Processes.read(getpid()), "this process can't be read")
         let entries = list.icons.entries
-        // Reqly's name, when its entry is the one this process matches.
+        // Reqly's entry, when it's the one this process matches: this build's, or the other
+        // build's, as when the package is installed and this is a development build elsewhere.
         let reqly = await onOwnThread {
-            entries.entry(for: process).flatMap { $0.id == Crediting.reqlyID ? $0.name : nil }
+            entries.entry(for: process).flatMap { entry in
+                Crediting.reqlyIDs.contains(entry.id) ? (name: entry.name, id: entry.id) : nil
+            }
         }
-        let app = reqly ?? process.name
+        let app = reqly?.name ?? process.name
         note("row: \(text.app) · \(text.method) · \(text.host) · \(text.path) · \(text.status) · \(text.size)")
         try require(text.app == app, "the row's app is \(text.app), not \(app)")
         try require(row.source?.path == process.path, "the row's program is \(row.source?.path ?? "none")")
@@ -142,8 +145,8 @@ extension SelfCheck {
         }
         let names = themedNames(try present(icon, "there's no icon"))
         note("app icon: \(names.joined(separator: ", "))")
-        if reqly != nil {
-            try require(names.first == Crediting.reqlyID, "the app's icon isn't Reqly's")
+        if let reqly {
+            try require(names.first == reqly.id, "the app's icon isn't Reqly's, \(reqly.id)")
         } else {
             try require(names.first == AppIcon.genericName, "the app's icon isn't a program's")
         }
