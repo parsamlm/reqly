@@ -373,11 +373,14 @@ jobs:
   # the focus and draws text in ways 1.5 doesn't. Each installs the .deb with apt, which brings the
   # libraries the program needs, with what the self-check runs on headless, as
   # linux/docker/Dockerfile has for Ubuntu 24.04, and the desktop's own font, as GNOME sets it.
-  # Like every job that installs the .deb, it says add_repository=no first, so the package never
-  # adds apt.reqly.net here, and apt-get update fails on any source it can't read. The self-check
-  # runs the installed program as an ordinary account, as above, with the scripts and saved sessions
-  # its parts use from the checkout. The program finds its icons in /usr/share/icons alone, never in
-  # the checkout, though it was built at the same path.
+  # It says add_repository=no first, so the package never adds apt.reqly.net here, and apt-get
+  # update fails on any source it can't read. Every job that installs the .deb does the same, but
+  # for linux-package's apt cases: there the package adds its source, and check-package-apt.sh runs
+  # apt-get update only while no source names apt.reqly.net, and sends anything for it to a port
+  # where nothing listens. The self-check runs the installed program as an ordinary account, as
+  # above, with the scripts and saved sessions its parts use from the checkout. The program finds
+  # its icons in /usr/share/icons alone, never in the checkout, though it was built at the same
+  # path.
   linux-app-elsewhere:
     name: Linux app on ${{ matrix.system.name }} (${{ matrix.arch }})
     needs: linux-app-release
@@ -462,13 +465,13 @@ jobs:
   # reqly --version, and must bring GTK's SVG loader, without which GTK 4.14 and 4.18 show no
   # symbolic icon, Adwaita's or Reqly's own; then, after a purge, with them. In between, the desktop
   # file and the AppStream metainfo it installs are checked, the app's icon at its 8 sizes, and the
-  # launcher's Crashes folder: only its account can open it. It writes add_repository=no and checks
-  # every source first, as linux-app-elsewhere does. On Ubuntu 24.04 x64, the build's own system,
-  # lintian checks the package, failing on any error or warning its overrides don't explain, and
-  # dpkg-shlibdeps says what the programs need, each of which Depends must name or bring: a library
-  # counts when apt-cache depends, following only Depends, reaches it from the package. Then the apt
-  # repository's script is checked, and what the package does to apt, through a repository built
-  # from it.
+  # launcher's Crashes folder: only its account can open it. Those installs write add_repository=no
+  # and check every source first, as linux-app-elsewhere does. On Ubuntu 24.04 x64, the build's own
+  # system, lintian checks the package, failing on any error or warning its overrides don't explain,
+  # and dpkg-shlibdeps says what the programs need, each of which Depends must name or bring: a
+  # library counts when apt-cache depends, following only Depends, reaches it from the package. Then
+  # the apt repository's script is checked, and what the package does to apt, through a repository
+  # built from it, mostly without add_repository=no.
   linux-package:
     name: Linux package on ${{ matrix.system.name }} (${{ matrix.arch }})
     needs: linux-app-release
@@ -598,8 +601,10 @@ jobs:
       # With a repository apt-repository.sh builds from this package and a copy one version higher,
       # both repacked with a throwaway key the step makes, which signs it: the package's source and
       # key on a fresh install, the opt-out, a source you wrote, a source you deleted, remove and
-      # purge, apt-get update through the package's own Signed-By, and an upgrade through apt. It
-      # never reaches https://apt.reqly.net: the script says how.
+      # purge, apt-get update through the package's own Signed-By, and an upgrade through apt. Most
+      # cases install it without add_repository=no, so it writes its source for apt.reqly.net, but it
+      # never reaches https://apt.reqly.net: the script says how. Its apt-get update reads only the
+      # cases' own sources, so it needs neither Ubuntu's nor Debian's archive.
       - name: Check what the package does to apt
         run: bash linux/scripts/check-package-apt.sh package --verifier ${{ matrix.system.verifier }}
 
