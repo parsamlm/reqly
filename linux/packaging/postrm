@@ -1,43 +1,90 @@
 #!/bin/sh
-# The package's postrm, which dpkg runs as root after it removes Reqly: it takes every account's
-# Reqly root out of this computer's list, as reqly-trust remove does for one account, so the
-# computer trusts no certificate of Reqly's once Reqly is gone. apt has no window to ask in, and a
-# package doesn't touch home folders, so the copies in each account's browsers and Firefox, and the
-# keys, stay; linux/README.md says how to take those out. linux/scripts/package.sh packs it.
-#   postrm remove|purge   takes the roots out
-#   postrm <anything else> such as upgrade, does nothing
-# A failure here only goes to standard error: removing Reqly goes on.
-set -u
+# The package's postrm, which dpkg runs as root after it removes Reqly. On remove and purge, it
+# takes every account's Reqly root out of this computer's list, as reqly-trust remove does for one
+# account, so the computer trusts no certificate of Reqly's once Reqly is gone. apt has no window
+# to ask in, and a package doesn't touch home folders, so the copies in each account's browsers
+# and Firefox, and the keys, stay; linux/README.md says how to take those out. On remove, Reqly's
+# apt source, its key and /etc/default/reqly stay, so apt update still works and apt install reqly
+# brings Reqly back. On purge, what postinst wrote goes: the source only when its first line is
+# still Reqly's; /etc/default/reqly only when Reqly wrote it, and otherwise the line in it that
+# says Reqly added the source; and the key only when no source apt reads names it, so a source you
+# set up by hand keeps working. linux/scripts/package.sh packs it.
+#   postrm remove   takes the roots out
+#   postrm purge    takes the roots out, and what postinst wrote
+#   postrm upgrade|failed-upgrade|abort-install|abort-upgrade|disappear ...
+#                   does nothing
+# A failure in the roots' steps only goes to standard error: removing Reqly goes on.
+set -eu
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
 folder=/usr/local/share/ca-certificates/reqly
 hooks=/etc/ca-certificates/update.d
+keyring=/usr/share/keyrings/reqly-archive-keyring.pgp
+source=/etc/apt/sources.list.d/reqly.sources
+settings=/etc/default/reqly
+# The first lines postinst writes in the source and in /etc/default/reqly.
+sourceHeader="# Added by Reqly's package, which keeps it up to date through apt. To stop that, delete this"
+settingsHeader="# Written by Reqly's package. repository_added=yes says it has added Reqly's apt source,"
 
 case ${1:-} in
     remove | purge) ;;
-    *) exit 0 ;;
+    upgrade | failed-upgrade | abort-install | abort-upgrade | disappear) exit 0 ;;
+    *)
+        echo "reqly's postrm doesn't know \"${1:-}\"." >&2
+        exit 1
+        ;;
 esac
-# Only a folder reqly-trust made, never a link to somewhere else.
-{ [ -d "$folder" ] && [ ! -L "$folder" ]; } || exit 0
 
-# The links update-ca-certificates made, for the hooks below.
-links=
-for file in "$folder"/reqly-ca-*.crt; do
-    [ -e "$file" ] || continue
-    link=/etc/ssl/certs/$(basename "$file" .crt).pem
-    [ ! -e "$link" ] || links="$links $link"
-done
-rm -rf "$folder"
-said=$(update-ca-certificates --fresh 2>&1) || echo "reqly: update-ca-certificates failed: $said" >&2
-# update-ca-certificates never tells its hooks, such as Java's keystore, about a local certificate
-# it took out, so they hear it here as reqly-trust remove tells them: "-" and each link's path, a
-# line each, on standard input.
-if [ -n "$links" ] && [ -d "$hooks" ]; then
-    run-parts --test -- "$hooks" | while read -r hook; do
-        for link in $links; do
-            printf -- '-%s\n' "$link"
-        done | "$hook" >/dev/null 2>&1 || echo "reqly: $hook failed." >&2
+# The roots, from a folder reqly-trust made, never from a link to somewhere else.
+roots() {
+    { [ -d "$folder" ] && [ ! -L "$folder" ]; } || return 0
+    # The links update-ca-certificates made, for the hooks below.
+    links=
+    for file in "$folder"/reqly-ca-*.crt; do
+        [ -e "$file" ] || continue
+        link=/etc/ssl/certs/$(basename "$file" .crt).pem
+        [ ! -e "$link" ] || links="$links $link"
     done
+    rm -rf "$folder" || echo "reqly: couldn't remove $folder." >&2
+    said=$(update-ca-certificates --fresh 2>&1) || echo "reqly: update-ca-certificates failed: $said" >&2
+    # update-ca-certificates never tells its hooks, such as Java's keystore, about a local
+    # certificate it took out, so they hear it here as reqly-trust remove tells them: "-" and each
+    # link's path, a line each, on standard input.
+    if [ -n "$links" ] && [ -d "$hooks" ]; then
+        run-parts --test -- "$hooks" | while read -r hook; do
+            for link in $links; do
+                printf -- '-%s\n' "$link"
+            done | "$hook" >/dev/null 2>&1 || echo "reqly: $hook failed." >&2
+        done
+    fi
+}
+
+# Whether a source apt reads, outside its comments, names this, as in postinst.
+named() {
+    for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+        [ -f "$file" ] || continue
+        if grep -v '^[[:space:]]*#' "$file" | grep -qF -- "$1"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+roots
+[ "$1" = purge ] || exit 0
+
+if [ -f "$source" ] && [ "$(head -n 1 "$source")" = "$sourceHeader" ]; then
+    rm -f "$source"
+fi
+if [ -f "$settings" ]; then
+    if [ "$(head -n 1 "$settings")" = "$settingsHeader" ]; then
+        rm -f "$settings"
+    elif grep -qx 'repository_added=yes' "$settings"; then
+        sed -i '/^repository_added=yes$/d' "$settings"
+    fi
+fi
+if [ -f "$keyring" ] && ! named "$keyring"; then
+    rm -f "$keyring"
 fi
 exit 0

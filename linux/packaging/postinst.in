@@ -1,0 +1,125 @@
+#!/bin/sh
+# The package's postinst, which dpkg runs as root once Reqly's files are in place. It puts the apt
+# repository's key where apt reads it, and adds Reqly's apt repository, https://apt.reqly.net, as
+# a source, so apt keeps Reqly up to date with the rest of the system. linux/scripts/package.sh
+# packs it, with the package's suite, stable for a release and beta for a beta, in place of
+# @SUITE@, and its architecture in place of @ARCH@.
+#   postinst configure [<version>]  copies the key from /usr/share/reqly, every time, so a new
+#                                   subkey reaches every copy, and adds the source, as below
+#   postinst abort-upgrade|abort-remove|abort-deconfigure ...
+#                                   does nothing: the key and the source stay as they were
+# The source is /etc/apt/sources.list.d/reqly.sources. It's added only when /etc/default/reqly
+# doesn't say add_repository=no, Reqly hasn't added it before, which repository_added=yes there
+# says, so a source you deleted stays deleted, and no other source names apt.reqly.net, since two
+# different Signed-By files for one repository stop apt reading any source. Once it's there, a
+# later package writes it again only while it's exactly as a package of Reqly's wrote it: so a
+# beta's moves to stable when a release is installed over it, and one you changed stays as you
+# left it. With add_repository=no, the package never writes it. postrm keeps it all on remove,
+# and takes out what Reqly wrote on purge.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+suite=@SUITE@
+arch=@ARCH@
+carried=/usr/share/reqly/reqly-archive-keyring.pgp
+keyring=/usr/share/keyrings/reqly-archive-keyring.pgp
+source=/etc/apt/sources.list.d/reqly.sources
+settings=/etc/default/reqly
+
+case ${1:-} in
+    configure) ;;
+    abort-upgrade | abort-remove | abort-deconfigure) exit 0 ;;
+    *)
+        echo "reqly's postinst doesn't know \"${1:-}\"." >&2
+        exit 1
+        ;;
+esac
+
+# The source Reqly writes, for a suite. Its first line is how postrm knows it's Reqly's.
+written() {
+    cat <<EOF
+# Added by Reqly's package, which keeps it up to date through apt. To stop that, delete this
+# file; Reqly won't add it again. https://reqly.net/docs/install/
+Types: deb
+URIs: https://apt.reqly.net
+Suites: $1
+Components: main
+Architectures: $arch
+Signed-By: $keyring
+EOF
+}
+
+# A setting in /etc/default/reqly, a file of name=value lines, read rather than run: the value
+# the last line that sets it gives, without quotes around it.
+setting() {
+    [ -f "$settings" ] || return 0
+    sed -n "s/^[[:space:]]*$1=[\"']\{0,1\}\([^\"']*\)[\"']\{0,1\}[[:space:]]*\$/\1/p" "$settings" | tail -n 1
+}
+
+# Whether a source apt reads, outside its comments, names this: sources.list, or a .list or
+# .sources file in sources.list.d, the files apt reads there.
+named() {
+    for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+        [ -f "$file" ] || continue
+        if grep -v '^[[:space:]]*#' "$file" | grep -qF -- "$1"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Files are written beside where they go, then moved into place, so apt never reads half of one.
+trap 'rm -f "$keyring.new" "$source.new"' EXIT
+
+mkdir -p /usr/share/keyrings
+cp "$carried" "$keyring.new"
+chmod 0644 "$keyring.new"
+mv -f "$keyring.new" "$keyring"
+
+# A system without apt has nowhere to add it.
+[ -d /etc/apt/sources.list.d ] || exit 0
+[ "$(setting add_repository)" != no ] || exit 0
+
+if [ "$(setting repository_added)" = yes ]; then
+    # Only a file, never a link to somewhere else, exactly as a package of Reqly's wrote it for
+    # either suite.
+    [ -f "$source" ] && [ ! -L "$source" ] || exit 0
+    for old in stable beta; do
+        if written "$old" | cmp -s - "$source"; then
+            if [ "$old" != "$suite" ]; then
+                written "$suite" >"$source.new"
+                chmod 0644 "$source.new"
+                mv -f "$source.new" "$source"
+            fi
+            break
+        fi
+    done
+    exit 0
+fi
+
+# Never over a file of someone else's, even one that names another address.
+if [ -e "$source" ] || [ -L "$source" ] || named apt.reqly.net; then
+    exit 0
+fi
+written "$suite" >"$source.new"
+chmod 0644 "$source.new"
+mv -f "$source.new" "$source"
+
+# Reqly has added it, which a later package reads.
+if [ -e "$settings" ]; then
+    if [ -s "$settings" ] && [ -n "$(tail -c 1 "$settings")" ]; then
+        echo >>"$settings"
+    fi
+    echo repository_added=yes >>"$settings"
+else
+    mkdir -p /etc/default
+    cat >"$settings" <<EOF
+# Written by Reqly's package. repository_added=yes says it has added Reqly's apt source,
+# /etc/apt/sources.list.d/reqly.sources, so it won't add it again if you delete it. To stop it
+# adding the source at all, write add_repository=no here before you install Reqly.
+repository_added=yes
+EOF
+    chmod 0644 "$settings"
+fi
+exit 0
