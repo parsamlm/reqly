@@ -137,6 +137,15 @@ ATOMICS = {
     "start": r"^Copyright \(c\) \d{4} Marcin Kolny$",
     "end": r"^THE SOFTWARE\.$",
 }
+# swift-nio-http2's HPACK Huffman decoding table, a port of nghttp2's nghttp2_hd_huffman_data.c, whose
+# notice and MIT terms it quotes.
+NGHTTP2 = {
+    "title": "Huffman decoding table from nghttp2",
+    "license": MIT,
+    "file": "Sources/NIOHPACK/HuffmanTables.swift",
+    "start": r"^Copyright \(c\) 2013 Tatsuhiro Tsujikawa$",
+    "end": r"OTHER DEALINGS IN THE SOFTWARE\.$",
+}
 # swift-crypto's copy of XKCP, the Keccak team's SHA-3, in Sources/CXKCP: every file's notice is the
 # same waiver, but brg_endian.h's, which is Brian Gladman's. check_xkcp() checks that's still so.
 XKCP_FOLDER = "Sources/CXKCP"
@@ -159,9 +168,12 @@ BRG_ENDIAN = {
 # the code it copied from elsewhere. Swift System is resolved for SwiftNIO but not linked; it's
 # listed anyway, and Linux's copyright file says so, which linux/scripts/package.sh checks. That
 # file names who holds each package's copyright, from the Copyright lines in its texts, or where
-# they have none, from `holders`, as its files say.
+# they have none, from `holders`, as its files say. For Linux's list, check_grants() stops at a file
+# in a linked package's `sources` folders, Sources unless it says, that gives a license of its own
+# but isn't one of its parts, or in its BoringSSL or XKCP, which have checks of their own, or in an
+# `unlinked` folder, whose code Reqly for Linux's program doesn't have, as package.sh checks.
 PACKAGES = {
-    "grdb.swift": {"license": MIT, "files": ["LICENSE"], "copied": [RAILS]},
+    "grdb.swift": {"license": MIT, "files": ["LICENSE"], "copied": [RAILS], "sources": ["GRDB", "Sources"]},
     "swift-asn1": {"license": APACHE, "files": ["LICENSE.txt", "NOTICE.txt"]},
     "swift-atomics": {
         "license": APACHE_RLE,
@@ -185,6 +197,8 @@ PACKAGES = {
         "license": APACHE,
         "files": ["LICENSE.txt", "NOTICE.txt"],
         "copied": [LLHTTP],
+        # FreeBSD's SHA-1, which NOTICE.txt credits, under a BSD license, for NIOWebSocket alone.
+        "unlinked": ["Sources/CNIOSHA1"],
         "missing": [
             {
                 "title": "cpp_magic.h from uSHET",
@@ -197,7 +211,8 @@ PACKAGES = {
             }
         ],
     },
-    "swift-nio-http2": {"license": APACHE, "files": ["LICENSE.txt", "NOTICE.txt"]},
+    # Only Linux's list has nghttp2's notice for now: the Mac's and Windows' will, in a change of their own.
+    "swift-nio-http2": {"license": APACHE, "files": ["LICENSE.txt", "NOTICE.txt"], "linux_copied": [NGHTTP2]},
     "swift-nio-ssl": {
         "license": APACHE,
         "files": ["LICENSE.txt", "NOTICE.txt"],
@@ -599,6 +614,43 @@ def check_xkcp(name, folder):
                 )
 
 
+# Words that give a license, as code copied from another project has: MIT's, BSD's, ISC's and the like,
+# CC0's, the public domain's, and LLVM's. A package's own files are under its license, which they name.
+LICENSE_GRANTS = re.compile(
+    r"Permission is hereby granted|Redistribution and use in source and binary forms|Permission to use, copy"
+    r"|waived all copyright|public domain|LLVM Exceptions",
+    re.IGNORECASE,
+)
+
+
+def check_grants(name, folder, spec):
+    """Stops at a file in a package's sources that gives a license of its own, unless PACKAGES has it: as one
+    of its copied parts, in its BoringSSL or XKCP, which have checks of their own, or in a folder it doesn't
+    link."""
+    known = {part["file"] for part in spec.get("copied", []) + spec.get("linux_copied", [])}
+    skipped = spec.get("unlinked", []) + ([spec["boringssl"]] if "boringssl" in spec else [])
+    if XKCP in spec.get("linux_copied", []):
+        skipped.append(XKCP_FOLDER)
+    for sources in spec.get("sources", ["Sources"]):
+        for directory, subdirectories, files in os.walk(os.path.join(folder, sources)):
+            relative = os.path.relpath(directory, folder)
+            if any(relative == skip or relative.startswith(skip + "/") for skip in skipped):
+                subdirectories[:] = []
+                continue
+            subdirectories.sort()
+            for filename in sorted(files):
+                path = f"{relative}/{filename}"
+                if path in known:
+                    continue
+                with open(os.path.join(directory, filename), encoding="utf-8", errors="replace") as f:
+                    words = " ".join(" ".join(uncomment(line) for line in f.read().split("\n")).split())
+                if LICENSE_GRANTS.search(words):
+                    raise Problem(
+                        f"{name}'s {path} gives a license of its own, which the list doesn't carry. Check it,"
+                        f" then add it to {name}'s parts in PACKAGES, or its unlinked folders."
+                    )
+
+
 def package(identity, pin, checkouts, warnings, linux=False):
     if identity not in PACKAGES:
         raise Problem(
@@ -620,9 +672,12 @@ def package(identity, pin, checkouts, warnings, linux=False):
     notices = [{"title": filename, "text": tidy(read(os.path.join(folder, filename)))} for filename in spec["files"]]
     check_license(name, spec["license"], notices[0]["text"])
     notices += [copied(folder, part) for part in spec.get("copied", [])]
-    if linux and "linux_copied" in spec:
+    if linux and spec.get("linked", True):
+        check_grants(name, folder, spec)
+    if linux and XKCP in spec.get("linux_copied", []):
         check_xkcp(name, folder)
-        notices += [copied(folder, part) for part in spec["linux_copied"]]
+    if linux:
+        notices += [copied(folder, part) for part in spec.get("linux_copied", [])]
     # Linux's list stops at a text missing from tools/licenses, as each is on the web, rather than leave it out.
     if "boringssl" in spec:
         notices += boringssl(name, os.path.join(folder, spec["boringssl"]), warnings, required=linux)

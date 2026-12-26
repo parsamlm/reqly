@@ -74,9 +74,15 @@ if grep -E '^lib(swift|Foundation|_Foundation|dispatch|BlocksRuntime|xml2|curl)'
 fi
 [[ $(readelf -S -W "$program") == *' .debug_info '* ]] ||
     fail "$program has no debug information. Give it the build's own program, which this script strips."
-# SwiftNIO resolves Swift System, but the program doesn't use it, as the copyright file says.
-[[ $(nm "$program" | grep -c '\$s13SystemPackage' || true) -eq 0 ]] ||
+# SwiftNIO resolves Swift System, but the program doesn't use it, as the copyright file says. Nor
+# does it have SwiftNIO's CNIOSHA1, FreeBSD's SHA-1, which only NIOWebSocket uses, and whose BSD
+# license the list doesn't carry.
+symbols=$(nm "$program")
+[[ $(grep -c '\$s13SystemPackage' <<<"$symbols" || true) -eq 0 ]] ||
     fail "$program has Swift System in it. Mark it linked in PACKAGES, in tools/acknowledgements.py."
+[[ $(grep -c 'c_nio_sha1' <<<"$symbols" || true) -eq 0 ]] ||
+    fail "$program has SwiftNIO's CNIOSHA1 in it. In tools/acknowledgements.py, take it out of swift-nio's" \
+        "unlinked folders, and add its notice to swift-nio's parts."
 
 # ... and a binary OpenPGP keyring of public keys. A packet's first byte has its top bit set, and
 # the first packet is a public key, tag 6, in the old format or the new one. Armored text starts
