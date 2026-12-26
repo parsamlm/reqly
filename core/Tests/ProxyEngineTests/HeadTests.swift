@@ -205,6 +205,59 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func keepsTheConnectionAfterAHeadAScriptSendsAsAGetThatTheServerEndsByClosing(held: Bool) async throws {
+        let server = try await CannedOriginServer.start { method, path in
+            switch (method, path) {
+            case ("GET", "/until-close"):
+                ("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nall of this, until the close", true)
+            default:
+                ("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", false)
+            }
+        }
+        defer { Task { await server.stop() } }
+        // With an onResponse too, the response is held whole before the app gets it.
+        let code = "function onRequest(r) { r.method = 'GET' }" + (held ? " function onResponse(r) { }" : "")
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(
+                        name: "As GET", match: RequestMatch(path: "/until-close"),
+                        action: .script(Script(code: code)))))
+            let origin = "http://127.0.0.1:\(server.port)"
+            // The server's connection ends with the GET's body, but the app's response to HEAD ends
+            // with its head, which doesn't say to close, so the app's next request gets its response.
+            let (head, rest) = try await headThenGet(
+                port: harness.proxyPort, head: proxyRequest("HEAD", origin, "/until-close"),
+                get: proxyRequest("GET", origin, "/hello"))
+            #expect(head.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(!head.lowercased().contains("connection: close"))
+            #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(rest.hasSuffix("\r\n\r\nhello"))
+            let recorded = try await recordedResponses(harness.log, count: 2)
+            #expect(recorded.map(\.body) == [Data(), Data("hello".utf8)])
+        }
+    }
+
+    @Test func recordsNoTrailersForAHeadAScriptSendsAsAGet() async throws {
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(
+                        name: "As GET", match: RequestMatch(path: "/trailers"),
+                        action: .script(Script(code: "function onRequest(r) { r.method = 'GET' }")))))
+            let (head, rest) = try await headThenGet(
+                port: harness.proxyPort, head: proxyRequest("HEAD", harness.originURL, "/trailers"),
+                get: proxyRequest("GET", harness.originURL, "/hello"))
+            #expect(head.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            // The trailers come after the GET's body, which the app that asked with HEAD doesn't get,
+            // so the exchange doesn't show them either.
+            let events = try await harness.log.wait { $0.filter(\.isResponseEnd).count == 2 }
+            #expect(events.compactMap(\.responseTrailers).isEmpty)
+        }
+    }
+
     @Test(arguments: [
         RuleAction.script(Script(code: "function onResponse(r) { }")),
         .rewrite([.replaceBody(.response, find: "a", replace: "z")]),

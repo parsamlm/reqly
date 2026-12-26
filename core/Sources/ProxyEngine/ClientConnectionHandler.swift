@@ -170,6 +170,10 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         /// closes the stream right away, and that's no failure.
         var responseEnded = false
         var serverKeepsAlive = true
+        /// The app's connection can stay open after the response: the server's does, or the app asked
+        /// with HEAD, whose response ends with its head however the server ends its own, and the head
+        /// doesn't say to close.
+        var responseKeepsAlive = true
         /// The response the app gets can have a body: the app didn't ask with HEAD, and the status the
         /// rules leave the server's response with allows one.
         var appGetsBody = true
@@ -860,6 +864,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             }
             forwarding.serverKeepsAlive =
                 head.version.major >= 2 || Self.keepsAlive(head, toHead: forwarding.serverAskedForHead)
+            forwarding.responseKeepsAlive =
+                forwarding.serverKeepsAlive || (forwarding.appAskedForHead && Self.keepsAlive(head, toHead: true))
             forwarding.switchingProtocols = head.status == .switchingProtocols
             forwarding.webSocket = WebSocketSettings(response: head)
             let serverSendsBody = !forwarding.serverAskedForHead && Self.statusHasBody(head.status.code)
@@ -969,6 +975,10 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         guard case .forwarding(var forwarding) = state else { return }
         forwarding.responseEnded = true
         state = .forwarding(forwarding)
+        // Trailers come after a body, which a response to HEAD doesn't have, even when a breakpoint or
+        // a script sent the request as a GET whose response has them. The app gets none, and the
+        // exchange shows none.
+        let trailers = forwarding.appAskedForHead ? nil : trailers
         if let trailers, !trailers.isEmpty {
             engine.emit(.responseTrailers(forwarding.exchange, Headers(trailers)))
         }
@@ -1063,7 +1073,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         if !forwarding.serverKeepsAlive {
             closeServer()
         }
-        if forwarding.appKeepsAlive, forwarding.serverKeepsAlive || isHTTP2, forwarding.requestEnded {
+        if forwarding.appKeepsAlive, forwarding.responseKeepsAlive || isHTTP2, forwarding.requestEnded {
             state = .idle
             drainQueue(context: context)
         } else {
