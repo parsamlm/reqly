@@ -104,6 +104,39 @@ import Testing
         }
     }
 
+    /// The package's Reqly and a development build installed by hand, as linux/README.md installs
+    /// it, are each credited to their own entry: the package's names `reqly`, its launcher in
+    /// /usr/bin, which runs /usr/lib/reqly/reqly, and the development build's names its own
+    /// program, `~/.local/bin/reqly-devel`, by its full path. `~/.local/bin` comes first on the
+    /// search path, as GNOME's has it once you log in again, and has no `reqly` of its own.
+    @Test func creditsEachInstalledBuildToItsOwnEntry() throws {
+        let fixture = try Fixture()
+        try fixture.write("/usr/bin/reqly", "#!/bin/sh\nexec /usr/lib/reqly/reqly \"$@\"\n", executable: true)
+        let installed = try fixture.write("/usr/lib/reqly/reqly", "", executable: true)
+        let development = try fixture.write("/home/you/.local/bin/reqly-devel", "", executable: true)
+        try fixture.write(
+            "/usr/share/applications/net.reqly.Reqly.desktop",
+            "[Desktop Entry]\nType=Application\nName=Reqly\nExec=reqly %F")
+        try fixture.write(
+            "/home/you/.local/share/applications/net.reqly.Reqly.Devel.desktop",
+            "[Desktop Entry]\nType=Application\nName=Reqly (Development)\nExec=\"\(development)\" %F")
+        let entries = DesktopEntries(
+            folders: ["/home/you/.local/share/applications", "/usr/share/applications"].map {
+                .init(path: fixture.path($0))
+            }, locales: [], searchPath: [fixture.path("/home/you/.local/bin"), fixture.path("/usr/bin")])
+        let terminal = SystemdUnit(
+            cgroupPath: user + "/app-org.gnome.Terminal.slice/vte-spawn-9a7e2a23-1d3f-480b-99d3-4aed76c39d2b.scope")
+        for (id, name, program) in [
+            ("net.reqly.Reqly", "Reqly", installed), ("net.reqly.Reqly.Devel", "Reqly (Development)", development),
+        ] {
+            for unit in [SystemdUnit(cgroupPath: user + "/app-gnome-\(id)-5000.scope"), terminal] {
+                #expect(
+                    Crediting.source(unit: unit, process: process(program), leader: program, entries: entries)
+                        == Source(name: name, bundleID: id, path: program), "\(id), \(unit.name)")
+            }
+        }
+    }
+
     @Test func creditsATerminalsCommandToItself() throws {
         let fixture = try Fixture()
         let entries = try entries(fixture)

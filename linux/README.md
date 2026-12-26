@@ -68,13 +68,14 @@ docker run --rm -v reqly-linux-build:/build:ro reqly-linux-dev:noble cat /build/
 
 A copy built this way is a development build, `net.reqly.Reqly.Devel`, since only the package's build, made with `-Xswiftc -DREQLY_PACKAGE`, is Reqly, `net.reqly.Reqly`. So it never mixes with an installed Reqly: it has a desktop file and a striped icon of its own, `net.reqly.Reqly.Devel`, its own login entry and watcher, and its own settings, state and secrets, in `~/.config/reqly-devel`, `~/.local/state/reqly-devel` and `~/.local/share/reqly-devel`, with its keyring item for the secrets, "Reqly Secrets (Development)". It shares only the certificate: its key in your keyring, "Reqly Certificate Authority", and `~/.local/share/reqly`'s `Certificate.dat`, `Reqly CA.pem`, `ca-certificates.crt` and `CertificateRecord.json`, so it decrypts with the certificate your browsers and computer already trust. Its first run has Reqly's default settings and shows Welcome, as a new copy's does.
 
-Then, on the desktop, with the repository's files beside it, install the program, the development build's desktop file and icon, and the file types, for your account. The desktop file names the program by its full path, since a desktop's own `PATH` may not have `~/.local/bin`: Plasma's never does, and GNOME's only after you log in again. A copy installed by hand before this, as in Step 5's VMs, was `net.reqly.Reqly`, so its desktop file and icons come out first, and the menu shows one Reqly:
+Then, on the desktop, with the repository's files beside it, install the program as `~/.local/bin/reqly-devel`, the development build's desktop file and icon, and the file types, for your account. The program has a name of its own, so `reqly`, which the package's desktop file runs and you type in a terminal, is always the package's `/usr/bin/reqly`: GNOME's `PATH` puts `~/.local/bin` first once you log in again, and a development build there called `reqly` would start in the package's place. The desktop file names the program by its full path, since a desktop's own `PATH` may not have `~/.local/bin`: Plasma's never does, and GNOME's only after you log in again. A copy installed by hand before this, as in Step 5's VMs, was `net.reqly.Reqly`, installed as `~/.local/bin/reqly`, so it, its desktop file and its icons come out first, and the menu shows one Reqly:
 
 ```bash
-rm -f ~/.local/share/applications/net.reqly.Reqly.desktop ~/.local/share/icons/hicolor/*/apps/net.reqly.Reqly.png
-install -D -m 0755 reqly ~/.local/bin/reqly
+rm -f ~/.local/bin/reqly ~/.local/share/applications/net.reqly.Reqly.desktop \
+    ~/.local/share/icons/hicolor/*/apps/net.reqly.Reqly.png
+install -D -m 0755 reqly ~/.local/bin/reqly-devel
 mkdir -p ~/.local/share/applications ~/.local/share/mime/packages
-sed "s|^Exec=reqly |Exec=\"$HOME/.local/bin/reqly\" |" linux/packaging/net.reqly.Reqly.Devel.desktop \
+sed "s|^Exec=reqly-devel |Exec=\"$HOME/.local/bin/reqly-devel\" |" linux/packaging/net.reqly.Reqly.Devel.desktop \
     > ~/.local/share/applications/net.reqly.Reqly.Devel.desktop
 cp linux/packaging/net.reqly.Reqly.xml ~/.local/share/mime/packages/
 update-mime-database ~/.local/share/mime
@@ -88,7 +89,7 @@ A real run points that desktop's proxy setting at Reqly while it captures, and S
 
 ```bash
 t=/tmp/reqly-test && mkdir -p $t
-reqly --settings-file $t/Settings.json --rules-file $t/Rules.json --connections-file $t/Connections.json \
+reqly-devel --settings-file $t/Settings.json --rules-file $t/Rules.json --connections-file $t/Connections.json \
     --protobuf-file $t/Protobuf.json --devices-file $t/Devices.json --sessions-folder $t/Sessions \
     --proxy-settings-stand-in $t/ProxySettings.json --proxy-restore-file $t/ProxyRestore.json \
     --root-stand-in $t/Root.dat --root-file $t/Certificate.dat --secrets-stand-in $t/Secrets.json \
@@ -97,8 +98,8 @@ reqly --settings-file $t/Settings.json --rules-file $t/Rules.json --connections-
 
 With `--sets-system-proxy no` in place of the proxy's stand-in, it leaves the proxy alone, and captures what you point at 127.0.0.1 on its port, such as a terminal from Open Terminal.
 
-- `reqly --remove-certificate` removes Reqly's certificate for your account, with no window: from the browsers, Firefox and the computer's list, which asks for an administrator's password, in the terminal on a desktop with no polkit agent, and its key. Quit Reqly first; it refuses while Reqly is open, the package's build or a development build, since both use the certificate. Over SSH, polkit doesn't allow the computer's list to change, and without the helper or pkexec Reqly can't ask at all, so it prints the commands that take the certificate out with `sudo`, then removing it again finishes. It says how each place went, and exits with 0 only once nothing of it is left that Reqly can change: when Chromium or Google Chrome still trusts it, since you imported it in their own settings, it says how to delete it there. When its key has gone from your keyring, as after you reset it, it goes by its record of the places, by the certificate's bytes. With `--root-stand-in`, only the stand-in goes.
-- `reqly --restore-proxy <restore file>` is the login entry's run, and `--restore-proxy-after <process> <restore file>` the watcher's, which waits for that Reqly to end. Each puts your proxy settings back from the restore file once Reqly isn't running, while Reqly's are still in place, and does nothing else. Run the first with `~/.local/state/reqly-devel/ProxyRestore.json` for a development build, or `~/.local/state/reqly/ProxyRestore.json` for the package's, to put them back by hand; Reqly also puts them back as it opens.
+- `reqly --remove-certificate`, or a development build's `reqly-devel --remove-certificate`, removes Reqly's certificate for your account, with no window: from the browsers, Firefox and the computer's list, which asks for an administrator's password, in the terminal on a desktop with no polkit agent, and its key. Quit Reqly first; it refuses while Reqly is open, the package's build or a development build, since both use the certificate. Over SSH, polkit doesn't allow the computer's list to change, and without the helper or pkexec Reqly can't ask at all, so it prints the commands that take the certificate out with `sudo`, then removing it again finishes. It says how each place went, and exits with 0 only once nothing of it is left that Reqly can change: when Chromium or Google Chrome still trusts it, since you imported it in their own settings, it says how to delete it there. When its key has gone from your keyring, as after you reset it, it goes by its record of the places, by the certificate's bytes. With `--root-stand-in`, only the stand-in goes.
+- `reqly --restore-proxy <restore file>` is the login entry's run, and `--restore-proxy-after <process> <restore file>` the watcher's, which waits for that Reqly to end. Each puts your proxy settings back from the restore file once Reqly isn't running, while Reqly's are still in place, and does nothing else. Run the first by hand, as `reqly-devel --restore-proxy ~/.local/state/reqly-devel/ProxyRestore.json` for a development build, or `reqly --restore-proxy ~/.local/state/reqly/ProxyRestore.json` for the package's, to put them back; Reqly also puts them back as it opens.
 - Set Up HTTPS adds the certificate to the computer's list through `reqly-trust`, which pkexec runs as root. To check it before there's a package, install it and its polkit action where the package will, so pkexec's dialog says what Reqly is about to do:
 
   ```bash
@@ -110,7 +111,7 @@ With `--sets-system-proxy no` in place of the proxy's stand-in, it leaves the pr
 
   ```bash
   sudo install -D -m 0755 linux/packaging/reqly-trust /usr/local/libexec/reqly/reqly-trust
-  reqly --trust-helper /usr/local/libexec/reqly/reqly-trust
+  reqly-devel --trust-helper /usr/local/libexec/reqly/reqly-trust
   ```
 
   The browsers' certificate databases need `certutil`, from `libnss3-tools`, which Ubuntu and Debian don't install by themselves; the package will depend on it.

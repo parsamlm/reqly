@@ -15,8 +15,9 @@ import Testing
         #expect(App.isDevelopmentBuild == Build.current.isDevelopment)
     }
 
-    /// The development build's desktop file is the package's, but for its name, its icon and its
-    /// window's class, which are its own, so the two never mix in a menu or a dock.
+    /// The development build's desktop file is the package's, but for its name, its program, its
+    /// icon and its window's class, which are its own, so the two never mix in a menu or a dock,
+    /// and `reqly`, the package's program, is never a development build's.
     @Test func hasADesktopFileOfItsOwn() throws {
         func lines(_ name: String) throws -> [String] {
             try String(contentsOf: Self.packaging.appending(path: name), encoding: .utf8)
@@ -24,13 +25,19 @@ import Testing
         }
         let package = try lines("net.reqly.Reqly.desktop")
         let development = try lines("net.reqly.Reqly.Devel.desktop")
-        let isOwn = { (line: String) in ["Name=", "Icon=", "StartupWMClass="].contains { line.hasPrefix($0) } }
+        let isOwn = { (line: String) in
+            ["Name=", "Exec=", "Icon=", "StartupWMClass="].contains { line.hasPrefix($0) }
+        }
         #expect(development.filter { !isOwn($0) } == package.filter { !isOwn($0) })
         #expect(
             development.filter(isOwn) == [
-                "Name=Reqly (Development)", "Icon=net.reqly.Reqly.Devel", "StartupWMClass=net.reqly.Reqly.Devel",
+                "Name=Reqly (Development)", "Exec=reqly-devel %F", "Icon=net.reqly.Reqly.Devel",
+                "StartupWMClass=net.reqly.Reqly.Devel",
             ])
-        #expect(package.filter(isOwn) == ["Name=Reqly", "Icon=net.reqly.Reqly", "StartupWMClass=net.reqly.Reqly"])
+        #expect(
+            package.filter(isOwn) == [
+                "Name=Reqly", "Exec=reqly %F", "Icon=net.reqly.Reqly", "StartupWMClass=net.reqly.Reqly",
+            ])
     }
 
     /// Its icon is at each of the sizes the package's is, in the hicolor theme's folders.
