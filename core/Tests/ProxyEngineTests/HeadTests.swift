@@ -571,12 +571,13 @@ import Testing
         }
     }
 
-    @Test(arguments: [1])
+    @Test(arguments: [1, 3])
     func passesManyResponsesAtOnceWhoseBodiesTheAppDoesntGetOverHTTP2(apps: Int) async throws {
         // Apps on HTTP/2 keep 100 requests on their way each, all to one server, and one of every ten is a plain
         // GET. A rule gives the others a 204, so the app gets none of their bodies, and with this many streams
         // open each is reset as its head comes, many in the same read, while the server has already sent some
-        // of their bodies.
+        // of their bodies. With more apps, whose connections share one event loop, and so the connection to the
+        // server, more streams are open than the server lets go on at once, and each may be reset too.
         try await withDecryptingHarness(http2Origin: true, proxyOnOneLoop: true) { harness in
             harness.proxy.setRules(
                 rules(Rule(name: "No body", match: RequestMatch(path: "/bytes"), action: .rewrite([.setStatus(204)]))))

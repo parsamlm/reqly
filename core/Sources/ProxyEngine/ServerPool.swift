@@ -28,7 +28,7 @@ final class HTTP2Connection {
     /// The server said it's going away, or Reqly is done with the connection, so no new requests
     /// start on it.
     var isGoingAway = false
-    /// The streams on the connection that are still open.
+    /// The streams on the connection that are open, or on their way to opening.
     var openStreams = 0
     /// How many streams the server lets the connection have open at once, as its settings say.
     var streamLimit = 100
@@ -44,9 +44,13 @@ final class HTTP2Connection {
 
     /// How many streams Reqly resets on a connection within `resetWindow` before the requests that come
     /// next go over another. Servers close a connection whose client resets more of its streams than they
-    /// allow, as NIO's do past 200 in 30 seconds, with the requests on it, and the streams still open on a
-    /// connection Reqly is done with may be reset too.
+    /// allow, as NIO's do past 200 in 30 seconds, with the requests on it.
     static let resetBudget = 100
+    /// How many resets a connection may have to its name within `resetWindow`, those Reqly made and one for
+    /// each stream still open, before the requests that come next go over another. Reqly may yet reset any
+    /// stream that's open, on a connection it's done with too, so this keeps what it may reset on one under
+    /// what servers allow, however many streams were open as it made its last resets.
+    static let resetLimit = 180
     static let resetWindow = TimeAmount.seconds(30)
     /// How many streams Reqly lets go of on a connection at once.
     static let letGoLimit = 8
@@ -63,7 +67,11 @@ final class HTTP2Connection {
         self.pool = pool
     }
 
-    var isUsable: Bool { channel.isActive && !isGoingAway }
+    var isUsable: Bool { channel.isActive && !isGoingAway && hasRoomForResets }
+
+    /// Whether the resets Reqly made on the connection within `resetWindow`, with the streams still open on it,
+    /// leave room under `resetLimit` for another stream.
+    private var hasRoomForResets: Bool { recentResets() + openStreams < Self.resetLimit }
 
     /// Whether a stream Reqly is done with may bring the rest of a body no app gets, rather than be reset:
     /// a few at once, while they leave the server room for the requests that come next. Each holds one of
@@ -71,20 +79,22 @@ final class HTTP2Connection {
     var mayLetGo: Bool { streamsLetGo < Self.letGoLimit && openStreams < streamLimit / 2 }
 
     /// Notes that Reqly reset one of the connection's streams. Once it has reset `resetBudget` within
-    /// `resetWindow`, the connection takes no new requests, which open another, and closes once the
-    /// requests on it are done.
+    /// `resetWindow`, or has no more room under `resetLimit`, the connection takes no new requests, which
+    /// open another, and closes after its last stream, which is still open now.
     func streamReset() {
+        resets.append(.now())
+        guard !isGoingAway, recentResets() >= Self.resetBudget || !hasRoomForResets else { return }
+        isGoingAway = true
+        pool?.remove(self)
+    }
+
+    /// How many streams Reqly reset on the connection within the last `resetWindow`.
+    private func recentResets() -> Int {
         let now = NIODeadline.now()
         while let first = resets.first, now - first > Self.resetWindow {
             resets.removeFirst()
         }
-        resets.append(now)
-        guard resets.count >= Self.resetBudget, !isGoingAway else { return }
-        isGoingAway = true
-        pool?.remove(self)
-        if openStreams == 0 {
-            channel.close(promise: nil)
-        }
+        return resets.count
     }
 }
 

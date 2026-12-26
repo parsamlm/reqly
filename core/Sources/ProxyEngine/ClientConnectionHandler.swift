@@ -564,6 +564,16 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         connection.clientCertificate = shared.clientCertificate
         let owners = NIOLoopBound((client: self, connection: connection), eventLoop: context.eventLoop)
         let opened = context.eventLoop.makePromise(of: (any Channel).self)
+        // The stream is open from now, as it's made a moment later, so the requests that come at once see it.
+        // A connection the pool no longer shares, or never did, closes after its last stream.
+        let pool = engine.serverPool(on: context.eventLoop)
+        shared.openStreams += 1
+        let closed = {
+            shared.openStreams -= 1
+            if shared.openStreams == 0, !pool.contains(shared) {
+                shared.channel.close(promise: nil)
+            }
+        }
         shared.multiplexer.createStreamChannel(promise: opened) { stream in
             stream.eventLoop.makeCompletedFuture {
                 try stream.pipeline.syncOperations.addHandlers([
@@ -574,6 +584,12 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             }
         }
         opened.futureResult.assumeIsolated().whenComplete { result in
+            switch result {
+            case .success(let stream):
+                stream.closeFuture.assumeIsolated().whenComplete { _ in closed() }
+            case .failure:
+                closed()
+            }
             guard connection === self.server, self.context != nil else {
                 if case .success(let stream) = result { stream.close(promise: nil) }
                 return
@@ -581,15 +597,6 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             switch result {
             case .success(let stream):
                 connection.connected(to: stream)
-                // A connection the pool no longer shares, or never did, closes after its last stream.
-                let pool = self.engine.serverPool(on: stream.eventLoop)
-                shared.openStreams += 1
-                stream.closeFuture.assumeIsolated().whenComplete { _ in
-                    shared.openStreams -= 1
-                    if shared.openStreams == 0, !pool.contains(shared) {
-                        shared.channel.close(promise: nil)
-                    }
-                }
             case .failure(let error):
                 self.closeServer()
                 self.fail(.cannotConnect(Self.describe(error)))
