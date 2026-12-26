@@ -240,6 +240,7 @@ import Testing
             let events = try await harness.log.wait { $0.filter(\.isResponseEnd).count == count }
             #expect(events.filter(\.isServerConnecting).count == 1)
             #expect(harness.origin.connectionCount == 1)
+            #expect(harness.origin.connectionsEndedForResets == 0)
             #expect(events.compactMap(\.failure).isEmpty)
         }
     }

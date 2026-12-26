@@ -579,6 +579,7 @@ final class SecureOriginServer: Sendable {
     private let accepted: Counter
     private let open: Counter
     private let windowIncrease: Counter
+    private let endedForResets: Counter
 
     final class Counter: Sendable {
         let value = Atomic<Int>(0)
@@ -595,12 +596,20 @@ final class SecureOriginServer: Sendable {
     /// The most an app added at once to how much the website may send on an HTTP/2 connection.
     var largestConnectionWindowIncrease: Int { windowIncrease.value.load(ordering: .relaxed) }
 
-    private init(channel: any Channel, root: RootIdentity, accepted: Counter, open: Counter, windowIncrease: Counter) {
+    /// How many of its HTTP/2 connections it ended, with a GOAWAY, as the app reset more of their streams than it
+    /// allows, whether or not a request was still on them.
+    var connectionsEndedForResets: Int { endedForResets.value.load(ordering: .relaxed) }
+
+    private init(
+        channel: any Channel, root: RootIdentity, accepted: Counter, open: Counter, windowIncrease: Counter,
+        endedForResets: Counter
+    ) {
         self.channel = channel
         self.root = root
         self.accepted = accepted
         self.open = open
         self.windowIncrease = windowIncrease
+        self.endedForResets = endedForResets
         self.port = channel.localAddress!.port!
     }
 
@@ -650,6 +659,7 @@ final class SecureOriginServer: Sendable {
         let accepted = Counter()
         let open = Counter()
         let windowIncrease = Counter()
+        let endedForResets = Counter()
         let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
@@ -683,7 +693,9 @@ final class SecureOriginServer: Sendable {
                                             ])
                                         }
                                     }
-                                    try pipeline.addHandler(ConnectionWindowWatcher(largestIncrease: windowIncrease))
+                                    try pipeline.addHandler(
+                                        OriginConnectionWatcher(
+                                            largestIncrease: windowIncrease, endedForResets: endedForResets))
                                 } else {
                                     try pipeline.configureHTTPServerPipeline()
                                     try pipeline.addHandler(OriginHandler())
@@ -695,7 +707,8 @@ final class SecureOriginServer: Sendable {
             .bind(host: "127.0.0.1", port: 0)
             .get()
         return SecureOriginServer(
-            channel: channel, root: root, accepted: accepted, open: open, windowIncrease: windowIncrease)
+            channel: channel, root: root, accepted: accepted, open: open, windowIncrease: windowIncrease,
+            endedForResets: endedForResets)
     }
 
     func stop() async {
@@ -703,15 +716,26 @@ final class SecureOriginServer: Sendable {
     }
 }
 
-/// Notes the most an app adds at once to how much the test website may send on an HTTP/2 connection.
-final class ConnectionWindowWatcher: ChannelInboundHandler {
+/// Sits after an HTTP/2 connection's handler on the test website, and notes the most an app adds at once to how much
+/// the website may send on the connection, and whether the handler ended the connection as the app reset more of its
+/// streams than the website allows.
+final class OriginConnectionWatcher: ChannelInboundHandler {
     typealias InboundIn = HTTP2Frame
     typealias InboundOut = HTTP2Frame
 
     private let largestIncrease: SecureOriginServer.Counter
+    private let endedForResets: SecureOriginServer.Counter
 
-    init(largestIncrease: SecureOriginServer.Counter) {
+    init(largestIncrease: SecureOriginServer.Counter, endedForResets: SecureOriginServer.Counter) {
         self.largestIncrease = largestIncrease
+        self.endedForResets = endedForResets
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
+        if error is NIOHTTP2Errors.ExcessiveRSTFrames {
+            endedForResets.value.add(1, ordering: .relaxed)
+        }
+        context.fireErrorCaught(error)
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {

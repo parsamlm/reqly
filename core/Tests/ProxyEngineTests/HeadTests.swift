@@ -511,6 +511,7 @@ import Testing
             }
             #expect(statuses == Array(repeating: 204, count: count))
             #expect(harness.origin.connectionCount == 1)
+            #expect(harness.origin.connectionsEndedForResets == 0)
             #expect(harness.log.events.compactMap(\.failure).isEmpty)
         }
     }
@@ -543,9 +544,11 @@ import Testing
             }
             #expect(statuses == Array(repeating: 204, count: count))
             #expect(harness.log.events.compactMap(\.failure).isEmpty)
-            // Each connection Reqly took no new requests on closed after its last stream.
+            // Each connection Reqly took no new requests on closed after its last stream, and the server ended
+            // none for its resets, whether a request was on it or not.
             #expect(harness.origin.connectionCount > 1)
             try await waitUntil { harness.origin.openConnectionCount == 1 }
+            #expect(harness.origin.connectionsEndedForResets == 0)
         }
     }
 
@@ -626,6 +629,8 @@ import Testing
             #expect(results.filter { $0 == "204" }.count == count * 9 / 10)
             #expect(results.filter { $0 == "hello" }.count == count / 10)
             #expect(harness.log.events.compactMap(\.failure).isEmpty)
+            // The server ended no connection for its resets, whether a request was on it or not.
+            #expect(harness.origin.connectionsEndedForResets == 0)
         }
     }
 
