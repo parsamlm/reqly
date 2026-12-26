@@ -205,6 +205,30 @@ import Testing
         }
     }
 
+    @Test(arguments: [
+        RuleAction.script(Script(code: "function onResponse(r) { }")),
+        .rewrite([.replaceBody(.response, find: "a", replace: "z")]),
+    ])
+    func keepsTheFramingOfAHeldResponseToHeadThatHasNoLength(_ action: RuleAction) async throws {
+        // A response script, or a rule that changes the body, holds the response whole. The server's
+        // response to HEAD has no length, and has no body to give the length of.
+        try await withHarness { harness in
+            harness.proxy.setRules(rules(Rule(name: "Hold", match: RequestMatch(path: "/chunked"), action: action)))
+            let (head, rest) = try await headThenGet(
+                port: harness.proxyPort, head: proxyRequest("HEAD", harness.originURL, "/chunked"),
+                get: proxyRequest("GET", harness.originURL, "/hello"))
+            // As the same response passed on unheld: what a GET's framing would be, and no length.
+            #expect(head.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(!head.lowercased().contains("content-length"))
+            #expect(head.lowercased().contains("transfer-encoding: chunked"))
+            #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(rest.hasSuffix("\r\n\r\nhello"))
+            let recorded = try await recordedResponses(harness.log, count: 2)
+            #expect(recorded.first?.head.headers["Content-Length"] == nil)
+            #expect(recorded.first?.body == Data())
+        }
+    }
+
     // MARK: - Statuses with no body
 
     @Test func sendsNoBodyAfterAStatusARuleGivesThatHasNone() async throws {

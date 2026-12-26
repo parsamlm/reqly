@@ -1290,8 +1290,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
 
     /// Sends a whole response to the app, framed for its body as it is now. A response to HEAD or
     /// a 304 has no body, so it keeps the server's Content-Length, and the Content-Encoding `kept`
-    /// names until it goes on with a body, or gets the length of a body a breakpoint or a script
-    /// gave it.
+    /// names until it goes on with a body. A response to HEAD with no length gets the length of the
+    /// body it has, if any: the server's to a GET, one a breakpoint or a script gave it, or Reqly's own.
     private func deliver(
         _ head: HTTPResponseHead, body: Data, kept: RuleActions.KeptEncoding? = nil, trailers: HTTPHeaders?,
         context: ChannelHandlerContext
@@ -1302,8 +1302,11 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         let hasNoLength = (100..<200).contains(code) || code == 204
         let statusHasBody = Self.statusHasBody(code)
         let hasBody = statusHasBody && !forwarding.appAskedForHead
-        // A response to HEAD without a length would go to the app as chunked, so it gets one.
-        let lengthFromBody = hasBody || (statusHasBody && !head.headers.contains(name: "Content-Length"))
+        // A server's response to HEAD has no body to measure, so one with no length keeps it, as it
+        // would going on unheld, unless a breakpoint or a script gave it a body. It ends at its head.
+        let hasBodyToMeasure = !forwarding.serverAskedForHead || !body.isEmpty
+        let lengthFromBody =
+            hasBody || (statusHasBody && !head.headers.contains(name: "Content-Length") && hasBodyToMeasure)
         head.headers.remove(name: "Transfer-Encoding")
         // A response to HEAD that gets the length of a body it was given loses the server's encoding
         // too. With the server's own body, which it doesn't send, it keeps it.
