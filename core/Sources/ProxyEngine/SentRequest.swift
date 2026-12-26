@@ -138,6 +138,8 @@ final class SentExchange {
 
     /// Lets the rules act on the request, then sends it.
     func begin(_ request: RequestHead, body: Data, to destination: Destination) {
+        // A rule or a script that answers here answers HEAD with no body, as a server does.
+        askedForHead = HTTPMethod(rawValue: request.method) == .HEAD
         if let answer = plan.localAnswer {
             answerLocally(answer)
             return
@@ -180,7 +182,7 @@ final class SentExchange {
                 let sent = sent.value
                 switch result {
                 case .answer(let answer):
-                    sent.deliver(answer.head, body: answer.body)
+                    sent.deliver(Self.withLength(answer.head, of: answer.body), body: answer.body)
                     sent.closeConnection()
                 case .send(let request):
                     let (head, destination) = request.applied(to: original, destination: planned)
@@ -230,7 +232,7 @@ final class SentExchange {
             case .respond(let status, let contentType, let body):
                 var head = HTTPResponseHead(version: .http1_1, status: HTTPResponseStatus(statusCode: status))
                 head.headers.add(name: "Content-Type", value: contentType)
-                sent.deliver(head, body: body)
+                sent.deliver(Self.withLength(head, of: body), body: body)
             case .closeConnection(let rule):
                 sent.fail(.blocked(rule: rule))
             }
@@ -388,6 +390,16 @@ final class SentExchange {
             }
             channel.close(promise: nil)
         }
+    }
+
+    /// An answer Reqly makes, with the length of its body if it has none and its status has a body,
+    /// so an answer to HEAD keeps the length of the body a GET gets, as the proxy's does.
+    static func withLength(_ head: HTTPResponseHead, of body: Data) -> HTTPResponseHead {
+        let code = head.status.code
+        guard code >= 200, code != 204, code != 304, !head.headers.contains(name: "Content-Length") else { return head }
+        var head = head
+        head.headers.add(name: "Content-Length", value: String(body.count))
+        return head
     }
 
     /// Records a whole response, framed for its body as it is now. A response to HEAD or a 304 has

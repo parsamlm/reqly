@@ -1063,7 +1063,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         }
     }
 
-    /// Answers the app here, and records the answer the way a server's is recorded.
+    /// Answers the app here, and records the answer the way a server's is recorded. An answer to
+    /// HEAD is the head a GET gets, with the length of its body, and no body, as a server's is.
     private func respondLocally(status: Int, contentType: String, body: Data, context: ChannelHandlerContext) {
         guard case .forwarding(var forwarding) = state else { return }
         var headers = HTTPHeaders()
@@ -1072,12 +1073,13 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         let head = HTTPResponseHead(version: .http1_1, status: HTTPResponseStatus(statusCode: status), headers: headers)
         forwarding.responseStarted = true
         state = .forwarding(forwarding)
+        let sendsBody = !body.isEmpty && !forwarding.appAskedForHead
         engine.emit(.responseHead(forwarding.exchange, ResponseHead(head), at: Date()))
-        if !body.isEmpty {
+        if sendsBody {
             engine.emit(.responseBody(forwarding.exchange, body))
         }
         context.write(wrapOutboundOut(.head(head)), promise: nil)
-        if !body.isEmpty {
+        if sendsBody {
             context.write(wrapOutboundOut(.body(.byteBuffer(ByteBuffer(bytes: body)))), promise: nil)
         }
         endResponse(nil, context: context)

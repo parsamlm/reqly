@@ -162,6 +162,153 @@ import Testing
             #expect(heads.dropFirst().first?.hasPrefix("HTTP/1.1 200 OK\r\n") == true)
         }
     }
+
+    // MARK: - Reqly's own answers
+
+    @Test func answersHeadWithTheHeadOfABlockRulesAnswer() async throws {
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(Rule(name: "No hello", match: RequestMatch(path: "/hello"), action: .block(.status(403)))))
+            let note = "Reqly blocked this request with the rule “No hello”.\n"
+            let (head, rest) = try await headThenGet(
+                port: harness.proxyPort, head: proxyRequest("HEAD", harness.originURL, "/hello"),
+                get: proxyRequest("GET", harness.originURL, "/hello"), through: note)
+            // The head a GET gets, with the length of the body a GET gets.
+            #expect(head.hasPrefix("HTTP/1.1 403 Forbidden\r\n"))
+            #expect(head.contains("Content-Type: text/plain; charset=utf-8\r\n"))
+            #expect(head.contains("Content-Length: \(note.utf8.count)\r\n"))
+            #expect(rest.hasPrefix("HTTP/1.1 403 Forbidden\r\n"))
+            #expect(rest.hasSuffix("\r\n\r\n" + note))
+            // The exchange shows what the app got: the head, and no body.
+            let recorded = try await recordedResponses(harness.log, count: 2)
+            #expect(recorded.map(\.head.status) == [403, 403])
+            #expect(recorded.map { $0.head.headers["Content-Length"] } == ["\(note.utf8.count)", "\(note.utf8.count)"])
+            #expect(recorded.map(\.body) == [Data(), Data(note.utf8)])
+        }
+    }
+
+    @Test func answersHeadWithTheHeadOfAMapLocalFile() async throws {
+        let file = URL.temporaryDirectory.appending(path: "ReqlyTests-\(UUID().uuidString).json")
+        let json = #"{"forecast":"sunny"}"#
+        try Data(json.utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(
+                        name: "Sunny", match: RequestMatch(path: "/v2/forecast"),
+                        action: .mapLocal(MapLocal(path: file.path(percentEncoded: false))))))
+            let (head, rest) = try await headThenGet(
+                port: harness.proxyPort, head: proxyRequest("HEAD", harness.originURL, "/v2/forecast"),
+                get: proxyRequest("GET", harness.originURL, "/v2/forecast"), through: json)
+            #expect(head.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(head.contains("Content-Type: application/json\r\n"))
+            #expect(head.contains("Content-Length: \(json.utf8.count)\r\n"))
+            #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(rest.hasSuffix("\r\n\r\n" + json))
+            let recorded = try await recordedResponses(harness.log, count: 2)
+            #expect(recorded.map { $0.head.headers["Content-Type"] } == ["application/json", "application/json"])
+            #expect(recorded.map { $0.head.headers["Content-Length"] } == ["\(json.utf8.count)", "\(json.utf8.count)"])
+            #expect(recorded.map(\.body) == [Data(), Data(json.utf8)])
+        }
+    }
+
+    @Test func answersHeadOverHTTP2WithTheHeadOfALocalAnswer() async throws {
+        let file = URL.temporaryDirectory.appending(path: "ReqlyTests-\(UUID().uuidString).json")
+        let json = #"{"forecast":"sunny"}"#
+        try Data(json.utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await withDecryptingHarness { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(name: "No hello", match: RequestMatch(path: "/hello"), action: .block(.status(403))),
+                    Rule(
+                        name: "Sunny", match: RequestMatch(path: "/v2/forecast"),
+                        action: .mapLocal(MapLocal(path: file.path(percentEncoded: false))))))
+            let multiplexer = try await harness.openSecureConnection(inside: .http2)
+            let host = harness.origin.authority
+            // HTTP/2 lets a response to HEAD carry no body, and resets a stream that sends one.
+            let blocked = try await sendOverStream(multiplexer, .HEAD, "/hello", authority: host)
+            let mapped = try await sendOverStream(multiplexer, .HEAD, "/v2/forecast", authority: host)
+            let get = try await sendOverStream(multiplexer, .GET, "/v2/forecast", authority: host)
+            #expect(blocked.status == 403)
+            #expect(blocked.data.isEmpty)
+            #expect(mapped.headers["Content-Length"] == ["\(json.utf8.count)"])
+            #expect(mapped.data.isEmpty)
+            #expect(get.body == json)
+            let recorded = try await recordedResponses(harness.log, count: 3)
+            #expect(recorded.map(\.body) == [Data(), Data(), Data(json.utf8)])
+            #expect(harness.log.events.compactMap(\.failure).isEmpty)
+        }
+    }
+
+    @Test func answersHeadWithTheHeadOfAScriptsAnswer() async throws {
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(
+                        name: "Teapot", match: RequestMatch(path: "/hello"),
+                        action: .script(
+                            Script(
+                                code:
+                                    "function onRequest(r) { return respond(418, 'teapot', { 'Content-Type': 'text/plain' }) }"
+                            )))))
+            let (head, rest) = try await headThenGet(
+                port: harness.proxyPort, head: proxyRequest("HEAD", harness.originURL, "/hello"),
+                get: proxyRequest("GET", harness.originURL, "/hello"), through: "\r\n\r\nteapot")
+            #expect(head.hasPrefix("HTTP/1.1 418 I'm a teapot\r\n"))
+            #expect(head.contains("Content-Length: 6\r\n"))
+            #expect(rest.hasPrefix("HTTP/1.1 418 I'm a teapot\r\n"))
+            #expect(rest.hasSuffix("\r\n\r\nteapot"))
+            let recorded = try await recordedResponses(harness.log, count: 2)
+            #expect(recorded.map(\.body) == [Data(), Data("teapot".utf8)])
+        }
+    }
+
+    @Test func answersHeadForTheSetupPageAndTheCertificate() async throws {
+        try await withDecryptingHarness { harness in
+            let host = "Host: 192.168.1.125:\(harness.proxyPort)\r\n\r\n"
+            let (page, afterPage) = try await headThenGet(
+                port: harness.proxyPort, head: "HEAD / HTTP/1.1\r\n" + host, get: "GET / HTTP/1.1\r\n" + host,
+                through: "</html>")
+            #expect(page.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(page.contains("Content-Type: text/html; charset=utf-8\r\n"))
+            #expect(afterPage.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            let (certificate, afterCertificate) = try await headThenGet(
+                port: harness.proxyPort, head: "HEAD \(SetupPage.certificatePath) HTTP/1.1\r\n" + host,
+                get: "HEAD / HTTP/1.1\r\n" + host, through: "\r\n\r\n")
+            let length = try harness.reqlyRoot.certificateDER.count
+            #expect(certificate.contains("Content-Length: \(length)\r\n"))
+            // The next response's head comes right after the certificate's.
+            #expect(afterCertificate.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(afterCertificate.contains("Content-Type: text/html; charset=utf-8\r\n"))
+        }
+    }
+
+    // MARK: - Requests Reqly sends
+
+    @Test func recordsAnAnswerToAHeadReqlySendsWithNoBody() async throws {
+        try await withHarness { harness in
+            let note = "Reqly blocked this request with the rule “No hello”.\n"
+            harness.proxy.setRules(
+                rules(
+                    Rule(name: "No hello", match: RequestMatch(path: "/hello"), action: .block(.status(403))),
+                    Rule(
+                        name: "Teapot", match: RequestMatch(path: "/echo"),
+                        action: .script(Script(code: "function onRequest(r) { return respond(418, 'teapot') }")))))
+            var recorded: [(head: ResponseHead, body: Data)] = []
+            for (method, path) in [("HEAD", "/hello"), ("GET", "/hello"), ("HEAD", "/echo"), ("GET", "/echo")] {
+                let url = try #require(URL(string: "\(harness.originURL)\(path)"))
+                _ = harness.proxy.send(OutgoingRequest(method: method, url: url))
+                recorded = try await recordedResponses(harness.log, count: recorded.count + 1)
+            }
+            // Answered with the head a GET gets, with the length of the body a GET gets, and no body.
+            #expect(recorded.map(\.head.status) == [403, 403, 418, 418])
+            let lengths = ["\(note.utf8.count)", "\(note.utf8.count)", "6", "6"]
+            #expect(recorded.map { $0.head.headers["Content-Length"] } == lengths)
+            #expect(recorded.map(\.body) == [Data(), Data(note.utf8), Data(), Data("teapot".utf8)])
+        }
+    }
 }
 
 // MARK: - Test support
