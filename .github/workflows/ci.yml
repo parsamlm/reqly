@@ -410,7 +410,10 @@ jobs:
           printf 'add_repository=no\n' > /etc/default/reqly
           apt-get update --error-on=any
           apt-get install -y --no-install-recommends ./package/reqly_*.deb
-          dpkg --verify reqly
+          # dpkg --verify exits with 0 whatever it finds, so what it prints decides. Ubuntu's images
+          # leave out every man page, which it lists as missing.
+          bad=$(dpkg --verify reqly | grep -v '^missing  *\(c \)\{0,1\}/usr/share/man/' || true)
+          [ -z "$bad" ] || { echo "::error::Files differ from the package's md5sums:"; echo "$bad"; exit 1; }
           ls /usr/lib/*/gdk-pixbuf-2.0/2.10.0/loaders/ | grep -q svg ||
             { echo "::error::GTK has no SVG loader, so it shows no symbolic icons"; exit 1; }
 

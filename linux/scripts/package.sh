@@ -218,6 +218,11 @@ expected='DEBIAN/postrm usr/bin/reqly usr/lib/reqly/reqly usr/lib/reqly/swift-ba
 expected+=' usr/libexec/reqly/reqly-trust '
 [[ $programs == "$expected" ]] || fail "The programs are $programs"
 find "$tree" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+# md5sums lists every file, as it is now, which dpkg --verify and debsums check once it's installed.
+listed=$(wc -l <"$tree/DEBIAN/md5sums")
+files=$(find "$tree" -path "$tree/DEBIAN" -prune -o -type f -print | wc -l)
+(cd "$tree" && md5sum --quiet --strict -c DEBIAN/md5sums) && [[ $listed -eq $files ]] ||
+    fail "md5sums doesn't match the package's $files files, $listed of which it lists."
 
 # The package, with xz at level 6, as Debian's default, since Ubuntu's dpkg uses zstd otherwise.
 deb=reqly_${version}_$arch.deb
