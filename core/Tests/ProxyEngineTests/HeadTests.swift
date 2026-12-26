@@ -419,14 +419,14 @@ import Testing
     func givesTheNextResponseNothingOfABodyTheAppDoesntGet(_ route: Route) async throws {
         // The server's connection closes with much of the body still to come, or a stream is left to bring
         // the rest. What it had read by then, and over TLS what comes until the server hears of the close,
-        // mustn't go to the exchange after, which here waits on a script with no server of its own yet.
+        // mustn't go to the exchange after, which here has no server of its own yet, as a script holds it
+        // for 300 ms, longer than the rest takes to come, and well within the second a script may take.
+        let hold = "function onRequest(r) { var start = Date.now(); while (Date.now() - start < 300) {} }"
         let set = rules(
             Rule(
                 name: "As GET", match: RequestMatch(path: "/bytes"),
                 action: .script(Script(code: "function onRequest(r) { r.method = 'GET' }"))),
-            Rule(
-                name: "Held", match: RequestMatch(path: "/hello"),
-                action: .script(Script(code: "function onRequest(r) { }"))))
+            Rule(name: "Held", match: RequestMatch(path: "/hello"), action: .script(Script(code: hold))))
         /// A HEAD for a long body, which the script sends as a GET, and a GET sent with it.
         func both(_ host: String, origin: String) -> String {
             "HEAD \(origin)/bytes?n=400000 HTTP/1.1\r\nHost: \(host)\r\n\r\n"
