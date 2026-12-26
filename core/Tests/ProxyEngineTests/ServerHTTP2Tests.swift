@@ -196,6 +196,51 @@ import Testing
         }
     }
 
+    @Test func closesEachSharedConnectionAsTheProxyStops() async throws {
+        // Two apps on HTTP/2, whose connections share one event loop, and so the connections to the server, send 180
+        // requests that the server holds, as many as Reqly lets one connection have streams on, and the next request
+        // goes over another connection, which then has nothing on it. Once the server has answered 100 of them, the
+        // first connection has room again, and a request that a rule answers with no body goes over it, whose stream
+        // Reqly lets bring the body the server sends, which no app gets. So once the server has answered the rest,
+        // the first connection still has a stream that closing the apps doesn't end, and the second has nothing on
+        // it. Both close as the proxy stops.
+        try await withDecryptingHarness(http2Origin: true, originStreamLimit: 200, proxyOnOneLoop: true) { harness in
+            let noBody = Rule(
+                name: "No body", match: RequestMatch(path: "/endless"), action: .rewrite([.setStatus(204)]))
+            harness.proxy.setRules(RuleSet(rules: [noBody], kindsOn: [.rewrite]))
+            let origin = harness.origin.authority
+            let apps = [
+                try await harness.openSecureConnection(inside: .http2),
+                try await harness.openSecureConnection(inside: .http2),
+            ]
+            let (id, count) = (UUID().uuidString, 180)
+            try await withThrowingTaskGroup(of: String.self) { group in
+                for request in 0..<count {
+                    group.addTask {
+                        try await sendOverStream(apps[request % 2], .GET, "/held?id=\(id)", authority: origin).body
+                    }
+                }
+                try await waitUntil { heldResponseCount(id) == count }
+                let next = try await sendOverStream(apps[1], .GET, "/hello", authority: origin)
+                #expect(next.body == "hello")
+                releaseHeldResponses(100, of: id)
+                for _ in 0..<100 {
+                    #expect(try await group.next() == "held")
+                }
+                let endless = try await sendOverStream(
+                    apps[0], .GET, "/endless?id=\(id)&every=1000", authority: origin)
+                #expect(endless.status == 204)
+                releaseHeldResponses(count - 100, of: id)
+                for try await body in group {
+                    #expect(body == "held")
+                }
+            }
+            #expect(harness.origin.connectionCount == 2)
+            await harness.proxy.stop()
+            try await waitUntil { harness.origin.openConnectionCount == 0 }
+        }
+    }
+
     @Test func letsAServerSendMuchMoreOnAConnectionThanOnAStreamBeforeAskingForMore() async throws {
         // Each stream may bring 64 KB before Reqly asks for more, which over a long way to the server takes a round
         // trip. Were the connection to bring no more than that either, its streams would share one stream's 64 KB,
