@@ -178,6 +178,24 @@ import Testing
         }
     }
 
+    @Test func sendsTheNextRequestOverAnotherConnectionWhileOneThatBrokeCloses() async throws {
+        // The server sends the head of a response, then something that ends the whole connection, and reads nothing
+        // more, so it never answers Reqly's close, which TLS waits for, for up to 5 seconds. A request that comes
+        // in that time goes over another connection, rather than the one NIO is done with.
+        try await withDecryptingHarness(http2Origin: true) { harness in
+            let origin = harness.origin.authority
+            let app = try await harness.openSecureConnection(inside: .http2)
+            let broken = try await openStream(on: app, .GET, "/head-then-no-such-stream", origin)
+            // What ends the connection came in the same read as the head, so Reqly is done with it once the app has that.
+            try await waitUntil { broken.watcher.status == 200 }
+            let next = try await sendOverStream(app, .GET, "/hello", authority: origin)
+            #expect(next.body == "hello")
+            #expect(harness.origin.connectionCount == 2)
+            #expect(!broken.watcher.isClosed)
+            try? await broken.stream.close()
+        }
+    }
+
     /// How an app sends many requests that end as requests do.
     enum ManyRequests: String, CaseIterable, Sendable {
         /// One after another, each on a stream of its own on the app's HTTP/2 connection.
@@ -453,19 +471,28 @@ import Testing
     }
 }
 
-/// What an app has had on a stream it keeps open: how much of the body, and whether the stream closed.
+/// What an app has had on a stream it keeps open: the response's status, how much of the body, and whether the stream
+/// closed.
 private final class StreamWatcher: ChannelInboundHandler, Sendable {
     typealias InboundIn = HTTPClientResponsePart
 
+    private let statusCode = Atomic<Int>(0)
     private let bytes = Atomic<Int>(0)
     private let closed = Atomic<Bool>(false)
 
+    /// The status of the response, once its head has come, or 0.
+    var status: Int { statusCode.load(ordering: .relaxed) }
     var bodyBytes: Int { bytes.load(ordering: .relaxed) }
     var isClosed: Bool { closed.load(ordering: .relaxed) }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        if case .body(let buffer) = unwrapInboundIn(data) {
+        switch unwrapInboundIn(data) {
+        case .head(let head):
+            statusCode.store(Int(head.status.code), ordering: .relaxed)
+        case .body(let buffer):
             bytes.add(buffer.readableBytes, ordering: .relaxed)
+        case .end:
+            break
         }
     }
 

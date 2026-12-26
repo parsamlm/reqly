@@ -671,6 +671,7 @@ final class SecureOriginServer: Sendable {
                     if clientRoot != nil {
                         try pipeline.addHandler(LingeringClose())
                     }
+                    try pipeline.addHandler(Deafness())
                     try pipeline.addHandler(NIOSSLServerHandler(context: tls))
                     guard http2 else {
                         try pipeline.configureHTTPServerPipeline()
@@ -747,6 +748,20 @@ final class OriginConnectionWatcher: ChannelInboundHandler {
     }
 }
 
+/// Sits under the TLS handler of a connection to the test website, and once told to, drops what the app sends, as
+/// a server that reads nothing more would leave it unread, though the connection still closes as the app's does.
+final class Deafness: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    typealias InboundOut = ByteBuffer
+
+    var isDeaf = false
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !isDeaf else { return }
+        context.fireChannelRead(data)
+    }
+}
+
 /// Sits under an HTTP/2 connection's handler on the test website, to send frames as that handler wouldn't.
 final class RawFrameWriter: ChannelOutboundHandler {
     typealias OutboundIn = ByteBuffer
@@ -769,6 +784,16 @@ final class RawFrameWriter: ChannelOutboundHandler {
         var frame = context.channel.allocator.buffer(capacity: 9)
         Self.write(type: 0, flags: 0, stream: stream, payload: [], to: &frame)
         context.writeAndFlush(NIOAny(frame), promise: nil)
+    }
+
+    /// Sends the head of a 200 on `stream`, with nothing after it, then an empty DATA frame for `other`, in one write.
+    func sendHead(on stream: Int, thenDataOn other: Int) {
+        guard let context else { return }
+        var frames = context.channel.allocator.buffer(capacity: 19)
+        // HEADERS that end the head, with ":status: 200", entry 8 of HPACK's own table.
+        Self.write(type: 1, flags: 0x4, stream: stream, payload: [0x88], to: &frames)
+        Self.write(type: 0, flags: 0, stream: other, payload: [], to: &frames)
+        context.writeAndFlush(NIOAny(frames), promise: nil)
     }
 
     /// Sends a WINDOW_UPDATE for the connection that adds nothing, which HTTP/2 doesn't allow, then the head of a 204

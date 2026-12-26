@@ -404,6 +404,16 @@ final class OriginHandler: ChannelInboundHandler {
             // the app, and no answer.
             let writer = try? context.channel.parent?.pipeline.syncOperations.handler(type: RawFrameWriter.self)
             writer?.sendData(on: Int(Int32.max))
+        case "/head-then-no-such-stream":
+            // Over HTTP/2, the head of the answer, then a frame for a stream the app never opened, which ends the
+            // whole connection for the app once it has the head, in one write. Then the website reads nothing more on
+            // the connection, so it doesn't answer the app's close, and the connection closes once the app's does.
+            guard let connection = context.channel.parent,
+                let stream = try? context.channel.syncOptions?.getOption(HTTP2StreamChannelOptions.streamID)
+            else { break }
+            let writer = try? connection.pipeline.syncOperations.handler(type: RawFrameWriter.self)
+            writer?.sendHead(on: Int(stream), thenDataOn: Int(Int32.max))
+            (try? connection.pipeline.syncOperations.handler(type: Deafness.self))?.isDeaf = true
         case "/window-update-of-nothing":
             // Over HTTP/2, a WINDOW_UPDATE for the connection that adds nothing, which ends the whole connection for
             // the app, then the answer, in the same write.
