@@ -407,8 +407,11 @@ func withDecryptingHarness(
     let origin = try await SecureOriginServer.start(
         http2: http2Origin, clientCertificatesFrom: clientRoot, certificateHost: originCertificateHost,
         maximumTLSVersion: originMaximumTLSVersion, streamLimit: originStreamLimit, resetLimit: originResetLimit)
+    // On one loop, the apps' connections all share it, and with it the connections to each server. It's the
+    // harness's own, as tests that shared one would wait on each other.
+    let oneLoop = proxyOnOneLoop ? MultiThreadedEventLoopGroup(numberOfThreads: 1) : nil
     let proxy = ProxyServer(
-        group: proxyOnOneLoop ? oneLoop : MultiThreadedEventLoopGroup.singleton,
+        group: oneLoop ?? MultiThreadedEventLoopGroup.singleton,
         extraTrustedRoots: trustTheWebsite ? [try origin.root.certificateDER] : [])
     let log = EventLog(proxy.events)
     let reqlyRoot = try RootIdentity.create()
@@ -423,14 +426,13 @@ func withDecryptingHarness(
     } catch {
         await proxy.stop()
         await origin.stop()
+        try? await oneLoop?.shutdownGracefully()
         throw error
     }
     await proxy.stop()
     await origin.stop()
+    try? await oneLoop?.shutdownGracefully()
 }
-
-/// One event loop, for a proxy whose apps' connections all share it, and with it the connections to each server.
-let oneLoop = MultiThreadedEventLoopGroup(numberOfThreads: 1)
 
 /// Sends one request on a new HTTP/2 stream.
 func sendOverStream(
