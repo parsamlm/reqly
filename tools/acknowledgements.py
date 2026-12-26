@@ -16,8 +16,9 @@ Writes mac/Reqly/Resources/Acknowledgements.json, windows/Reqly/Assets/Acknowled
 linux/packaging/acknowledgements.json, with linux/packaging/copyright, the Linux package's
 copyright file in Debian's machine-readable format; `--app mac`, `--app windows` or `--app linux`
 writes one app's. Run it again after adding, removing or updating a dependency. It stops when it
-meets a package, a license or a ReqlyKit target with C code that it doesn't know, so that a person
-checks what the new code asks for. `--check` only says whether the files are up to date.
+meets a package, a license, or a target of ReqlyKit's or Reqly for Linux's with C code that it
+doesn't know, so that a person checks what the new code asks for. `--check` only says whether the
+files are up to date.
 
 Reqly for Linux carries ReqlyKit's packages, which linux/Package.resolved pins at the same
 versions, QuickJS-ng and Brotli's decoder, and Swift's runtime, with ICU, linked into its program,
@@ -78,6 +79,17 @@ C_TARGETS = {
     # Built only on Windows and Linux, so Reqly.app doesn't carry them.
     "CZlibBundled": "zlib's source, for Windows, which has no zlib of its own",
     "CBrotliBundled": "Brotli's decoder, for Windows and Linux; the Mac uses its Compression framework",
+}
+# The same for Reqly for Linux's own targets, in linux/Sources.
+LINUX_SOURCES = os.path.join(ROOT, "linux", "Sources")
+LINUX_C_TARGETS = {
+    "CGtkShim": "Reqly's own C, between Swift and GTK",
+    "CLinux": "Reqly's own C, for the system's calls Swift can't make",
+    "CGio": "only a module map for the GIO the system provides",
+    "CGtk": "only a module map for the GTK and libadwaita the system provides",
+    "CGtkSource": "only a module map for the GtkSourceView the system provides",
+    "CSQLite": "only a module map for the SQLite the system provides",
+    "CSecret": "only a module map for the libsecret the system provides",
 }
 # License texts the checkouts don't carry. A copy saved here is added to its package.
 EXTRA_TEXTS = os.path.join(ROOT, "tools", "licenses")
@@ -530,21 +542,25 @@ def newest_xcode_checkouts():
     return max(folders, key=os.path.getmtime) if folders else ""
 
 
-def check_c_targets():
-    """Stops at a ReqlyKit target that has C code or a license file but isn't in C_TARGETS."""
-    sources = os.path.dirname(QUICKJS)
-    for target in sorted(os.listdir(sources)):
-        if target in C_TARGETS or not os.path.isdir(os.path.join(sources, target)):
-            continue
-        for _, _, files in os.walk(os.path.join(sources, target)):
-            for filename in files:
-                if filename.endswith((".c", ".cc", ".cpp", ".h", ".m", ".mm", ".S")) or re.match(
-                    r"(LICENSE|COPYING|NOTICE)", filename, re.I
-                ):
-                    raise Problem(
-                        f"core/Sources/{target} has {filename}, which may come from another project. Check"
-                        " its license, then add the target to C_TARGETS."
-                    )
+def check_c_targets(linux):
+    """Stops at a ReqlyKit target that has C code or a license file but isn't in C_TARGETS, or with `linux`,
+    at a target of Reqly for Linux's own that isn't in LINUX_C_TARGETS."""
+    folders = [(os.path.dirname(QUICKJS), C_TARGETS, "C_TARGETS")]
+    if linux:
+        folders.append((LINUX_SOURCES, LINUX_C_TARGETS, "LINUX_C_TARGETS"))
+    for sources, known, name in folders:
+        for target in sorted(os.listdir(sources)):
+            if target in known or not os.path.isdir(os.path.join(sources, target)):
+                continue
+            for _, _, files in os.walk(os.path.join(sources, target)):
+                for filename in files:
+                    if filename.endswith((".c", ".cc", ".cpp", ".h", ".m", ".mm", ".S")) or re.match(
+                        r"(LICENSE|COPYING|NOTICE)", filename, re.I
+                    ):
+                        raise Problem(
+                            f"{os.path.relpath(sources, ROOT)}/{target} has {filename}, which may come from"
+                            f" another project. Check its license, then add the target to {name}."
+                        )
 
 
 def quickjs():
@@ -1047,7 +1063,7 @@ def main():
     warnings = []
     lists = []
     try:
-        check_c_targets()
+        check_c_targets(linux=arguments.app in ("linux", "all"))
         if arguments.app in ("mac", "all"):
             lists.append((OUTPUT, mac_list(arguments, warnings)))
         if arguments.app in ("windows", "all"):
