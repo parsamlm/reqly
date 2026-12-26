@@ -124,12 +124,13 @@ extension SelfCheck {
         let text = RowText(row)
         let process = try present(Processes.read(getpid()), "this process can't be read")
         let entries = list.icons.entries
-        // Reqly's entry, when it's the one this process matches: this build's, or the other
-        // build's, as when the package is installed and this is a development build elsewhere.
-        let reqly = await onOwnThread {
-            entries.entry(for: process).flatMap { entry in
-                Crediting.reqlyIDs.contains(entry.id) ? (name: entry.name, id: entry.id) : nil
-            }
+        // Reqly, when this process matches an entry of Reqly's: always this build, by its own
+        // entry when it's installed, or by the name the requests you write have, even when the
+        // entry it matches is the other build's, as the package's is for a development build's
+        // `reqly` in a build folder.
+        let reqly = await onOwnThread { () -> (name: String, id: String)? in
+            guard let entry = entries.entry(for: process), Crediting.reqlyIDs.contains(entry.id) else { return nil }
+            return (name: entries.entry(id: Crediting.reqlyID)?.name ?? "Reqly", id: Crediting.reqlyID)
         }
         let app = reqly?.name ?? process.name
         note("row: \(text.app) · \(text.method) · \(text.host) · \(text.path) · \(text.status) · \(text.size)")

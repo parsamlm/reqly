@@ -953,8 +953,8 @@ extension SelfCheck {
     // MARK: - Helpers
 
     /// The app Reqly credits this process with, as its rows have it: the program's own name, or,
-    /// when an entry of Reqly's is installed, as the package's is where its self-check runs, that
-    /// entry's, as the capture part expects.
+    /// when it matches an entry of Reqly's, as the package's where its self-check runs, this
+    /// build's Reqly, as the capture part expects.
     private func ownSource() async throws -> Source {
         let process = try present(Processes.read(getpid()), "this process can't be read")
         let entries = window.list.icons.entries
