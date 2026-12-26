@@ -575,6 +575,7 @@ final class SecureOriginServer: Sendable {
     let root: RootIdentity
     private let channel: any Channel
     private let accepted: Counter
+    private let open: Counter
 
     final class Counter: Sendable {
         let value = Atomic<Int>(0)
@@ -585,10 +586,14 @@ final class SecureOriginServer: Sendable {
     /// How many connections the website accepted.
     var connectionCount: Int { accepted.value.load(ordering: .relaxed) }
 
-    private init(channel: any Channel, root: RootIdentity, accepted: Counter) {
+    /// How many of its connections are still open.
+    var openConnectionCount: Int { open.value.load(ordering: .relaxed) }
+
+    private init(channel: any Channel, root: RootIdentity, accepted: Counter, open: Counter) {
         self.channel = channel
         self.root = root
         self.accepted = accepted
+        self.open = open
         self.port = channel.localAddress!.port!
     }
 
@@ -636,10 +641,13 @@ final class SecureOriginServer: Sendable {
             return configuration
         }()
         let accepted = Counter()
+        let open = Counter()
         let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
                 accepted.value.add(1, ordering: .relaxed)
+                open.value.add(1, ordering: .relaxed)
+                channel.closeFuture.whenComplete { _ in open.value.subtract(1, ordering: .relaxed) }
                 return channel.eventLoop.makeCompletedFuture {
                     let pipeline = channel.pipeline.syncOperations
                     if clientRoot != nil {
@@ -677,7 +685,7 @@ final class SecureOriginServer: Sendable {
             }
             .bind(host: "127.0.0.1", port: 0)
             .get()
-        return SecureOriginServer(channel: channel, root: root, accepted: accepted)
+        return SecureOriginServer(channel: channel, root: root, accepted: accepted, open: open)
     }
 
     func stop() async {

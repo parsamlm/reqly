@@ -108,14 +108,18 @@ import Testing
         try await withDecryptingHarness(http2Origin: true) { harness in
             let host = harness.origin.authority
             let (head, rest) = try await harness.withSecureCollectingConnection(to: host) { app in
-                try await headThenGet(
+                let both = try await headThenGet(
                     on: app, head: "HEAD /chunked HTTP/1.1\r\nHost: \(host)\r\n\r\n",
                     get: "GET /hello HTTP/1.1\r\nHost: \(host)\r\n\r\n")
+                // The server may end the GET's stream after its body, and an app that closed by then would
+                // cut the exchange short.
+                try await harness.log.wait { $0.filter(\.isResponseEnd).count == 2 }
+                return both
             }
             #expect(head.hasPrefix("HTTP/1.1 200 OK\r\n"))
             #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
             #expect(rest.hasSuffix("\r\n\r\nhello"))
-            let events = try await harness.log.wait { $0.filter(\.isResponseEnd).count == 2 }
+            let events = harness.log.events
             #expect(events.compactMap(\.serverProtocol) == ["HTTP/2", "HTTP/2"])
         }
     }
@@ -509,24 +513,26 @@ import Testing
         }
     }
 
-    @Test(arguments: [800_000, 1_500_000])
-    func staysWithinTheResetsAnHTTP2ServerAllowsThroughManyLongBodiesTheAppDoesntGet(bodySize: Int) async throws {
+    @Test(arguments: EndlessBody.allCases)
+    func staysWithinTheResetsAnHTTP2ServerAllowsThroughManyBodiesTheAppDoesntGet(_ body: EndlessBody) async throws {
         // A stream is reset once it brings more of a body the app doesn't get than Reqly lets it, or takes
-        // longer than Reqly lets it, as one does once many of them share the connection. A server closes
-        // the connection once more of its streams are reset than it allows, with the request on it.
+        // longer than Reqly lets it, or at once while Reqly has let go of as many as it may, which with
+        // bodies that never end it has. A server closes the connection once more of its streams are reset
+        // than it allows, with the request on it.
         try await withDecryptingHarness(http2Origin: true) { harness in
             let port = try await freePort()
             await harness.proxy.setReverseProxies([
                 ReverseProxy(localPort: port, serverURL: "https://\(harness.origin.authority)")
             ])
             harness.proxy.setRules(
-                rules(Rule(name: "No body", match: RequestMatch(path: "/bytes"), action: .rewrite([.setStatus(204)]))))
+                rules(
+                    Rule(name: "No body", match: RequestMatch(path: "/endless"), action: .rewrite([.setStatus(204)]))))
             let count = 450
             let statuses = try await withProxyConnection(port: port) { app in
                 var statuses: [Int] = []
                 while statuses.count < count,
                     let response = try? await app.send(
-                        .GET, "/bytes?n=\(bodySize)", headers: ["Host": "localhost:\(port)"])
+                        .GET, "/endless?id=\(UUID().uuidString)\(body.query)", headers: ["Host": "localhost:\(port)"])
                 {
                     statuses.append(response.status)
                 }
@@ -534,6 +540,9 @@ import Testing
             }
             #expect(statuses == Array(repeating: 204, count: count))
             #expect(harness.log.events.compactMap(\.failure).isEmpty)
+            // Each connection Reqly took no new requests on closed after its last stream.
+            #expect(harness.origin.connectionCount > 1)
+            try await waitUntil { harness.origin.openConnectionCount == 1 }
         }
     }
 
@@ -565,8 +574,10 @@ import Testing
                 return (statuses, mostOpen)
             }
             #expect(statuses == Array(repeating: 204, count: ids.count))
-            // A few are left to bring their bodies, on each connection, and the rest are reset at once.
-            #expect(mostOpen <= 3 * HTTP2Connection.letGoLimit)
+            // A few are left to bring their bodies, on each connection, and the rest are reset at once: 8 on the
+            // connection that took the first 100 resets, 8 on the next, and the one the app waits on, with room
+            // for a few whose resets the server hasn't read yet.
+            #expect(mostOpen <= 24)
             #expect(harness.log.events.compactMap(\.failure).isEmpty)
         }
     }
