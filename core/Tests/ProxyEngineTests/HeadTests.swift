@@ -328,7 +328,7 @@ import Testing
                 try await app.send(proxyRequest(way.method.rawValue, origin, "/stream"))
                 await app.received.wait { $0.text.contains("\r\n\r\n") }
                 try await app.send(proxyRequest("GET", origin, "/hello"))
-                return await app.received.wait(timeout: .seconds(10)) { $0.text.hasSuffix("hello") }.text
+                return await app.received.wait { $0.text.hasSuffix("hello") }.text
             }
             let parts = got.components(separatedBy: "\r\n\r\n")
             #expect(parts.first?.hasPrefix("HTTP/1.1 \(way.status) ") == true)
@@ -391,7 +391,7 @@ import Testing
             let multiplexer = try await harness.openSecureConnection(inside: .http2)
             let host = harness.origin.authority
             // The stream ends with the head, not once the server's body ends, which it never does.
-            let response = try await within(.seconds(10)) {
+            let response = try await within(waitLimit) {
                 try await sendOverStream(multiplexer, way.method, "/stream", authority: host)
             }
             #expect(response?.status == way.status)
@@ -435,7 +435,7 @@ import Testing
                 let host = harness.origin.authority
                 let got = try await harness.withSecureCollectingConnection(to: host) { app in
                     try await app.send(both(host, origin: ""))
-                    return await app.received.wait(timeout: .seconds(10)) { $0.text.hasSuffix("hello") }.text
+                    return await app.received.wait { $0.text.hasSuffix("hello") }.text
                 }
                 try await check(got, harness.log)
             }
@@ -444,7 +444,7 @@ import Testing
                 harness.proxy.setRules(set)
                 let got = try await withCollectingConnection(port: harness.proxyPort) { app in
                     try await app.send(both("127.0.0.1:\(harness.origin.port)", origin: harness.originURL))
-                    return await app.received.wait(timeout: .seconds(10)) { $0.text.hasSuffix("hello") }.text
+                    return await app.received.wait { $0.text.hasSuffix("hello") }.text
                 }
                 try await check(got, harness.log)
             }
