@@ -5,16 +5,19 @@ Source: https://github.com/parsamlm/reqly
 Comment: Reqly for Linux is built from Reqly's repository, with the packages SwiftPM checks out for it into
  linux/.build/checkouts, and with Swift's toolchain, whose runtime is linked into
  usr/lib/reqly/reqly and whose backtracer is usr/lib/reqly/swift-backtrace. The paths below are
- theirs: the toolchain's are as Swift's images have it, under /usr.
- usr/share/reqly/acknowledgements.json has the same licenses and notices. This file is written by
- tools/acknowledgements.py.
+ theirs, the toolchain's as Swift's images have it, under /usr, and the package's own files' as they
+ install. This file covers only what the package is built from and installs: the repository's other
+ folders, such as windows/third-party and core/Sources/CZlibBundled, which Reqly for Linux doesn't
+ build from, have licenses of their own. usr/share/reqly/acknowledgements.json has the same licenses
+ and notices. This file is written by tools/acknowledgements.py, and linux/scripts/package.sh checks
+ the license it gives each file the package installs.
 
 Files: *
 Copyright: Copyright (c) 2026 The Reqly Authors
 License: Expat
 Comment: The Reqly name, icon and wordmark aren't covered by the license.
 
-Files: linux/packaging/icons/*
+Files: design/logo/* linux/packaging/icons/* usr/share/icons/*/apps/net.reqly.Reqly.*
 Copyright: Copyright (c) 2026 The Reqly Authors
 License: Reqly-trademark
 
@@ -950,7 +953,7 @@ Copyright: Apple Inc. and the Swift System project authors
 License: Apache-2.0 with Swift exception
 Comment: swift-system 1.8.1, from https://github.com/apple/swift-system, linked into usr/lib/reqly/reqly.
 
-Files: usr/lib/swift_static/* usr/libexec/swift/linux/swift-backtrace-static
+Files: usr/lib/swift_static/* usr/libexec/swift/linux/swift-backtrace-static usr/lib/reqly/swift-backtrace
 Copyright: Apple Inc. and the Swift project authors
  Copyright (c) 2015-2016, Wojciech Muła, Alfred Klomp, Daniel Lemire
  Copyright (c) 2016 Nick Galbreath

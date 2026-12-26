@@ -24,7 +24,8 @@ Reqly for Linux carries ReqlyKit's packages, which linux/Package.resolved pins a
 versions, QuickJS-ng and Brotli's decoder, and Swift's runtime, with ICU, linked into its program,
 and Swift's backtracer beside it. It uses the system's zlib and SQLite. Its list needs no Xcode,
 so on Linux, after building the app, `--app linux --checkouts linux/.build/checkouts` writes it.
-linux/scripts/package.sh checks that the toolchain is the Swift and ICU the list has.
+linux/scripts/package.sh checks that the toolchain is the Swift and ICU the list has, and that the
+copyright file gives each file the package installs the license meant for it.
 
 The Windows app's NuGet packages come from windows/Reqly/packages.lock.json. Microsoft's own, the
 Windows App SDK with WinUI, carry Microsoft's license terms rather than an open-source license, so
@@ -851,11 +852,11 @@ DEP5_NAMES = {
     "apache": "Apache-2.0",
 }
 # What the copyright file's paths are for what isn't a package SwiftPM checks out: Reqly's own code, and
-# Swift's toolchain, as swift:6.4.1-noble has it under /usr.
+# Swift's toolchain, as swift:6.4.1-noble has it under /usr, with the backtracer where the package puts it.
 DEP5_FILES = {
     "QuickJS-ng": "core/Sources/CQuickJS/*",
     "Brotli": "core/Sources/CBrotliBundled/*",
-    "Swift": "usr/lib/swift_static/* usr/libexec/swift/linux/swift-backtrace-static",
+    "Swift": "usr/lib/swift_static/* usr/libexec/swift/linux/swift-backtrace-static usr/lib/reqly/swift-backtrace",
     "ICU": "usr/lib/swift_static/linux/lib_FoundationICU.a",
 }
 # Where Swift's Runtime Library Exception starts, after the Apache License 2.0, and ends.
@@ -870,6 +871,7 @@ TRADEMARK_TEXT = (
     " other versions. Reqly's TRADEMARKS.md says what you're welcome to do with them:"
     " https://github.com/parsamlm/reqly/blob/main/TRADEMARKS.md"
 )
+DEP5_TRADEMARK_FILES = "design/logo/* linux/packaging/icons/* usr/share/icons/*/apps/net.reqly.Reqly.*"
 # The order of the licenses' own paragraphs, at the end.
 DEP5_LICENSE_ORDER = ["Expat", "Apache-2.0", DEP5_NAMES[APACHE_RLE], "ISC", "OpenSSL", "Unicode-3.0", TRADEMARK]
 
@@ -949,9 +951,13 @@ def copyright_file(packages):
                         "Reqly for Linux is built from Reqly's repository, with the packages SwiftPM checks out"
                         " for it into linux/.build/checkouts, and with Swift's toolchain, whose runtime is linked"
                         " into usr/lib/reqly/reqly and whose backtracer is usr/lib/reqly/swift-backtrace. The"
-                        " paths below are theirs: the toolchain's are as Swift's images have it, under /usr."
-                        " usr/share/reqly/acknowledgements.json has the same licenses and notices. This file is"
-                        " written by tools/acknowledgements.py."
+                        " paths below are theirs, the toolchain's as Swift's images have it, under /usr, and the"
+                        " package's own files' as they install. This file covers only what the package is built"
+                        " from and installs: the repository's other folders, such as windows/third-party and"
+                        " core/Sources/CZlibBundled, which Reqly for Linux doesn't build from, have licenses of"
+                        " their own. usr/share/reqly/acknowledgements.json has the same licenses and notices."
+                        " This file is written by tools/acknowledgements.py, and linux/scripts/package.sh checks"
+                        " the license it gives each file the package installs."
                     ),
                 ),
             ]
@@ -964,7 +970,14 @@ def copyright_file(packages):
                 dep5_field("Comment", TRADEMARK_RULE),
             ]
         ),
-        "\n".join(["Files: linux/packaging/icons/*", f"Copyright: {reqly_copyright}", f"License: {TRADEMARK}"]),
+        # Reqly's icon and wordmark, in the repository and as the package installs the icon.
+        "\n".join(
+            [
+                f"Files: {DEP5_TRADEMARK_FILES}",
+                f"Copyright: {reqly_copyright}",
+                f"License: {TRADEMARK}",
+            ]
+        ),
     ]
     # The runtimes go last, in their own order: a file matches the last paragraph whose paths it's in, and
     # ICU is a file of Swift's toolchain.

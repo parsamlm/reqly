@@ -19,11 +19,12 @@
 # conffiles, a changelog that points to the release's page, and today's postrm. Then dpkg-deb
 # builds it, with xz, as Debian's own packages are, whatever the system's default.
 # Run it where the program was built, as an ordinary account, never root: it takes the backtracer
-# from the toolchain the swift on PATH belongs to, and checks that toolchain's Swift and ICU
-# against the licenses list, linux/packaging/acknowledgements.json, which the package carries. It
-# uses readelf, objcopy and strip, chrpath, gpg, perl, gzip and dpkg-deb, and runs the program's
-# --version, so GTK's libraries have to be there. The same input makes the same .deb: its files'
-# times are SOURCE_DATE_EPOCH, or when it's unset, the time of the checkout's last commit.
+# from the toolchain the swift on PATH belongs to, and checks that toolchain's Swift and ICU against
+# the licenses list, linux/packaging/acknowledgements.json, which the package carries, and the
+# license linux/packaging/copyright gives each file it installs. It uses readelf, objcopy and strip,
+# chrpath, gpg, perl, gzip and dpkg-deb, and runs the program's --version, so GTK's libraries have
+# to be there. The same input makes the same .deb: its files' times are SOURCE_DATE_EPOCH, or when
+# it's unset, the time of the checkout's last commit.
 set -euo pipefail
 
 usage() {
@@ -196,6 +197,31 @@ done
 said=$("$lib/reqly" --version </dev/null 2>&1) || fail "The stripped program doesn't start: $said"
 [[ $(printf '%s\n' "$said" | sed -n 2p) == "App ID: $appID" ]] || fail "The stripped program says: $said"
 message=$("$lib/swift-backtrace" --help 2>&1 >/dev/null) || fail "swift-backtrace doesn't start: $message"
+
+# The license the copyright file gives each file the package installs, by Debian's rule: the last
+# paragraph whose Files it matches, where * matches any characters, / too. The icon is under
+# Reqly's trademark rule, the backtracer is Swift's, and the rest is Reqly's own.
+wrong=$(cd "$tree" && find . -path ./DEBIAN -prune -o -type f -print | sed 's|^\./||' | LC_ALL=C sort | perl -e '
+    open(my $copyright, "<", $ARGV[0]) or die "$ARGV[0]: $!\n";
+    my @paragraphs;
+    { local $/ = ""; while (<$copyright>) {
+        my ($files) = /^Files: (.*)$/m or next;
+        my ($license) = /^License: (.*)$/m;
+        my @patterns = map { (my $p = quotemeta) =~ s/\\\*/.*/g; $p =~ s/\\\?/./g; qr/^$p$/ } split " ", $files;
+        push @paragraphs, [\@patterns, $license];
+    } }
+    while (my $path = <STDIN>) {
+        chomp $path;
+        my $license = "none";
+        for (@paragraphs) { my ($patterns, $name) = @$_; $license = $name if grep { $path =~ $_ } @$patterns; }
+        my $expected = $path =~ m{^usr/share/icons/} ? qr/^Reqly-trademark$/
+            : $path eq "usr/lib/reqly/swift-backtrace" ? qr/^Apache-2\.0 with Swift exception( and .*)?$/
+            : qr/^Expat$/;
+        print "$path: $license\n" unless $license =~ $expected;
+    }' "$packaging/copyright")
+[[ -z $wrong ]] || fail "$packaging/copyright gives these files the wrong license. Check DEP5_FILES and
+DEP5_TRADEMARK_FILES in tools/acknowledgements.py.
+$wrong"
 
 # The control file, md5sums, conffiles and the maintainer script. Installed-Size is in KiB, as
 # dpkg-gencontrol counts it: each file rounded up to a KiB, and 1 for each folder.
