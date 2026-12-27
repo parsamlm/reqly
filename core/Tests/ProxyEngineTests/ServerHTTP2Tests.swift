@@ -311,6 +311,13 @@ import Testing
             let next = try await sendOverStream(app, .GET, "/hello", authority: origin)
             #expect(next.body == "hello")
             #expect(harness.origin.connectionCount == 2)
+            // The exchange ended seconds before TLS gave up and the connection closed, by the times Reqly and the
+            // website noted as each happened, as a busy machine can hold the test itself up for seconds.
+            try await waitUntil { harness.origin.openConnectionCount == 1 }
+            let events = try await harness.log.wait { $0.contains { $0.failure != nil } }
+            let ended = try #require(events.first { $0.failure != nil }?.time)
+            let closed = try #require(harness.origin.connectionCloseTimes.first)
+            #expect(closed.timeIntervalSince(ended) > 2)
         }
     }
 

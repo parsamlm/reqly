@@ -580,9 +580,14 @@ final class SecureOriginServer: Sendable {
     private let open: Counter
     private let windowIncrease: Counter
     private let endedForResets: Counter
+    private let closes: Times
 
     final class Counter: Sendable {
         let value = Atomic<Int>(0)
+    }
+
+    final class Times: Sendable {
+        let value = Mutex<[Date]>([])
     }
 
     var authority: String { "127.0.0.1:\(port)" }
@@ -600,9 +605,12 @@ final class SecureOriginServer: Sendable {
     /// allows, whether or not a request was still on them.
     var connectionsEndedForResets: Int { endedForResets.value.load(ordering: .relaxed) }
 
+    /// When each of its connections closed, in order, by its own clock as each did.
+    var connectionCloseTimes: [Date] { closes.value.withLock { $0 } }
+
     private init(
         channel: any Channel, root: RootIdentity, accepted: Counter, open: Counter, windowIncrease: Counter,
-        endedForResets: Counter
+        endedForResets: Counter, closes: Times
     ) {
         self.channel = channel
         self.root = root
@@ -610,6 +618,7 @@ final class SecureOriginServer: Sendable {
         self.open = open
         self.windowIncrease = windowIncrease
         self.endedForResets = endedForResets
+        self.closes = closes
         self.port = channel.localAddress!.port!
     }
 
@@ -660,12 +669,16 @@ final class SecureOriginServer: Sendable {
         let open = Counter()
         let windowIncrease = Counter()
         let endedForResets = Counter()
+        let closes = Times()
         let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
                 accepted.value.add(1, ordering: .relaxed)
                 open.value.add(1, ordering: .relaxed)
-                channel.closeFuture.whenComplete { _ in open.value.subtract(1, ordering: .relaxed) }
+                channel.closeFuture.whenComplete { _ in
+                    closes.value.withLock { $0.append(Date()) }
+                    open.value.subtract(1, ordering: .relaxed)
+                }
                 return channel.eventLoop.makeCompletedFuture {
                     let pipeline = channel.pipeline.syncOperations
                     if clientRoot != nil {
@@ -709,7 +722,7 @@ final class SecureOriginServer: Sendable {
             .get()
         return SecureOriginServer(
             channel: channel, root: root, accepted: accepted, open: open, windowIncrease: windowIncrease,
-            endedForResets: endedForResets)
+            endedForResets: endedForResets, closes: closes)
     }
 
     func stop() async {
