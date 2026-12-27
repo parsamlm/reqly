@@ -182,7 +182,8 @@ final class SentExchange {
                 let sent = sent.value
                 switch result {
                 case .answer(let answer):
-                    sent.deliver(Self.withLength(answer.head, of: answer.body), body: answer.body)
+                    // SentExchange, not Self, as Swift 6.2 and 6.3 fail to check a task's closure that names Self.
+                    sent.deliver(SentExchange.withLength(answer.head, of: answer.body), body: answer.body)
                     sent.closeConnection()
                 case .send(let request):
                     let (head, destination) = request.applied(to: original, destination: planned)
@@ -232,7 +233,7 @@ final class SentExchange {
             case .respond(let status, let contentType, let body):
                 var head = HTTPResponseHead(version: .http1_1, status: HTTPResponseStatus(statusCode: status))
                 head.headers.add(name: "Content-Type", value: contentType)
-                sent.deliver(Self.withLength(head, of: body), body: body)
+                sent.deliver(SentExchange.withLength(head, of: body), body: body)
             case .closeConnection(let rule):
                 sent.fail(.blocked(rule: rule))
             }
