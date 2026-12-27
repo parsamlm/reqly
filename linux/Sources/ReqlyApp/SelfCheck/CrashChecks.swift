@@ -28,7 +28,8 @@ extension SelfCheck {
     /// function, within the time the plan expects; and the run's file, with the run's standard
     /// error. Each report's frames are counted, and where its stack ends is noted, to see whether a
     /// system cuts stacks short, and each crash's files are kept with the pictures. Then a copy
-    /// started on the last crash's folder offers to report it: see ``checkCrashOffer()``. Then the
+    /// started on the last crash's folder offers to report it: see ``checkCrashOffer()``. Then GLib's
+    /// crash with the journal as the standard error: see ``checkJournal(backtracer:)``. Then the
     /// launcher: once with `XDG_STATE_HOME` set, where the crash's report must go in the folder
     /// Reqly reads, and once as plain `reqly`, from a folder whose own `swift-backtrace` must not
     /// run.
@@ -49,6 +50,7 @@ extension SelfCheck {
         if let last {
             try await checkOffer(after: last)
         }
+        try await checkJournal(backtracer: backtracer)
         try await checkLauncher()
     }
 
@@ -71,17 +73,19 @@ extension SelfCheck {
     }
 
     /// Starts a copy of Reqly that crashes as `kind` says, with `files`, and `arguments`, or else
-    /// the files' own, and `environment`, through `program` from `folder` when they're given, and
-    /// checks what it left in `crashes`: see ``checkCrashes()``.
+    /// the files' own, and `environment`, through `program` from `folder` when they're given, with
+    /// its standard error going to `standardError`, which it takes, or else a file, and checks
+    /// what it left in `crashes`: see ``checkCrashes()``.
     private func crash(
         _ kind: Options.SmokeCrash, files: ChildFiles, crashes: URL, arguments: [String]? = nil,
         environment: [String: String], unsetting: [String] = [], program: String? = nil, folder: String? = nil,
-        as name: String? = nil
+        standardError: Int32? = nil, as name: String? = nil
     ) async throws -> CrashedRun {
         let name = name ?? kind.rawValue
         let child = try ChildRun(
             (arguments ?? files.arguments(logs: false)) + ["--smoke-crash", kind.rawValue, "--port", "0"],
-            standardError: files.folder.appending(path: "Standard error.txt").path,
+            standardError: standardError == nil ? files.folder.appending(path: "Standard error.txt").path : nil,
+            standardErrorDescriptor: standardError,
             environment: environment.merging(["GTK_A11Y": "none"]) { $1 }, unsetting: unsetting, program: program,
             folder: folder)
         defer { child.stop() }
@@ -289,6 +293,121 @@ extension SelfCheck {
         defer { g_value_unset(&value) }
         guard gdk_content_provider_get_value(provider, &value, nil) != 0 else { return "" }
         return string(g_value_get_string(&value)) ?? ""
+    }
+
+    /// GLib's crash once more, as a desktop's launch starts Reqly, with a stand-in for the systemd
+    /// journal as its standard error, and GTK's settings.ini asking for the dark style the old way,
+    /// so libadwaita warns as it starts, before the run's file takes the standard error. GLib's
+    /// writer then takes the standard error for the journal's, for good, and the stand-in must get
+    /// that warning, and the run's file GTK's critical and GLib's error after it. GLib's journal is
+    /// at fixed paths, in /run/systemd/journal, so this runs only where that's a folder this account
+    /// may write in, with no journal in it, as CI makes it for the self-check; not on a desktop.
+    private func checkJournal(backtracer: String?) async throws {
+        let journal = "/run/systemd/journal"
+        let paths = (socket: "\(journal)/socket", stream: "\(journal)/stdout")
+        var folder = stat()
+        guard stat(journal, &folder) == 0, folder.st_mode & S_IFMT == S_IFDIR, access(journal, W_OK) == 0,
+            !FileManager.default.fileExists(atPath: paths.socket), !FileManager.default.fileExists(atPath: paths.stream)
+        else {
+            note(
+                "GLib's crash with the journal as its standard error: not checked, as \(journal) isn't a folder this "
+                    + "account may write in, with no journal in it")
+            return
+        }
+        // The journal's two sockets: for GLib's messages, and for a program's standard error.
+        let messages = Self.unixSocket(Int32(SOCK_DGRAM.rawValue) | Int32(SOCK_NONBLOCK.rawValue), at: paths.socket)
+        let stream = Self.unixSocket(Int32(SOCK_STREAM.rawValue), at: paths.stream)
+        defer {
+            for (fd, path) in [(messages, paths.socket), (stream, paths.stream)] where fd >= 0 {
+                close(fd)
+                unlink(path)
+            }
+        }
+        try require(messages >= 0 && stream >= 0 && listen(stream, 1) == 0, "couldn't make the journal's stand-in")
+        let standardError = Self.unixSocket(Int32(SOCK_STREAM.rawValue), connectingTo: paths.stream)
+        try require(
+            standardError >= 0, "couldn't connect to the journal's stand-in: \(String(cString: strerror(errno)))")
+
+        let files = try ChildFiles("crash-journal", in: scratch)
+        try FileManager.default.createDirectory(at: files.crashes, withIntermediateDirectories: true)
+        chmod(files.crashes.path, 0o700)
+        let config = files.folder.appending(path: "config")
+        let settings = config.appending(path: "gtk-4.0/settings.ini")
+        try FileManager.default.createDirectory(
+            at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("[Settings]\ngtk-application-prefer-dark-theme=true\n".utf8).write(to: settings)
+        // What GLib sends the journal, each message as the journal's fields, one to a line, read as
+        // it comes: a socket of a container's own holds only 10 messages, and GLib then waits.
+        let sent = Box(Messages())
+        let reading = timeout(20) {
+            sent.value.read(messages)
+            return true
+        }
+        defer { g_source_remove(reading) }
+        let setting = Self.backtraceSetting(folder: files.crashes.path, backtracer: backtracer)
+        let crashed = try await crash(
+            .glib, files: files, crashes: files.crashes,
+            environment: ["SWIFT_BACKTRACE": setting, "XDG_CONFIG_HOME": config.path], standardError: standardError,
+            as: "GLib's crash with the journal as its standard error")
+        sent.value.read(messages)
+        let warning = try present(
+            sent.value.texts.first { $0.contains("gtk-application-prefer-dark-theme") },
+            "the journal's stand-in didn't get libadwaita's warning as Reqly started, so GLib didn't take the "
+                + "standard error for the journal's: it got \(sent.value.texts)")
+        note(
+            "GLib's crash with the journal as its standard error: the journal got \(sent.value.texts.count) "
+                + "message(s) as Reqly started, “\(warning.prefix(80))…”, and \(crashed.runFile.lastPathComponent) "
+                + "GLib's after them")
+    }
+
+    /// The messages GLib sent the journal's stand-in: their text.
+    private final class Messages {
+        var texts: [String] = []
+
+        /// Reads what's waiting at `fd`.
+        func read(_ fd: Int32) {
+            var buffer = [UInt8](repeating: 0, count: 65_536)
+            while true {
+                let count = recv(fd, &buffer, buffer.count, Int32(MSG_DONTWAIT))
+                guard count > 0 else { return }
+                let fields = String(decoding: buffer[..<count], as: UTF8.self).split(separator: "\n")
+                texts.append(fields.first { $0.hasPrefix("MESSAGE=") }.map { String($0.dropFirst(8)) } ?? "")
+            }
+        }
+    }
+
+    /// A Unix socket of `type`, bound at `path`, or -1.
+    private static func unixSocket(_ type: Int32, at path: String) -> Int32 {
+        let fd = socket(AF_UNIX, type | Int32(SOCK_CLOEXEC.rawValue), 0)
+        guard fd >= 0 else { return -1 }
+        guard withAddress(path, { bind(fd, $0, $1) }) == 0 else {
+            close(fd)
+            return -1
+        }
+        return fd
+    }
+
+    /// A Unix socket of `type`, connected to the one at `path`, or -1.
+    private static func unixSocket(_ type: Int32, connectingTo path: String) -> Int32 {
+        let fd = socket(AF_UNIX, type | Int32(SOCK_CLOEXEC.rawValue), 0)
+        guard fd >= 0 else { return -1 }
+        guard withAddress(path, { connect(fd, $0, $1) }) == 0 else {
+            close(fd)
+            return -1
+        }
+        return fd
+    }
+
+    /// Calls `body` with the Unix socket address of `path`.
+    private static func withAddress(_ path: String, _ body: (UnsafePointer<sockaddr>, socklen_t) -> Int32) -> Int32 {
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return -1 }
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+        return withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { body($0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
     }
 
     /// The launcher, as the package installs it, /usr/bin/reqly, or for any other build, a copy of

@@ -41,6 +41,10 @@ extension App {
         do {
             runFile = try CrashReports.RunFile.make(
                 in: folder, details: details, takesStandardError: takesStandardError)
+            if takesStandardError {
+                // GLib may have taken the standard error for the journal's, as it was until now.
+                logToStandardStreams()
+            }
         } catch {
             AppLog.write("couldn't make this run's file in \(folder.path): \(error)")
         }

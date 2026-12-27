@@ -52,19 +52,22 @@ final class ChildRun {
     let identifier: String
 
     /// Starts Reqly with `arguments`, and its standard error going to the file at `standardError`,
-    /// such as `/dev/full`, or the self-check's own, with the self-check's environment and
+    /// such as `/dev/full`, or to `standardErrorDescriptor`, which it takes, such as a socket's, or
+    /// else the self-check's own, with the self-check's environment and
     /// `environment`, without the variables in `unsetting`. `program` starts it in place of this
     /// program, such as the launcher, which a bare name finds on the environment's PATH, and
     /// `folder` is where it starts in place of the self-check's.
     init(
-        _ arguments: [String], standardError: String? = nil, environment: [String: String] = [:],
-        unsetting: [String] = [], program: String? = nil, folder: String? = nil
+        _ arguments: [String], standardError: String? = nil, standardErrorDescriptor: Int32? = nil,
+        environment: [String: String] = [:], unsetting: [String] = [], program: String? = nil, folder: String? = nil
     ) throws {
         let flags = program.map { !$0.contains("/") } == true ? G_SUBPROCESS_FLAGS_SEARCH_PATH_FROM_ENVP.rawValue : 0
         let launcher = g_subprocess_launcher_new(GSubprocessFlags(rawValue: flags))!
         defer { g_object_unref(raw(launcher)) }
         if let standardError {
             g_subprocess_launcher_set_stderr_file_path(launcher, standardError)
+        } else if let standardErrorDescriptor {
+            g_subprocess_launcher_take_stderr_fd(launcher, standardErrorDescriptor)
         }
         for (name, value) in environment {
             g_subprocess_launcher_setenv(launcher, name, value, 1)
