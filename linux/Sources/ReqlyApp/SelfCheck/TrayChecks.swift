@@ -1309,7 +1309,7 @@ extension SelfCheck {
     /// few pixels are where they should be: the bars' and the band's in the text's color, the disc's,
     /// below the band, in the gap between the band and the line and in the line's row, where the
     /// line stops at the disc, partway between the text's color and the panel's, and the panel's
-    /// above and below the line, above the disc and in the corner, which catches a glyph drawn
+    /// above and below each bar, above the disc and in the corner, which catches a glyph drawn
     /// wrong, such as one whose band touches the line or whose line runs through the disc. The text
     /// check in ``checkTrayItem(_:standIn:)`` keeps masks and clip paths out.
     private func checkGlyph() throws {
@@ -1402,11 +1402,11 @@ extension SelfCheck {
     /// only row, and the band's, the line inside the disc, at x 7 of row 5, in the text's color;
     /// the disc's, at 38% of it, at x 8 of row 9, of row 7, the line's row, where the line stops at
     /// the disc, and of row 6, the gap between the band and the line, partway from the panel's color
-    /// to the text's, as GTK blends it, and not the text's; and outside the shapes, at x 2 of rows 6
-    /// and 8, above and below the line, at x 8 of row 1, above the disc, and at x 0 of row 0, the
-    /// panel's. So a glyph whose band touches the line, whose line is 2 pixels high or whose line
-    /// runs through the disc fails. Returns how far the disc at row 9 and the gap are from the
-    /// panel's color to the text's.
+    /// to the text's, as GTK blends it, and not the text's; and outside the shapes, at x 2 and 13 of
+    /// rows 6 and 8, above and below each bar, at x 8 of row 1, above the disc, and at x 0 of row 0,
+    /// the panel's. So a glyph whose band touches the line, whose line, or either half of it, is 2
+    /// pixels high or whose line runs through the disc fails. Returns how far the disc at row 9 and
+    /// the gap are from the panel's color to the text's.
     private func checkGlyphPixels(
         _ bytes: [UInt8], width: Int, text: GdkRGBA, panel: GdkRGBA, _ scheme: String
     ) throws -> (disc: Double, gap: Double) {
@@ -1427,8 +1427,9 @@ extension SelfCheck {
             (2, 7, "the left bar", isText), (13, 7, "the right bar", isText), (7, 5, "the band", isText),
             (8, 9, "the disc", isDisc), (8, 7, "the disc in the line's row", isDisc),
             (8, 6, "the gap between the band and the line", isDisc),
-            (2, 6, "above the line", isPanel), (2, 8, "below the line", isPanel), (8, 1, "above the disc", isPanel),
-            (0, 0, "the corner", isPanel),
+            (2, 6, "above the left bar", isPanel), (2, 8, "below the left bar", isPanel),
+            (13, 6, "above the right bar", isPanel), (13, 8, "below the right bar", isPanel),
+            (8, 1, "above the disc", isPanel), (0, 0, "the corner", isPanel),
         ]
         for pixel in wanted {
             let found = value(pixel.x, pixel.y)

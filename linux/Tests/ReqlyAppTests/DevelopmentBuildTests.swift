@@ -68,7 +68,8 @@ import Testing
 
     /// The notification area's glyph, which the package installs, is the one a run writes to its
     /// icons' folder, under the build's name, a development build's too, with no mask or clip path,
-    /// which would keep GTK from painting it, and with KDE's style, by which Plasma paints it.
+    /// which would keep GTK from painting it, and with KDE's style and each shape in its class, by
+    /// which Plasma paints it: GTK paints a shape with a color of its own in the text's color too.
     @Test func hasTheGlyphItWrites() throws {
         let file = Icons.builtFrom.appending(path: "hicolor/symbolic/apps/net.reqly.Reqly-symbolic.svg")
         let glyph = try String(contentsOf: file, encoding: .utf8)
@@ -76,6 +77,10 @@ import Testing
         #expect(Icons.glyphName == "\(Build.current.appID)-symbolic")
         #expect(!glyph.contains("<mask") && !glyph.contains("clip-path") && !glyph.contains("<clipPath"))
         #expect(glyph.contains(#"<style id="current-color-scheme""#) && glyph.contains(".ColorScheme-Text"))
+        // Each element but the svg, its style and their ends: the shapes.
+        let shapes = glyph.split(separator: "<").dropFirst().filter { !$0.hasPrefix("style") && !$0.hasPrefix("/") }
+        #expect(shapes.count == 3)
+        #expect(shapes.allSatisfy { $0.contains(#"class="ColorScheme-Text" fill="currentColor""#) }, "\(shapes)")
         #expect(glyph.contains(#"viewBox="0 0 16 16""#) && !glyph.contains("<image"))
         #expect(glyph.split(separator: "\n").allSatisfy { $0.count <= 110 })
     }
