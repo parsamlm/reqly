@@ -1,18 +1,18 @@
 #!/bin/bash
 # Checks linux/scripts/apt-repository.sh with stand-in packages of a few KB, made here, and keys
-# made here and thrown away: which releases each suite takes, from a folder, from GitHub's list
-# read from a file, with file: addresses, and from GitHub's pages and files through a stand-in for
-# curl, with a stand-in for gh's attestations, so nothing reaches the network; that build --github
-# stops before it downloads anything with a gh like Ubuntu's and Debian's own, which has no gh
+# made here and thrown away: which releases each suite takes, from a folder, from GitHub's list read
+# from a file, with file: addresses, and from GitHub's pages and files through a stand-in for curl,
+# with a stand-in for gh's attestations, so nothing reaches the network; that build --github stops
+# before it downloads anything with a gh like Ubuntu's and Debian's own, which has no gh
 # attestation; what it refuses; the keyrings the packages carry, with a subkey revoked, and that a
-# .deb left out for its keyring isn't in the pool either; the time and sum beside them, two
-# keyrings with other bytes but the same time, as from a clock behind, with one carried only by a
-# release outside both suites, and a keyring older than a lower version's, as with a subkey
-# deleted; the subkey's and the main key's dates, a subkey that has ended, and that no agent signs
-# once it's done; the by-hash files it carries forward, and for how long; that apt reads what it
-# builds, through check; and that check, and apt, refuse a tree that's been changed. Run it as root
-# in a throwaway container of a system Reqly supports, as CI does, with apt-utils, gpg, gpg-agent,
-# gpgv, xz-utils, curl and jq installed:
+# .deb left out for its keyring isn't in the pool either; the time and sum beside them, two keyrings
+# with other bytes but the same time, as from a clock behind, with one carried only by a release
+# outside both suites, and a keyring older than a lower version's, as with a subkey deleted, or
+# carried by a beta outside both suites that sorts above a release served; the subkey's and the main
+# key's dates, a subkey that has ended, and that no agent signs once it's done; the by-hash files it
+# carries forward, and for how long; that apt reads what it builds, through check; and that check,
+# and apt, refuse a tree that's been changed. Run it as root in a throwaway container of a system
+# Reqly supports, as CI does, with apt-utils, gpg, gpg-agent, gpgv, xz-utils, curl and jq installed:
 #   linux/scripts/check-apt-repository.sh [gpgv|sqv]
 # The argument is what apt must check signatures with there: gpgv on Ubuntu, sqv on Debian 13.
 set -euo pipefail
@@ -694,6 +694,22 @@ refuses "a .deb whose keyring is older than a lower version's, as a subkey was d
     env GNUPGHOME="$work/dropped" bash "$script" build --folder "$D" --keyring "$work/dropped-after.pgp" \
     --signing-key "${drop[1]}" "$work/out"
 
+# A beta outside both suites, below three betas, that sorts above a release stable serves, and
+# carries the keyring without the newer subkey: the beta is the higher version, by Debian's order,
+# not by where the release is listed.
+O=$work/releases-order
+release "$O" linux-v1.0.0 1.0.0-1 "$work/dropped-before.pgp"
+release "$O" linux-v1.1.0-beta.1 1.1.0~beta.1-1 "$work/dropped-after.pgp"
+for version in 1.1.0 1.2.0 1.3.0-beta.1 1.3.0-beta.2 1.3.0-beta.3; do
+    release "$O" "linux-v$version" "${version/-/\~}-1" "$work/dropped-before.pgp"
+done
+said=$(bash "$script" list --folder "$O" | cut -d ' ' -f 1 | tr '\n' ' ')
+[[ $said == 'linux-v1.3.0-beta.3 linux-v1.3.0-beta.2 linux-v1.3.0-beta.1 linux-v1.2.0 linux-v1.1.0 linux-v1.0.0 ' ]] ||
+    bad "list took $said"
+refuses "a beta outside both suites above a served release, with an older keyring" \
+    "reqly 1.1.0~beta.1-1 for amd64 carries a keyring with other bytes than reqly 1.0.0-1 for amd64, a lower version" \
+    env GNUPGHOME="$work/dropped" bash "$script" build --folder "$O" --keyring "$work/dropped-before.pgp" \
+    --signing-key "${drop[1]}" "$work/out"
 # A .deb whose reqly-archive-keyring.time isn't its keyring's time and sum, or that has none: its
 # postinst would fail, so it's left out, and stops the run as a suite's newest. More after the sum,
 # on its line or after it, is left for a later version, as postinst reads only the first two fields.
