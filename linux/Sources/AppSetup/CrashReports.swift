@@ -61,9 +61,10 @@ public enum CrashReports {
     /// This system's name and version, as os-release gives them, and its processor, such as
     /// "Ubuntu 24.04.5 LTS, arm64".
     public static var systemName: String {
-        let release = ["/etc/os-release", "/usr/lib/os-release"].lazy.compactMap {
-            try? String(contentsOfFile: $0, encoding: .utf8)
-        }.first ?? ""
+        let release =
+            ["/etc/os-release", "/usr/lib/os-release"].lazy.compactMap {
+                try? String(contentsOfFile: $0, encoding: .utf8)
+            }.first ?? ""
         return "\(prettyName(osRelease: release) ?? "Linux"), \(processor)"
     }
 
@@ -308,7 +309,8 @@ public enum CrashReports {
 
         /// The line Swift's backtracer writes as a crash starts, when it writes its report to the
         /// standard error.
-        nonisolated(unsafe) private static let programCrashed = #/^\*\*\* Program crashed: (.+?)( at 0x[0-9a-fA-F]+)? \*\*\*$/#
+        nonisolated(unsafe) private static let programCrashed =
+            #/^\*\*\* Program crashed: (.+?)( at 0x[0-9a-fA-F]+)? \*\*\*$/#
 
         /// The lines an issue shows, in the order they came.
         private(set) var chosen: [String] = []
@@ -499,7 +501,9 @@ public enum CrashReports {
         var stem = "\(offered)\(stamp(crash.date))"
         var number = 1
         let taken = { (stem: String) in
-            ["txt", "json"].contains { FileManager.default.fileExists(atPath: folder.appending(path: "\(stem).\($0)").path) }
+            ["txt", "json"].contains {
+                FileManager.default.fileExists(atPath: folder.appending(path: "\(stem).\($0)").path)
+            }
         }
         while taken(stem) {
             number += 1

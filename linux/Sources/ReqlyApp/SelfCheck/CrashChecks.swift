@@ -349,13 +349,15 @@ extension SelfCheck {
         let second = try await crash(
             .core, files: plain, crashes: plainFolder, arguments: plain.arguments(logs: false, namesCrashes: false),
             environment: ["HOME": home.path, "PATH": bin.map { "\($0):\(path)" } ?? path],
-            unsetting: ["XDG_STATE_HOME"], program: "reqly", folder: elsewhere.path, as: "plain reqly from another folder")
+            unsetting: ["XDG_STATE_HOME"], program: "reqly", folder: elsewhere.path,
+            as: "plain reqly from another folder")
         try require(
             !FileManager.default.fileExists(atPath: marker.path),
             "plain reqly ran \((try? String(contentsOf: marker, encoding: .utf8)) ?? "the folder's swift-backtrace")")
         note(
             "plain reqly, from \(elsewhere.lastPathComponent), with XDG_STATE_HOME unset: "
-                + "\(second.report.lastPathComponent) in \(plainFolder.path), and the folder's own swift-backtrace didn't run")
+                + "\(second.report.lastPathComponent) in \(plainFolder.path), and the folder's own "
+                + "swift-backtrace didn't run")
     }
 }
 
