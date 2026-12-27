@@ -84,6 +84,8 @@ final class App {
     /// earlier run left, until it's offered: see ``CrashOffer``.
     var runFile: CrashReports.RunFile?
     var foundCrash: CrashReports.Crash?
+    /// Whether Reqly has looked for a crash, as the live window first showed.
+    var hasLookedForCrashes = false
     /// Whether a run given `--smoke-crash` has started its crash.
     var hasCrashedOnPurpose = false
 

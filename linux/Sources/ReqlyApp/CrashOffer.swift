@@ -30,9 +30,8 @@ extension App {
     }
 
     /// As the first Reqly starts: makes this run's file, which takes its standard error unless
-    /// something else has it, and looks on a thread of its own for a crash an earlier run left, to
-    /// offer once the live window shows. A launch that hands its files to the Reqly that's running
-    /// never gets here, so it makes no file.
+    /// something else has it. A launch that hands its files to the Reqly that's running never gets
+    /// here, so it makes no file.
     func startCrashReports() {
         let details = runDetails
         let folder = model.folders.crashReportsFolder
@@ -48,6 +47,14 @@ extension App {
         } catch {
             AppLog.write("couldn't make this run's file in \(folder.path): \(error)")
         }
+    }
+
+    /// As the live window first shows: looks on a thread of its own for a crash an earlier run
+    /// left, to offer over it. Not before: a launch with only files may never show the live
+    /// window, and leaves the crash for the next launch that does.
+    private func lookForCrashes() {
+        let details = runDetails
+        let folder = model.folders.crashReportsFolder
         let since = model.settings.crashReportsCheckedAt
         let checked = Date()
         Task.detached { [weak self] in
@@ -70,9 +77,14 @@ extension App {
         offerCrash()
     }
 
-    /// The live window shows: once it's on the screen, the crash found is offered, after Welcome
-    /// if that shows by itself, and the first time, a run given `--smoke-crash` crashes.
+    /// The live window shows: the first time, Reqly looks for a crash, and once it's on the
+    /// screen, the crash found is offered, after Welcome if that shows by itself; and the first
+    /// time, a run given `--smoke-crash` crashes.
     func liveWindowPresented(_ window: MainWindow) {
+        if !hasLookedForCrashes {
+            hasLookedForCrashes = true
+            lookForCrashes()
+        }
         window.whenMapped { [weak self] in self?.offerCrash() }
         if let kind = options.smokeCrash, !hasCrashedOnPurpose {
             hasCrashedOnPurpose = true
