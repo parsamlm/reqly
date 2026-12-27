@@ -624,12 +624,33 @@ takeRelease() {
 # A line of debsOf as the messages name it.
 debName() { printf 'reqly %s for %s' "$(debianVersion "${1% *}")" "${1#* }"; }
 
+# The releases whose .debs carry the same keyring as the line of debsOf given, by its sum, newest
+# first, as the messages name them: linux-v1.0.3, linux-v1.0.2 and linux-v1.0.1.
+carriersOf() {
+    local entry tag sum=${stampOf[$1]#* } listed=" " carriers=() text k
+    for entry in "${debsOf[@]}"; do
+        tag=${entry% *}
+        [[ ${stampOf[$entry]#* } == "$sum" && $listed != *" $tag "* ]] || continue
+        listed+="$tag "
+    done
+    while read -r _ tag; do
+        carriers+=("$tag")
+    done < <(for tag in $listed; do printf '%s %s\n' "${rankOf[$tag]}" "$tag"; done | sort -n)
+    text=${carriers[0]}
+    for ((k = 1; k < ${#carriers[@]}; k++)); do
+        if ((k == ${#carriers[@]} - 1)); then text+=" and ${carriers[k]}"; else text+=", ${carriers[k]}"; fi
+    done
+    printf '%s' "$text"
+}
+
 # Two .debs whose keyrings have other bytes, where the higher version's isn't newer than the lower
 # one's, or the two have the same time, of every published release, served or not, since each stays
 # on its page. postinst copies a keyring only when it's at least as new as the one it noted. So an
 # upgrade from the lower version wouldn't bring the higher one's keyring, or the lower version
 # installed by hand over the higher one would bring its own back, and trust again what the higher
-# one revoked or dropped. A version's two architectures only mustn't have the same time.
+# one revoked or dropped. A version's two architectures only mustn't have the same time. Each
+# message names every release that carries the higher version's keyring, as all of them must be
+# drafts before a build can go on.
 checkTimes() {
     local entry i j newer older newTime oldTime
     local stamped=()
@@ -649,8 +670,8 @@ checkTimes() {
                     "time, $(moment "$newTime"): postinst copies a keyring as new as the one it noted, so either" \
                     "installed by hand over the other would bring its keyring back. Make the newer version's keyring" \
                     "again, with its revocation or subkey made on a computer whose clock is right, so it's newer than" \
-                    "all the other keyring had, make the release that carries it now a draft, and release again with" \
-                    "the new keyring."
+                    "all the other keyring had, make each release that carries it a draft, $(carriersOf "$newer")," \
+                    "and release again with the new keyring."
             elif [[ ${newer% *} != "${older% *}" ]] && ((newTime < oldTime)); then
                 fail "$(debName "$newer") carries a keyring with other bytes than $(debName "$older"), a lower" \
                     "version, but older: its time is $(moment "$newTime"), and the other's $(moment "$oldTime")." \
@@ -659,8 +680,8 @@ checkTimes() {
                     "its own back. A keyring gets older when a subkey, a user ID or a signature is taken out of it." \
                     "Make the higher version's keyring again: take a subkey out by revoking it, as compromised or" \
                     "with no reason, never by deleting it, and if only signatures went, add one made now, such as a" \
-                    "user ID, so it's newer than all the other keyring had. Then make the release that carries it now" \
-                    "a draft, and release again with the new keyring."
+                    "user ID, so it's newer than all the other keyring had. Then make each release that carries it a" \
+                    "draft, $(carriersOf "$newer"), and release again with the new keyring."
             fi
         done
     done

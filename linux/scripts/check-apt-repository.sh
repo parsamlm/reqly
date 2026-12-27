@@ -7,13 +7,14 @@
 # attestation; what it refuses; the keyrings the packages carry, with a subkey revoked, and that a
 # .deb left out for its keyring isn't in the pool either; the time and sum beside them, two keyrings
 # with other bytes but the same time, as from a clock behind, with one carried only by a release
-# outside both suites, and a keyring older than a lower version's, as with a subkey deleted, or
-# carried by a beta outside both suites that sorts above a release served; the subkey's and the main
-# key's dates, a subkey that has ended, served by releases that have it ended too, and that no agent
-# signs once it's done; the by-hash files it carries forward, and for how long; that apt reads what
-# it builds, through check; and that check, and apt, refuse a tree that's been changed. Run it as
-# root in a throwaway container of a system Reqly supports, as CI does, with apt-utils, gpg,
-# gpg-agent, gpgv, xz-utils, curl and jq installed:
+# outside both suites, each release that carries the newer one named, and the run going on once
+# they're drafts, and a keyring older than a lower version's, as with a subkey deleted, or carried
+# by a beta outside both suites that sorts above a release served; the subkey's and the main key's
+# dates, a subkey that has ended, served by releases that have it ended too, and that no agent signs
+# once it's done; the by-hash files it carries forward, and for how long; that apt reads what it
+# builds, through check; and that check, and apt, refuse a tree that's been changed. Run it as root
+# in a throwaway container of a system Reqly supports, as CI does, with apt-utils, gpg, gpg-agent,
+# gpgv, xz-utils, curl and jq installed:
 #   linux/scripts/check-apt-repository.sh [gpgv|sqv]
 # The argument is what apt must check signatures with there: gpgv on Ubuntu, sqv on Debian 13.
 set -euo pipefail
@@ -663,12 +664,25 @@ done
 said=$(bash "$script" list --folder "$W" | cut -d ' ' -f 1 | tr '\n' ' ')
 [[ $said == 'linux-v1.0.3 linux-v1.0.2 linux-v1.0.1 ' ]] || bad "list took $said"
 refuses "two .debs whose keyrings have other bytes but the same time, one outside both suites" \
-    "carry keyrings with other bytes but the same time, 2026-01-01 00:00:00" env GNUPGHOME="$work/behind" \
+    "make each release that carries it a draft, linux-v1.0.3, linux-v1.0.2 and linux-v1.0.1, and release again" \
+    env GNUPGHOME="$work/behind" \
     bash "$script" build --folder "$W" --keyring "$work/behind-revoking.pgp" --signing-key "${late[2]}" "$work/out"
 githubPages "$W" >"$work/window.json"
 refuses "the same, from GitHub's list" "carry keyrings with other bytes but the same time, 2026-01-01 00:00:00" \
     env GNUPGHOME="$work/behind" bash "$script" build --github-json "$work/window.json" \
     --keyring "$work/behind-revoking.pgp" --signing-key "${late[2]}" "$work/out"
+# Done as it says, once: the three releases drafts, and a newer one with a keyring made again,
+# newer than both, the run goes on.
+copyOf "$W" "$work/releases-window-after"
+rm -rf "$work/releases-window-after"/linux-v1.0.[123]
+release "$work/releases-window-after" linux-v1.0.4 1.0.4-1 "$work/behind-later.pgp"
+GNUPGHOME=$work/behind bash "$script" build --folder "$work/releases-window-after" \
+    --keyring "$work/behind-later.pgp" --signing-key "${late[2]}" "$work/tree-window" >"$work/said" 2>&1 ||
+    bad "build after the drafts failed: $(cat "$work/said")"
+[[ $(packages "$work/tree-window" stable amd64) == 1.0.4-1 ]] ||
+    bad "stable has $(packages "$work/tree-window" stable amd64)"
+rm -rf "$work/tree-window"
+ok "once each release that carries that keyring is a draft, and a newer keyring is released, the run goes on"
 
 # A subkey deleted from the keyring rather than revoked, as if its secret part were lost: the newer
 # version's keyring is older than the one before it, by the deleted subkey's time, so an upgrade
@@ -694,7 +708,6 @@ refuses "a .deb whose keyring is older than a lower version's, as a subkey was d
     "reqly 1.1.0-1 for amd64 carries a keyring with other bytes than reqly 1.0.0-1 for amd64, a lower version, but" \
     env GNUPGHOME="$work/dropped" bash "$script" build --folder "$D" --keyring "$work/dropped-after.pgp" \
     --signing-key "${drop[1]}" "$work/out"
-
 # A beta outside both suites, below three betas, that sorts above a release stable serves, and
 # carries the keyring without the newer subkey: the beta is the higher version, by Debian's order,
 # not by where the release is listed.
@@ -711,6 +724,7 @@ refuses "a beta outside both suites above a served release, with an older keyrin
     "reqly 1.1.0~beta.1-1 for amd64 carries a keyring with other bytes than reqly 1.0.0-1 for amd64, a lower version" \
     env GNUPGHOME="$work/dropped" bash "$script" build --folder "$O" --keyring "$work/dropped-before.pgp" \
     --signing-key "${drop[1]}" "$work/out"
+
 # A .deb whose reqly-archive-keyring.time isn't its keyring's time and sum, or that has none: its
 # postinst would fail, so it's left out, and stops the run as a suite's newest. More after the sum,
 # on its line or after it, is left for a later version, as postinst reads only the first two fields.
