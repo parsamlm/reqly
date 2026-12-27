@@ -6,8 +6,9 @@
 # - release-version.sh, against made-up lists of releases, in both of gh's shapes: every refusal
 #   for a tag, a tag whose commit isn't on main and a published release whose prerelease flag isn't
 #   its tag's among them, and every pass, a release's and a beta's, with what it says, the releases
-#   it's installed over, and its warning when the subkey ends within a year with no later one, and
-#   a run by hand's, with the throwaway key and with Reqly's;
+#   it's installed over, and its warnings when the subkey ends within a year, to add the next one or
+#   to switch to it, and the day linux-apt.yml stops signing with it, and a run by hand's, with the
+#   throwaway key and with Reqly's;
 # - release-draft.sh, with a stand-in for gh that keeps what it's asked: the files it checks, the
 #   keyring its packages carry against the release before's, that the tag still names the run's
 #   commit, the release it drafts, and what it refuses;
@@ -15,8 +16,8 @@
 #   refusal of a draft, of a release that's the latest, and of a Linux latest release, for a release
 #   and by hand, with the command it prints; key's refusals of a secret with the main key's secret
 #   part, or another key's, or other subkeys'; build's stop when the subkey ends within 14 days,
-#   and its warning when it ends within a year with no later subkey in the keyring, its stop when a
-#   suite's newest would go back from what's served, unless --allow-older lets it, and that the
+#   and its warnings when it ends within a year, to add the next subkey or to switch to it, its stop
+#   when a suite's newest would go back from what's served, unless --allow-older lets it, and that the
 #   subkey and its passphrase are gone once it has signed or stopped; deploy, twice, to a local bare
 #   repository, as one commit each time, and with a stand-in for ssh, to GitHub's address, with the
 #   deploy key's file and GitHub's host key; that no secret is printed; and that clean leaves
@@ -142,6 +143,7 @@ mapfile -t mainSoon < <(newKey main-soon '' 7d never)
 newKey fortnight '' never 15d >/dev/null
 newKey half-year '' never 200d >/dev/null
 newKey half-year-later '' never 200d never >/dev/null
+newKey twenty-later '' never 20d never >/dev/null
 newKey main-year '' 200d never >/dev/null
 mapfile -t encrypt < <(newKey encrypt '' never)
 gpg --homedir "$work/keys/encrypt" --batch --pinentry-mode loopback --passphrase '' --quick-add-key "${encrypt[0]}" \
@@ -321,10 +323,11 @@ done
 ok "a subkey that ends in 30 days, the second subkey of a keyring that revoked the first, and tomorrow's date," \
     "as somewhere it's today"
 # A subkey or a main key that ends within a year, with no subkey that ends later, is a warning:
-# every computer that installs the package stops reading apt.reqly.net then.
+# every computer that installs the package stops reading apt.reqly.net then. So is one with a subkey
+# that ends later, as apt.reqly.net is still signed with the one that ends.
 for case in "fortnight:subkey:has no subkey that ends later" "month:subkey:has no subkey that ends later" \
-    "half-year:subkey:has no subkey that ends later" "main-year:main key:the main key ends on" "half-year-later::" \
-    "reqly::"; do
+    "half-year:subkey:has no subkey that ends later" "main-year:main key:the main key ends on" \
+    "half-year-later:subkey:has a subkey that ends later" "reqly::"; do
     IFS=: read -r name what text <<<"$case"
     keyring "$name"
     mapfile -t keys < <(fingerprints "$committed")
@@ -339,7 +342,28 @@ for case in "fortnight:subkey:has no subkey that ends later" "month:subkey:has n
     fi
 done
 ok "a warning when the subkey, in 15 days, 30 or 200, or the main key, in 200, ends within a year with no subkey" \
-    "that ends later, and none with one, or with no end"
+    "that ends later, or with one, and none with no end"
+# With a later subkey, the warning names it, and says to switch the secrets and the variable to it;
+# within 30 days, it says the day linux-apt.yml stops signing with the one that ends, which the
+# release must be published before, and not before then.
+keyring twenty-later
+mapfile -t keys < <(fingerprints "$committed")
+GITHUB_ACTIONS=true APT_SIGNING_FINGERPRINT=${keys[1]} passes "keyring twenty-later" version tag linux-v1.0.0 \
+    --releases "$lists/mac.json"
+for text in "the keyring has a subkey that ends later, ${keys[2]}. Once a release, not only a beta, has carried" \
+    "switch APT_SIGNING_KEY, APT_SIGNING_PASSPHRASE and APT_SIGNING_FINGERPRINT to it, and run linux-apt.yml by hand" \
+    "ends on $(date -u -d '+20 days' +%F), so linux-apt.yml stops signing with it from $(date -u -d '+6 days' +%F)" \
+    "Publish this release before then, or switch to the next subkey first."; do
+    grep '^::warning::' <<<"$said" | grep -qF -- "$text" && grep -qF -- "$text" <<<"$told" ||
+        bad "keyring twenty-later: it didn't say: $text. It said: $said $told"
+done
+keyring half-year-later
+mapfile -t keys < <(fingerprints "$committed")
+APT_SIGNING_FINGERPRINT=${keys[1]} passes "keyring half-year-later" version tag linux-v1.0.0 \
+    --releases "$lists/mac.json"
+! grep -qF 'stops signing with it' <<<"$told" || bad "keyring half-year-later: it said $told"
+ok "a subkey that ends in 20 days, with one that ends later: a warning that names the later one, to switch to it," \
+    "and the day linux-apt.yml stops signing with the one that ends, which it doesn't say 200 days ahead"
 
 # --- release-version.sh: what a tag stops on --------------------------------------------------------
 
@@ -961,9 +985,9 @@ gone "$runWork" "build"
 ok "build: signed with the subkey from APT_SIGNING_KEY, its passphrase from the file, with .nojekyll and CNAME," \
     "then deleted the subkey and its passphrase"
 
-for case in "soon:within 14 days" "main-soon:within 14 days" "half-year:has no subkey that ends later" \
-    "half-year-later:"; do
-    name=${case%%:*} text=${case#*:}
+for case in "soon::within 14 days" "main-soon::within 14 days" "half-year:200:has no subkey that ends later" \
+    "half-year-later:200:has a subkey that ends later" "twenty-later:20:has a subkey that ends later" "other::"; do
+    IFS=: read -r name days text <<<"$case"
     keyring "$name"
     newRun
     mapfile -t keys < <(fingerprints "$committed")
@@ -978,12 +1002,18 @@ for case in "soon:within 14 days" "main-soon:within 14 days" "half-year:has no s
         passes "build with $name" publish build --work "$runWork" --keyring "$committed" --signing-key "${keys[1]}" \
             --folder "$work/none" --out "$runWork/tree"
         if [[ -n $text ]]; then
-            warning="warning: The signing subkey ${keys[1]} ends on $(date -u -d '+200 days' +%F), and the keyring"
+            warning="warning: The signing subkey ${keys[1]} ends on $(date -u -d "+$days days" +%F), and the keyring"
             grep -qF "$warning $text" <<<"$told" || bad "build with $name didn't warn: $told"
-            ok "build warns when the subkey ends within a year, and the keyring has no subkey that ends later"
+            if [[ $text == *"has a subkey"* ]]; then
+                warning="ends later, ${keys[2]}, which this tree isn't signed with: Ubuntu's apt refuses what the"
+                warning+=" signing subkey signed once it ends. Once a release, not only a beta, has carried it a few"
+                warning+=" months, switch APT_SIGNING_KEY, APT_SIGNING_PASSPHRASE and APT_SIGNING_FINGERPRINT to it"
+                grep -qF "$warning" <<<"$told" || bad "build with $name didn't say to switch: $told"
+            fi
+            ok "build warns when the subkey ends in $days days, and the keyring $text"
         else
             ! grep -q warning <<<"$told" || bad "build with $name warned: $told"
-            ok "build doesn't warn when the keyring has a subkey that ends later"
+            ok "build doesn't warn when the subkey never ends"
         fi
     fi
 done

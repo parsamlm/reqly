@@ -864,8 +864,11 @@ mapfile -t next < <(newKey "$work/next" 'Next <next@reqly.invalid>' '' 200d neve
 gpg --homedir "$work/next" --batch --export >"$work/next.pgp"
 GNUPGHOME=$work/next bash "$script" build --folder "$empty" --keyring "$work/next.pgp" --signing-key "${next[1]}" \
     "$work/tree-next" >"$work/said" 2>&1 || bad "build with a next subkey failed: $(cat "$work/said")"
-! grep -qF "warning" "$work/said" || bad "build warned: $(cat "$work/said")"
-ok "a subkey that ends within a year, with a next one in the keyring, signs without a warning"
+grep -qF "has a subkey that ends later, ${next[2]}, which this tree isn't signed with" "$work/said" &&
+    grep -qF "switch APT_SIGNING_KEY, APT_SIGNING_PASSPHRASE and APT_SIGNING_FINGERPRINT to it" "$work/said" ||
+    bad "build didn't say to switch to the next subkey: $(cat "$work/said")"
+! grep -qF "has no subkey that ends later" "$work/said" || bad "build warned otherwise: $(cat "$work/said")"
+ok "a subkey that ends within a year, with a next one in the keyring, signs with a warning to switch to that one"
 # A subkey that ended on 2025-07-01, which Debian 13's apt still takes a list from that says it was
 # signed before then, so build warns while --keyring doesn't revoke it. Once --keyring revokes it,
 # as after it leaked, an older .deb whose keyring only has it ended is left out, as it still trusts it.

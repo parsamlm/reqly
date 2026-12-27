@@ -30,8 +30,12 @@
 #   repository's public key, is committed and holds that subkey, able to sign, in force, and not
 #   ending within 14 days, nor its main key: the package carries that keyring, and one built
 #   before the real key was committed would carry a keyring that can't read apt.reqly.net. When
-#   the subkey or its main key ends within a year, and the keyring has no subkey that ends later,
-#   it warns, as apt-repository.sh does: the package carries that keyring.
+#   the subkey or its main key ends within a year, it warns, as apt-repository.sh does: to add the
+#   next subkey and ship it, when the keyring has no subkey that ends later, as the package
+#   carries that keyring, and otherwise to switch the secrets and the variable to that one, as
+#   apt.reqly.net is still signed with the subkey that ends. Within 30 days, it also says the day
+#   linux-apt.yml stops signing with it, 14 days before its end, which this release must be
+#   published before.
 # rehearsal is for a run by hand, numbered <run>, which builds and checks, and drafts nothing. It
 # makes the same checks, for linux-v<App.version>, and says, as warnings, what a tag would stop on,
 # but stops only when App.version doesn't start with a version's three numbers, such as 1.0.0 in
@@ -252,11 +256,14 @@ else
             "with the next subkey, and set APT_SIGNING_FINGERPRINT to it."
     else
         keyed=true
-        # Within a year, and with no subkey that can sign, is in force and ends later, every
-        # computer that installs this package stops reading apt.reqly.net then.
-        year=$(($(date +%s) + 365 * 86400))
+        # Within a year: with no subkey that can sign, is in force and ends later, every computer
+        # that installs this package stops reading apt.reqly.net then; with one, apt.reqly.net is
+        # still signed with this subkey, and Ubuntu's apt refuses what it signed once it ends.
+        now=$(date +%s)
+        year=$((now + 365 * 86400))
         later=$(awk -v ends="$ends" '$1 == "sub" && $3 ~ /s/ && $5 !~ /[reid]/ &&
-            ($4 == "never" || (ends != "never" && $4 + 0 > ends + 0)) { print $2 }' <<<"$keys")
+            ($4 == "never" || (ends != "never" && $4 + 0 > ends + 0)) { printf "%s%s", (n++ ? " " : ""), $2 }' \
+            <<<"$keys")
         if [[ $mainEnds != never && $mainEnds -lt $year ]]; then
             warn "In $keyringPath, the main key ends on $(date -u -d "@$mainEnds" +%F), and every subkey with it," \
                 "so computers that install this package stop reading apt.reqly.net then. Extend its end, and ship" \
@@ -265,6 +272,21 @@ else
             warn "In $keyringPath, the subkey $fingerprint ends on $(date -u -d "@$ends" +%F), and the keyring has" \
                 "no subkey that ends later, so computers that install this package stop reading apt.reqly.net then." \
                 "Add the next one, and ship it in a release."
+        elif [[ $ends != never && $ends -lt $year ]]; then
+            warn "In $keyringPath, the subkey $fingerprint, which APT_SIGNING_FINGERPRINT names and which signs" \
+                "apt.reqly.net, ends on $(date -u -d "@$ends" +%F), and the keyring has a subkey that ends later," \
+                "$later. Once a release, not only a beta, has carried it a few months, switch APT_SIGNING_KEY," \
+                "APT_SIGNING_PASSPHRASE and APT_SIGNING_FINGERPRINT to it, and run linux-apt.yml by hand, as" \
+                "private/releasing.md's calendar says: Ubuntu's apt refuses what the subkey signed once it ends."
+        fi
+        # linux-apt.yml stops signing with it 14 days before it ends, or its main key does, and this
+        # release is published only once its run is done and you've read its draft.
+        first=$ends
+        [[ $mainEnds == never || ($first != never && $first -le $mainEnds) ]] || first=$mainEnds
+        if [[ $first != never ]] && ((first - now < 30 * 86400)); then
+            warn "In $keyringPath, the subkey $fingerprint, or its main key, ends on $(date -u -d "@$first" +%F)," \
+                "so linux-apt.yml stops signing with it from $(date -u -d "@$((first - 14 * 86400))" +%F), 14 days" \
+                "before. Publish this release before then, or switch to the next subkey first."
         fi
     fi
 fi

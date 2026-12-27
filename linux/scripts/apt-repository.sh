@@ -73,11 +73,12 @@
 # asks, with the signing subkey, --signing-key, whose secret part must be in $GNUPGHOME, which must
 # be set, so a run never signs with what's in your own ~/.gnupg. It signs InRelease and Release.gpg
 # with that subkey alone, with SHA-512. It stops if the subkey has ended or ends within 14 days, or
-# its main key does, since a subkey ends with it, and warns when it ends within a year and the
-# keyring has no subkey that ends later. Once it has signed, it stops $GNUPGHOME's gpg-agent, so
-# nothing can sign with the subkey after the run. --passphrase-file holds the subkey's passphrase,
-# read once. --previous is the tree served now, such as a checkout of the site's branch: the
-# indexes its Release files name are carried forward by hash, as a cache may serve its old
+# its main key does, since a subkey ends with it, and warns when it ends within a year: to add the
+# next subkey when the keyring has none that ends later, and otherwise to sign with that one, as
+# Ubuntu's apt refuses what a subkey signed once it ends. Once it has signed, it stops $GNUPGHOME's
+# gpg-agent, so nothing can sign with the subkey after the run. --passphrase-file holds the subkey's
+# passphrase, read once. --previous is the tree served now, such as a checkout of the site's branch:
+# the indexes its Release files name are carried forward by hash, as a cache may serve its old
 # InRelease for 10 minutes, and apt then asks for them by hash. When that tree was built within the
 # hour, every index it has by hash goes forward, those it carried too, since the InRelease before
 # it may still be served. A suite's newest version for an architecture never goes back from
@@ -407,9 +408,10 @@ day() { date -u -d "@$1" +%F; }
 moment() { date -u -d "@$1" '+%F %T'; }
 
 # The subkey that signs: in the keyring, able to sign, and not ending within 14 days, nor its main
-# key.
+# key. Within a year it warns: to add the next subkey when the keyring has none that ends later, and
+# otherwise to sign with that one, as Ubuntu's apt refuses what this subkey signed once it ends.
 checkSigningKey() {
-    local now ends whose
+    local now ends whose later
     signing=${signing%!}
     signing=${signing//[[:space:]]/}
     signing=${signing^^}
@@ -430,9 +432,16 @@ checkSigningKey() {
     fi
     ((ends - now > 14 * 86400)) || fail "The signing subkey $signing ends on $(day "$ends"), within 14 days." \
         "Sign with the next one."
-    if ((ends - now < 365 * 86400)) && [[ -z $(laterSubkeys "$keyring" "$ends") ]]; then
+    ((ends - now < 365 * 86400)) || return 0
+    later=$(laterSubkeys "$keyring" "$ends" | paste -sd ' ')
+    if [[ -z $later ]]; then
         warn "The signing subkey $signing ends on $(day "$ends"), and the keyring has no subkey that ends later." \
             "Add the next one, and ship it in a release."
+    else
+        warn "The signing subkey $signing ends on $(day "$ends"), and the keyring has a subkey that ends later," \
+            "$later, which this tree isn't signed with: Ubuntu's apt refuses what the signing subkey signed once" \
+            "it ends. Once a release, not only a beta, has carried it a few months, switch APT_SIGNING_KEY," \
+            "APT_SIGNING_PASSPHRASE and APT_SIGNING_FINGERPRINT to it, and run linux-apt.yml by hand."
     fi
 }
 

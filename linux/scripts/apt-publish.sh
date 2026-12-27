@@ -36,8 +36,9 @@
 # build's --previous, or says there's none yet, as before the first publish:
 #   previous      <folder>, or nothing
 # build runs apt-repository.sh build with <folder>'s GnuPG folder and passphrase. That stops if the
-# subkey ends within 14 days, and warns when it ends within a year and the keyring has no subkey
-# that ends later. It also stops when a suite's newest version would go back from --previous's,
+# subkey ends within 14 days, and warns when it ends within a year: to add the next subkey when the
+# keyring has none that ends later, and otherwise to switch the secrets and the variable to that
+# one. It also stops when a suite's newest version would go back from --previous's,
 # unless --allow-older lets it, as when you've made that release a draft to stop serving it. Once
 # that's done, whether it signed or stopped, build deletes the GnuPG folder and the passphrase, so
 # the subkey is gone before the steps after it run. Then it adds what GitHub Pages needs:
