@@ -496,9 +496,6 @@ final class SentRequestHandler: ChannelInboundHandler {
     private var held: (head: HTTPResponseHead, body: Data)?
     /// The whole response arrived, so the server going quiet, or away, is no failure.
     private var hasEnded = false
-    /// The response that isn't held has a body: the request didn't go as HEAD, and the status the rules leave it
-    /// with allows one. Without one, the exchange records none of the server's body, nor its trailers.
-    private var hasBody = true
 
     init(sent: SentExchange) {
         self.sent = sent
@@ -520,12 +517,17 @@ final class SentRequestHandler: ChannelInboundHandler {
                 return
             }
             let code = head.status.code
+            // The response has a body: the request didn't go as HEAD, and the status the rules leave it with allows
+            // one.
+            var hasBody = true
             if head.status != .switchingProtocols {
                 // As on the way to an app: a rule may give the response a status that has no body, such as 204
                 // or 304, or give a 304 or a 204 a status that has one.
                 hasBody = !sent.askedForHead && ClientConnectionHandler.statusHasBody(code)
-                if (100..<200).contains(code) || code == 204 {
-                    // A 1xx or a 204 never has a length, whether the server gave the status or a rule did.
+                if code == 204 {
+                    // A 204 never has a length, whether the server gave it or a rule did. A 1xx never gets here:
+                    // a server's interim response is left out, above, as a rule's 1xx is, and a 101 switches
+                    // protocols.
                     head.headers.remove(name: "Content-Length")
                     head.headers.remove(name: "Transfer-Encoding")
                 } else if hasBody, !serverSendsBody {
@@ -539,7 +541,9 @@ final class SentRequestHandler: ChannelInboundHandler {
             sent.engine.emit(.responseHead(sent.exchange, ResponseHead(head), at: Date()))
             if !hasBody, serverSendsBody {
                 // The exchange records none of the server's body, which may be long, or never end, so it ends
-                // with the head, and Reqly lets go of the server, as on the way to an app.
+                // with the head, and Reqly lets go of the server, as on the way to an app. Ending here is what keeps
+                // the body and its trailers out of the exchange, as what comes after the end is left out. When the
+                // server sends no body, as to HEAD or with its own 204 or 304, NIO gives neither.
                 hasEnded = true
                 sent.finish()
                 context.close(promise: nil)
@@ -547,12 +551,12 @@ final class SentRequestHandler: ChannelInboundHandler {
         case .body(let buffer):
             if held != nil {
                 held?.body.append(contentsOf: buffer.readableBytesView)
-            } else if hasBody {
+            } else {
                 sent.engine.emit(.responseBody(sent.exchange, Data(buffer.readableBytesView)))
             }
         case .end(let trailers):
             hasEnded = true
-            if let trailers, !trailers.isEmpty, hasBody {
+            if let trailers, !trailers.isEmpty {
                 sent.trailers = Headers(trailers)
             }
             if let held {

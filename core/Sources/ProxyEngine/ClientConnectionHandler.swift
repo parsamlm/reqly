@@ -949,8 +949,10 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 // A 304 keeps its length, the one a 200 would have, and the exchange shows it, as an app on HTTP/2
                 // gets it. For an app on HTTP/1, NIO leaves it out as it frames the response, which the exchange
                 // doesn't show, as it doesn't show the chunks NIO may send a body in.
-                if (100..<200).contains(code) || code == 204 {
-                    // A 1xx or a 204 never has a length, whether the server gave the status or a rule did.
+                if code == 204 {
+                    // A 204 never has a length, whether the server gave it or a rule did. A 1xx never gets here:
+                    // a server's interim response goes on as it comes, its 101 switches protocols, and a rule's 1xx
+                    // is left out.
                     head.headers.remove(name: "Content-Length")
                     head.headers.remove(name: "Transfer-Encoding")
                 } else if forwarding.appGetsBody, !serverSendsBody {
