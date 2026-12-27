@@ -12,10 +12,6 @@ import Testing
 /// the app's next request on the connection gets its own response. The apps here read raw bytes,
 /// or speak HTTP/2, so a stray byte shows.
 @Suite(.timeLimit(.minutes(1))) struct HeadTests {
-    func rules(_ rules: Rule...) -> RuleSet {
-        RuleSet(rules: rules, kindsOn: Set(rules.map(\.kind)))
-    }
-
     // MARK: - Responses from the server
 
     @Test func passesOnAChunkedResponseToHeadWithNothingAfterIt() async throws {
@@ -484,188 +480,6 @@ import Testing
         }
     }
 
-    @Test(arguments: [1000, 70_000])
-    func keepsAnHTTP2ServersConnectionThroughManyResponsesWithNoBodyForTheApp(bodySize: Int) async throws {
-        // Servers limit how many streams a client may reset, as NIO's do, to 200 in 30 seconds, and close
-        // the connection past that, with what's on it. The app gets no body of these, a short one that comes
-        // with its head, or one a little longer than a server on HTTP/2 may send before Reqly asks for more,
-        // so the rest comes soon after. A longer one may still be coming as the next comes, and past a few of
-        // those Reqly resets the stream, which after 100 has the next requests go over another connection.
-        try await withDecryptingHarness(http2Origin: true) { harness in
-            let port = try await freePort()
-            await harness.proxy.setReverseProxies([
-                ReverseProxy(localPort: port, serverURL: "https://\(harness.origin.authority)")
-            ])
-            harness.proxy.setRules(
-                rules(Rule(name: "No body", match: RequestMatch(path: "/bytes"), action: .rewrite([.setStatus(204)]))))
-            let count = 250
-            let statuses = try await withProxyConnection(port: port) { app in
-                var statuses: [Int] = []
-                while statuses.count < count,
-                    let response = try? await app.send(
-                        .GET, "/bytes?n=\(bodySize)", headers: ["Host": "localhost:\(port)"])
-                {
-                    statuses.append(response.status)
-                }
-                return statuses
-            }
-            #expect(statuses == Array(repeating: 204, count: count))
-            #expect(harness.origin.connectionCount == 1)
-            #expect(harness.origin.connectionsEndedForResets == 0)
-            #expect(harness.log.events.compactMap(\.failure).isEmpty)
-        }
-    }
-
-    @Test(arguments: EndlessBody.allCases)
-    func staysWithinTheResetsAnHTTP2ServerAllowsThroughManyBodiesTheAppDoesntGet(_ body: EndlessBody) async throws {
-        // A stream is reset once it brings more of a body the app doesn't get than Reqly lets it, or takes
-        // longer than Reqly lets it, or at once while Reqly has let go of as many as it may, which with
-        // bodies that never end it has. A server closes the connection once more of its streams are reset
-        // than it allows, with the request on it, this one past 120: Reqly resets 100 on a connection before
-        // the requests that come next go over another, and a few more that were still open on it.
-        try await withDecryptingHarness(http2Origin: true, originResetLimit: 120) { harness in
-            let port = try await freePort()
-            await harness.proxy.setReverseProxies([
-                ReverseProxy(localPort: port, serverURL: "https://\(harness.origin.authority)")
-            ])
-            harness.proxy.setRules(
-                rules(
-                    Rule(name: "No body", match: RequestMatch(path: "/endless"), action: .rewrite([.setStatus(204)]))))
-            let count = 250
-            let statuses = try await withProxyConnection(port: port) { app in
-                var statuses: [Int] = []
-                while statuses.count < count,
-                    let response = try? await app.send(
-                        .GET, "/endless?id=\(UUID().uuidString)\(body.query)", headers: ["Host": "localhost:\(port)"])
-                {
-                    statuses.append(response.status)
-                }
-                return statuses
-            }
-            #expect(statuses == Array(repeating: 204, count: count))
-            #expect(harness.log.events.compactMap(\.failure).isEmpty)
-            // Each connection Reqly took no new requests on closed after its last stream, and the server ended
-            // none for its resets, whether a request was on it or not.
-            #expect(harness.origin.connectionCount > 1)
-            try await waitUntil { harness.origin.openConnectionCount == 1 }
-            #expect(harness.origin.connectionsEndedForResets == 0)
-        }
-    }
-
-    @Test func leavesAnHTTP2ServerRoomForTheNextStreamsWhileBodiesTheAppDoesntGetKeepComing() async throws {
-        // A stream Reqly lets go of holds one of the streams the server lets a connection have open at once,
-        // 100 here, for as long as Reqly lets it bring a body no app gets, which these slow ones never end, and
-        // a stream past the server's limit waits.
-        try await withDecryptingHarness(http2Origin: true) { harness in
-            let port = try await freePort()
-            await harness.proxy.setReverseProxies([
-                ReverseProxy(localPort: port, serverURL: "https://\(harness.origin.authority)")
-            ])
-            harness.proxy.setRules(
-                rules(
-                    Rule(name: "No body", match: RequestMatch(path: "/endless"), action: .rewrite([.setStatus(204)]))))
-            let ids = (0..<130).map { _ in UUID().uuidString }
-            let (statuses, mostOpen) = try await withProxyConnection(port: port) { app in
-                var statuses: [Int] = []
-                var mostOpen = 0
-                for id in ids {
-                    let response = try await app.send(
-                        .GET, "/endless?id=\(id)&piece=100&every=200", headers: ["Host": "localhost:\(port)"])
-                    statuses.append(response.status)
-                    let closed = endlessResponsesClosed.withLock { done in
-                        ids[..<statuses.count].filter { done[$0] != nil }.count
-                    }
-                    mostOpen = max(mostOpen, statuses.count - closed)
-                }
-                return (statuses, mostOpen)
-            }
-            #expect(statuses == Array(repeating: 204, count: ids.count))
-            // A few are left to bring their bodies, on each connection, and the rest are reset at once: 8 on the
-            // connection that took the first 100 resets, 8 on the next, and the one the app waits on, with room
-            // for a few whose resets the server hasn't read yet.
-            #expect(mostOpen <= 24)
-            #expect(harness.log.events.compactMap(\.failure).isEmpty)
-        }
-    }
-
-    @Test(arguments: [(apps: 1, bodySize: 1_000_000), (apps: 3, bodySize: 100_000)])
-    func passesManyResponsesAtOnceWhoseBodiesTheAppDoesntGetOverHTTP2(apps: Int, bodySize: Int) async throws {
-        // Apps on HTTP/2 keep 100 requests on their way each, all to one server, and one of every ten is a plain
-        // GET. A rule gives the others a 204, so the app gets none of their bodies, and with this many streams
-        // open each is reset as its head comes, many in the same read, while the server has already sent some
-        // of their bodies, more of the longer ones. With more apps, whose connections share one event loop, and
-        // so the connection to the server, more streams are open than the server lets go on at once, and each
-        // may be reset too.
-        try await withDecryptingHarness(http2Origin: true, proxyOnOneLoop: true) { harness in
-            harness.proxy.setRules(
-                rules(Rule(name: "No body", match: RequestMatch(path: "/bytes"), action: .rewrite([.setStatus(204)]))))
-            let origin = harness.origin.authority
-            var multiplexers: [NIOHTTP2Handler.StreamMultiplexer] = []
-            for _ in 0..<apps {
-                multiplexers.append(try await harness.openSecureConnection(inside: .http2))
-            }
-            let count = 300 * apps
-            let all = multiplexers
-            let results = try await withThrowingTaskGroup(of: String.self) { group in
-                var sent = 0
-                func sendNext() {
-                    let plain = sent % 10 == 0
-                    let multiplexer = all[sent % all.count]
-                    sent += 1
-                    group.addTask {
-                        let response = try await sendOverStream(
-                            multiplexer, .GET, plain ? "/hello" : "/bytes?n=\(bodySize)", authority: origin)
-                        return plain ? response.body : String(response.status)
-                    }
-                }
-                while sent < 100 * apps { sendNext() }
-                var results: [String] = []
-                while let result = try await group.next() {
-                    results.append(result)
-                    if sent < count { sendNext() }
-                }
-                return results
-            }
-            #expect(results.filter { $0 == "204" }.count == count * 9 / 10)
-            #expect(results.filter { $0 == "hello" }.count == count / 10)
-            #expect(harness.log.events.compactMap(\.failure).isEmpty)
-            // The server ended no connection for its resets, whether a request was on it or not.
-            #expect(harness.origin.connectionsEndedForResets == 0)
-        }
-    }
-
-    @Test func endsTheExchangesOnAnHTTP2ConnectionThatGoesAwayWithTheirHeadsUnread() async throws {
-        // Two apps on HTTP/2 share one connection to the server, which takes 200 streams at once. It answers 150
-        // requests with the heads of responses whose bodies the app doesn't get, as a rule gives them a 204, and
-        // with a GOAWAY in the same write, which ends every stream at once, each as it gets its head, which ends
-        // its exchange, and so has Reqly close the stream while NIO is still ending the others.
-        try await withDecryptingHarness(http2Origin: true, originStreamLimit: 200, proxyOnOneLoop: true) { harness in
-            harness.proxy.setRules(
-                rules(
-                    Rule(
-                        name: "No body", match: RequestMatch(path: "/heads-then-goaway"),
-                        action: .rewrite([.setStatus(204)]))))
-            let origin = harness.origin.authority
-            let apps = [
-                try await harness.openSecureConnection(inside: .http2),
-                try await harness.openSecureConnection(inside: .http2),
-            ]
-            let count = 150
-            let statuses = try await withThrowingTaskGroup(of: Int.self) { group in
-                for request in 0..<count {
-                    group.addTask {
-                        try await sendOverStream(
-                            apps[request % 2], .GET, "/heads-then-goaway?n=\(count)", authority: origin
-                        ).status
-                    }
-                }
-                return try await group.reduce(into: []) { $0.append($1) }
-            }
-            #expect(statuses == Array(repeating: 204, count: count))
-            #expect(harness.origin.connectionCount == 1)
-        }
-    }
-
     /// What a server on HTTP/2 sends that ends the whole connection, and with it every exchange on it.
     enum Break: String, CaseIterable, Sendable {
         /// A frame for a stream Reqly never opened, and no answer.
@@ -831,91 +645,6 @@ import Testing
             #expect(events.compactMap(\.failure).isEmpty)
             let recorded = try await recordedResponses(harness.log, count: 2)
             #expect(recorded.map(\.body) == [Data(), Data("hello".utf8)])
-        }
-    }
-
-    /// How Reqly comes to be done with a server that's slow to take a request, while the app's connection
-    /// stays open.
-    enum DoneWithASlowServer: String, CaseIterable, Sendable {
-        /// A rule gives the server's response, whose body doesn't end, the status 204, so the app's
-        /// response ends at its head, and the server's connection closes with the rest of the body.
-        case rewrittenTo204
-        /// The server's response ends, and the server closes its connection a moment later.
-        case serverCloses
-        /// The same, closing only its side, so the connection ends cleanly, though with the request unread.
-        case serverHalfCloses
-        /// The server's response has no length, so its body ends as the server closes its side a moment
-        /// later, and a rule holds the response whole.
-        case serverEndsItsBodyByClosing
-
-        /// What the server answers the upload with.
-        var reply: String {
-            switch self {
-            case .rewrittenTo204: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"
-            case .serverCloses, .serverHalfCloses: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
-            case .serverEndsItsBodyByClosing: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nrejected"
-            }
-        }
-
-        /// The body of the response the app gets.
-        var body: String { self == .serverEndsItsBodyByClosing ? "rejected" : "" }
-
-        var steps: [Rewrite] {
-            switch self {
-            case .rewrittenTo204: [.setStatus(204)]
-            case .serverCloses, .serverHalfCloses: []
-            case .serverEndsItsBodyByClosing: [.replaceBody(.response, find: "zzz", replace: "zzz")]
-            }
-        }
-
-        /// The ways tested on this system. Windows takes all of a send into its own buffer, however large,
-        /// while the socket has no more waiting there than its send buffer's size, as Microsoft's KB 214397
-        /// says. So there, Reqly's one write of the held request goes at once, and Reqly never stops reading
-        /// from the app. The app's next request then goes over the connection the server keeps after its
-        /// response, but never reads from again, and fails as the server closes it, as it does on the Mac and
-        /// Linux with a request small enough for their buffers. The other ways close that connection before
-        /// the next request, so on Windows they check only that the next request gets its answer.
-        static var onThisSystem: [Self] {
-            #if os(Windows)
-                allCases.filter { $0 != .serverCloses && $0 != .serverHalfCloses }
-            #else
-                allCases
-            #endif
-        }
-    }
-
-    @Test(arguments: DoneWithASlowServer.onThisSystem)
-    func readsTheAppsNextRequestOnceDoneWithAServerThatWasSlowToTakeTheLastOne(_ way: DoneWithASlowServer)
-        async throws
-    {
-        // The server answers an upload as soon as it has the head, and reads none of the body, so Reqly
-        // stops reading from the app until the server has taken what Reqly has for it, which it never does.
-        let server = try await EarlyAnsweringServer.start(
-            answeringAnUploadWith: way.reply, closingAfter: way == .rewrittenTo204 ? nil : .milliseconds(200),
-            halfClosing: way != .serverCloses)
-        defer { Task { await server.stop() } }
-        try await withHarness { harness in
-            // Held whole, the request has all reached Reqly when it goes to the server, all at once.
-            let steps: [Rewrite] = [.replaceBody(.request, find: "zzz", replace: "zzz")] + way.steps
-            harness.proxy.setRules(
-                rules(Rule(name: "Held", match: RequestMatch(path: "/upload"), action: .rewrite(steps))))
-            let origin = "http://127.0.0.1:\(server.port)"
-            // More than the Mac's and Linux's buffers on the way to the server hold: see `onThisSystem`.
-            let size = 24 << 20
-            let got = try await withCollectingConnection(port: harness.proxyPort) { app in
-                try await app.send(proxyRequest("POST", origin, "/upload", headers: "Content-Length: \(size)\r\n"))
-                try await app.send(bytes: [UInt8](repeating: UInt8(ascii: "x"), count: size))
-                await app.received.wait { $0.text.contains("\r\n\r\n") }
-                try await app.send(proxyRequest("GET", origin, "/hello"))
-                return await app.received.wait { $0.text.hasSuffix("\r\n\r\nhello") }.text
-            }
-            let parts = got.components(separatedBy: "\r\n\r\n")
-            let status = way == .rewrittenTo204 ? "204 No Content" : "200 OK"
-            #expect(parts.first?.hasPrefix("HTTP/1.1 \(status)") == true)
-            #expect(parts.dropFirst().first?.hasPrefix(way.body + "HTTP/1.1 200 OK\r\n") == true)
-            #expect(parts.count == 3 && parts.last == "hello")
-            let recorded = try await recordedResponses(harness.log, count: 2)
-            #expect(recorded.map(\.body) == [Data(way.body.utf8), Data("hello".utf8)])
         }
     }
 
@@ -1478,7 +1207,285 @@ import Testing
     }
 }
 
+/// The checks of responses from the server that send hundreds of requests, or megabytes, which go one at a time:
+/// see `HeavyTests`.
+extension HeavyTests {
+    @Test(arguments: [1000, 70_000])
+    func keepsAnHTTP2ServersConnectionThroughManyResponsesWithNoBodyForTheApp(bodySize: Int) async throws {
+        // Servers limit how many streams a client may reset, as NIO's do, to 200 in 30 seconds, and close
+        // the connection past that, with what's on it. The app gets no body of these, a short one that comes
+        // with its head, or one a little longer than a server on HTTP/2 may send before Reqly asks for more,
+        // so the rest comes soon after. A longer one may still be coming as the next comes, and past a few of
+        // those Reqly resets the stream, which after 100 has the next requests go over another connection.
+        try await withDecryptingHarness(http2Origin: true) { harness in
+            let port = try await freePort()
+            await harness.proxy.setReverseProxies([
+                ReverseProxy(localPort: port, serverURL: "https://\(harness.origin.authority)")
+            ])
+            harness.proxy.setRules(
+                rules(Rule(name: "No body", match: RequestMatch(path: "/bytes"), action: .rewrite([.setStatus(204)]))))
+            let count = 250
+            let statuses = try await withProxyConnection(port: port) { app in
+                var statuses: [Int] = []
+                while statuses.count < count,
+                    let response = try? await app.send(
+                        .GET, "/bytes?n=\(bodySize)", headers: ["Host": "localhost:\(port)"])
+                {
+                    statuses.append(response.status)
+                }
+                return statuses
+            }
+            #expect(statuses == Array(repeating: 204, count: count))
+            #expect(harness.origin.connectionCount == 1)
+            #expect(harness.origin.connectionsEndedForResets == 0)
+            #expect(harness.log.events.compactMap(\.failure).isEmpty)
+        }
+    }
+
+    @Test(arguments: HeadTests.EndlessBody.allCases)
+    func staysWithinTheResetsAnHTTP2ServerAllowsThroughManyBodiesTheAppDoesntGet(_ body: HeadTests.EndlessBody)
+        async throws
+    {
+        // A stream is reset once it brings more of a body the app doesn't get than Reqly lets it, or takes
+        // longer than Reqly lets it, or at once while Reqly has let go of as many as it may, which with
+        // bodies that never end it has. A server closes the connection once more of its streams are reset
+        // than it allows, with the request on it, this one past 120: Reqly resets 100 on a connection before
+        // the requests that come next go over another, and a few more that were still open on it.
+        try await withDecryptingHarness(http2Origin: true, originResetLimit: 120) { harness in
+            let port = try await freePort()
+            await harness.proxy.setReverseProxies([
+                ReverseProxy(localPort: port, serverURL: "https://\(harness.origin.authority)")
+            ])
+            harness.proxy.setRules(
+                rules(
+                    Rule(name: "No body", match: RequestMatch(path: "/endless"), action: .rewrite([.setStatus(204)]))))
+            let count = 250
+            let statuses = try await withProxyConnection(port: port) { app in
+                var statuses: [Int] = []
+                while statuses.count < count,
+                    let response = try? await app.send(
+                        .GET, "/endless?id=\(UUID().uuidString)\(body.query)", headers: ["Host": "localhost:\(port)"])
+                {
+                    statuses.append(response.status)
+                }
+                return statuses
+            }
+            #expect(statuses == Array(repeating: 204, count: count))
+            #expect(harness.log.events.compactMap(\.failure).isEmpty)
+            // Each connection Reqly took no new requests on closed after its last stream, and the server ended
+            // none for its resets, whether a request was on it or not.
+            #expect(harness.origin.connectionCount > 1)
+            try await waitUntil { harness.origin.openConnectionCount == 1 }
+            #expect(harness.origin.connectionsEndedForResets == 0)
+        }
+    }
+
+    @Test func leavesAnHTTP2ServerRoomForTheNextStreamsWhileBodiesTheAppDoesntGetKeepComing() async throws {
+        // A stream Reqly lets go of holds one of the streams the server lets a connection have open at once,
+        // 100 here, for as long as Reqly lets it bring a body no app gets, which these slow ones never end, and
+        // a stream past the server's limit waits.
+        try await withDecryptingHarness(http2Origin: true) { harness in
+            let port = try await freePort()
+            await harness.proxy.setReverseProxies([
+                ReverseProxy(localPort: port, serverURL: "https://\(harness.origin.authority)")
+            ])
+            harness.proxy.setRules(
+                rules(
+                    Rule(name: "No body", match: RequestMatch(path: "/endless"), action: .rewrite([.setStatus(204)]))))
+            let ids = (0..<130).map { _ in UUID().uuidString }
+            let (statuses, mostOpen) = try await withProxyConnection(port: port) { app in
+                var statuses: [Int] = []
+                var mostOpen = 0
+                for id in ids {
+                    let response = try await app.send(
+                        .GET, "/endless?id=\(id)&piece=100&every=200", headers: ["Host": "localhost:\(port)"])
+                    statuses.append(response.status)
+                    let closed = endlessResponsesClosed.withLock { done in
+                        ids[..<statuses.count].filter { done[$0] != nil }.count
+                    }
+                    mostOpen = max(mostOpen, statuses.count - closed)
+                }
+                return (statuses, mostOpen)
+            }
+            #expect(statuses == Array(repeating: 204, count: ids.count))
+            // A few are left to bring their bodies, on each connection, and the rest are reset at once: 8 on the
+            // connection that took the first 100 resets, 8 on the next, and the one the app waits on, with room
+            // for a few whose resets the server hasn't read yet.
+            #expect(mostOpen <= 24)
+            #expect(harness.log.events.compactMap(\.failure).isEmpty)
+        }
+    }
+
+    @Test(arguments: [(apps: 1, bodySize: 1_000_000), (apps: 3, bodySize: 100_000)])
+    func passesManyResponsesAtOnceWhoseBodiesTheAppDoesntGetOverHTTP2(apps: Int, bodySize: Int) async throws {
+        // Apps on HTTP/2 keep 100 requests on their way each, all to one server, and one of every ten is a plain
+        // GET. A rule gives the others a 204, so the app gets none of their bodies, and with this many streams
+        // open each is reset as its head comes, many in the same read, while the server has already sent some
+        // of their bodies, more of the longer ones. With more apps, whose connections share one event loop, and
+        // so the connection to the server, more streams are open than the server lets go on at once, and each
+        // may be reset too.
+        try await withDecryptingHarness(http2Origin: true, proxyOnOneLoop: true) { harness in
+            harness.proxy.setRules(
+                rules(Rule(name: "No body", match: RequestMatch(path: "/bytes"), action: .rewrite([.setStatus(204)]))))
+            let origin = harness.origin.authority
+            var multiplexers: [NIOHTTP2Handler.StreamMultiplexer] = []
+            for _ in 0..<apps {
+                multiplexers.append(try await harness.openSecureConnection(inside: .http2))
+            }
+            let count = 300 * apps
+            let all = multiplexers
+            let results = try await withThrowingTaskGroup(of: String.self) { group in
+                var sent = 0
+                func sendNext() {
+                    let plain = sent % 10 == 0
+                    let multiplexer = all[sent % all.count]
+                    sent += 1
+                    group.addTask {
+                        let response = try await sendOverStream(
+                            multiplexer, .GET, plain ? "/hello" : "/bytes?n=\(bodySize)", authority: origin)
+                        return plain ? response.body : String(response.status)
+                    }
+                }
+                while sent < 100 * apps { sendNext() }
+                var results: [String] = []
+                while let result = try await group.next() {
+                    results.append(result)
+                    if sent < count { sendNext() }
+                }
+                return results
+            }
+            #expect(results.filter { $0 == "204" }.count == count * 9 / 10)
+            #expect(results.filter { $0 == "hello" }.count == count / 10)
+            #expect(harness.log.events.compactMap(\.failure).isEmpty)
+            // The server ended no connection for its resets, whether a request was on it or not.
+            #expect(harness.origin.connectionsEndedForResets == 0)
+        }
+    }
+
+    @Test func endsTheExchangesOnAnHTTP2ConnectionThatGoesAwayWithTheirHeadsUnread() async throws {
+        // Two apps on HTTP/2 share one connection to the server, which takes 200 streams at once. It answers 150
+        // requests with the heads of responses whose bodies the app doesn't get, as a rule gives them a 204, and
+        // with a GOAWAY in the same write, which ends every stream at once, each as it gets its head, which ends
+        // its exchange, and so has Reqly close the stream while NIO is still ending the others.
+        try await withDecryptingHarness(http2Origin: true, originStreamLimit: 200, proxyOnOneLoop: true) { harness in
+            harness.proxy.setRules(
+                rules(
+                    Rule(
+                        name: "No body", match: RequestMatch(path: "/heads-then-goaway"),
+                        action: .rewrite([.setStatus(204)]))))
+            let origin = harness.origin.authority
+            let apps = [
+                try await harness.openSecureConnection(inside: .http2),
+                try await harness.openSecureConnection(inside: .http2),
+            ]
+            let count = 150
+            let statuses = try await withThrowingTaskGroup(of: Int.self) { group in
+                for request in 0..<count {
+                    group.addTask {
+                        try await sendOverStream(
+                            apps[request % 2], .GET, "/heads-then-goaway?n=\(count)", authority: origin
+                        ).status
+                    }
+                }
+                return try await group.reduce(into: []) { $0.append($1) }
+            }
+            #expect(statuses == Array(repeating: 204, count: count))
+            #expect(harness.origin.connectionCount == 1)
+        }
+    }
+
+    /// How Reqly comes to be done with a server that's slow to take a request, while the app's connection
+    /// stays open.
+    enum DoneWithASlowServer: String, CaseIterable, Sendable {
+        /// A rule gives the server's response, whose body doesn't end, the status 204, so the app's
+        /// response ends at its head, and the server's connection closes with the rest of the body.
+        case rewrittenTo204
+        /// The server's response ends, and the server closes its connection a moment later.
+        case serverCloses
+        /// The same, closing only its side, so the connection ends cleanly, though with the request unread.
+        case serverHalfCloses
+        /// The server's response has no length, so its body ends as the server closes its side a moment
+        /// later, and a rule holds the response whole.
+        case serverEndsItsBodyByClosing
+
+        /// What the server answers the upload with.
+        var reply: String {
+            switch self {
+            case .rewrittenTo204: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n"
+            case .serverCloses, .serverHalfCloses: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+            case .serverEndsItsBodyByClosing: "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nrejected"
+            }
+        }
+
+        /// The body of the response the app gets.
+        var body: String { self == .serverEndsItsBodyByClosing ? "rejected" : "" }
+
+        var steps: [Rewrite] {
+            switch self {
+            case .rewrittenTo204: [.setStatus(204)]
+            case .serverCloses, .serverHalfCloses: []
+            case .serverEndsItsBodyByClosing: [.replaceBody(.response, find: "zzz", replace: "zzz")]
+            }
+        }
+
+        /// The ways tested on this system. Windows takes all of a send into its own buffer, however large,
+        /// while the socket has no more waiting there than its send buffer's size, as Microsoft's KB 214397
+        /// says. So there, Reqly's one write of the held request goes at once, and Reqly never stops reading
+        /// from the app. The app's next request then goes over the connection the server keeps after its
+        /// response, but never reads from again, and fails as the server closes it, as it does on the Mac and
+        /// Linux with a request small enough for their buffers. The other ways close that connection before
+        /// the next request, so on Windows they check only that the next request gets its answer.
+        static var onThisSystem: [Self] {
+            #if os(Windows)
+                allCases.filter { $0 != .serverCloses && $0 != .serverHalfCloses }
+            #else
+                allCases
+            #endif
+        }
+    }
+
+    @Test(arguments: DoneWithASlowServer.onThisSystem)
+    func readsTheAppsNextRequestOnceDoneWithAServerThatWasSlowToTakeTheLastOne(_ way: DoneWithASlowServer)
+        async throws
+    {
+        // The server answers an upload as soon as it has the head, and reads none of the body, so Reqly
+        // stops reading from the app until the server has taken what Reqly has for it, which it never does.
+        let server = try await EarlyAnsweringServer.start(
+            answeringAnUploadWith: way.reply, closingAfter: way == .rewrittenTo204 ? nil : .milliseconds(200),
+            halfClosing: way != .serverCloses)
+        defer { Task { await server.stop() } }
+        try await withHarness { harness in
+            // Held whole, the request has all reached Reqly when it goes to the server, all at once.
+            let steps: [Rewrite] = [.replaceBody(.request, find: "zzz", replace: "zzz")] + way.steps
+            harness.proxy.setRules(
+                rules(Rule(name: "Held", match: RequestMatch(path: "/upload"), action: .rewrite(steps))))
+            let origin = "http://127.0.0.1:\(server.port)"
+            // More than the Mac's and Linux's buffers on the way to the server hold: see `onThisSystem`.
+            let size = 24 << 20
+            let got = try await withCollectingConnection(port: harness.proxyPort) { app in
+                try await app.send(proxyRequest("POST", origin, "/upload", headers: "Content-Length: \(size)\r\n"))
+                try await app.send(bytes: [UInt8](repeating: UInt8(ascii: "x"), count: size))
+                await app.received.wait { $0.text.contains("\r\n\r\n") }
+                try await app.send(proxyRequest("GET", origin, "/hello"))
+                return await app.received.wait { $0.text.hasSuffix("\r\n\r\nhello") }.text
+            }
+            let parts = got.components(separatedBy: "\r\n\r\n")
+            let status = way == .rewrittenTo204 ? "204 No Content" : "200 OK"
+            #expect(parts.first?.hasPrefix("HTTP/1.1 \(status)") == true)
+            #expect(parts.dropFirst().first?.hasPrefix(way.body + "HTTP/1.1 200 OK\r\n") == true)
+            #expect(parts.count == 3 && parts.last == "hello")
+            let recorded = try await recordedResponses(harness.log, count: 2)
+            #expect(recorded.map(\.body) == [Data(way.body.utf8), Data("hello".utf8)])
+        }
+    }
+}
+
 // MARK: - Test support
+
+/// A rule set with `rules` and each of their kinds on.
+private func rules(_ rules: Rule...) -> RuleSet {
+    RuleSet(rules: rules, kindsOn: Set(rules.map(\.kind)))
+}
 
 /// A request for Reqly's proxy port, in absolute form, with `headers`, each line ending in CRLF.
 func proxyRequest(_ method: String, _ origin: String, _ path: String, headers: String = "") -> String {

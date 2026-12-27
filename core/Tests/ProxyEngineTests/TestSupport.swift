@@ -80,6 +80,12 @@ let refusingPort = 1
 /// for more than half a minute, as when it opens the first connections to a test website.
 let waitLimit = Duration.seconds(50)
 
+/// The checks that send hundreds of requests, or megabytes, which go one at a time, while the other suites' checks
+/// go on at once beside them. All at once, they took so much of a small, busy machine that the others ran past time
+/// limits a test's own waits don't set, as the 20 seconds Reqly waits for an upstream proxy to answer, and the 10
+/// seconds NIO waits for a test's connection to open.
+@Suite(.serialized, .timeLimit(.minutes(1))) struct HeavyTests {}
+
 /// Waits until `condition` holds, checking every 10 ms.
 func waitUntil(timeout: Duration = waitLimit, _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
