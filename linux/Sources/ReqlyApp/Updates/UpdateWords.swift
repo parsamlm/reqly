@@ -22,7 +22,9 @@ enum UpdateWords {
     /// With the source off or missing.
     static let sourceIsOff = "Reqly's updates through apt are off on this computer."
     static let howToTurnOn = "How to Turn Them On"
-    /// The install page, which says how to add Reqly's apt source, or turn it back on.
+    /// The install page, which says how to add Reqly's apt source, and how to turn back on one
+    /// that's switched off, as Ubuntu's release upgrader leaves it: in Software & Updates, or by
+    /// deleting its `Enabled: no` line.
     static let installPage = "https://reqly.net/docs/install/"
 
     /// The row under the switch, for this copy's version: "Reqly 1.0.0".
