@@ -4,8 +4,10 @@
 # nothing reaches the network:
 # - throwaway-keyring.sh: the keyring's shape, and that nothing of its secret half stays;
 # - release-version.sh, against made-up lists of releases, in both of gh's shapes: every refusal
-#   for a tag, and every pass, a release's and a beta's, with what it says, and a run by hand's,
-#   with the throwaway key and with Reqly's;
+#   for a tag, a tag whose commit isn't on main and a published release whose prerelease flag isn't
+#   its tag's among them, and every pass, a release's and a beta's, with what it says, the releases
+#   it's installed over, and its warning when the subkey ends within a year with no later one, and
+#   a run by hand's, with the throwaway key and with Reqly's;
 # - release-draft.sh, with a stand-in for gh that keeps what it's asked: the files it checks, the
 #   release it drafts, and what it refuses;
 # - apt-publish.sh's steps, with that stand-in for gh: what gate decides for each event, release's
@@ -108,8 +110,10 @@ mapfile -t double < <(newKey double '' never never never)
 mapfile -t soon < <(newKey soon '' never 7d)
 mapfile -t month < <(newKey month '' never 30d)
 mapfile -t mainSoon < <(newKey main-soon '' 7d never)
+newKey fortnight '' never 15d >/dev/null
 newKey half-year '' never 200d >/dev/null
 newKey half-year-later '' never 200d never >/dev/null
+newKey main-year '' 200d never >/dev/null
 mapfile -t encrypt < <(newKey encrypt '' never)
 gpg --homedir "$work/keys/encrypt" --batch --pinentry-mode loopback --passphrase '' --quick-add-key "${encrypt[0]}" \
     cv25519 encr never 2>/dev/null
@@ -200,7 +204,14 @@ apiList() {
     rm "$file.each"
 }
 mac=(v1.0:false:false v1.0.1:false:false windows-v1.0.0-beta.1:false:true windows-v1.0.0-beta.2:false:true)
-version() { bash "$repo/linux/scripts/release-version.sh" "$@"; }
+# A tag's commit is on main, as GitHub compares it, unless MAIN says otherwise.
+version() {
+    if [[ ${1:-} == tag ]]; then
+        bash "$repo/linux/scripts/release-version.sh" "$@" --main "${MAIN:-identical}"
+    else
+        bash "$repo/linux/scripts/release-version.sh" "$@"
+    fi
+}
 fpr=${reqly[1]}
 
 # --- release-version.sh: what passes --------------------------------------------------------------
@@ -220,6 +231,7 @@ debian=1.0.0-1
 name=1.0.0
 prerelease=false
 previous=
+stable=
 keyring=linux/packaging/reqly-archive-keyring.pgp
 throwaway=false
 draft=true"
@@ -230,7 +242,7 @@ ok "a release, beside the Mac's and Windows' releases, says what the build needs
 appVersion 1.0.0-beta.1
 metainfo "<release version=\"1.0.0~beta.1\" date=\"$today\"/>"
 APT_SIGNING_FINGERPRINT=$fpr passes "a beta" version tag linux-v1.0.0-beta.1 --releases "$lists/mac.json"
-[[ $said == *$'\ndebian=1.0.0~beta.1-1\nname=1.0.0-beta.1\nprerelease=true\nprevious=\n'* ]] ||
+[[ $said == *$'\ndebian=1.0.0~beta.1-1\nname=1.0.0-beta.1\nprerelease=true\nprevious=\nstable=\n'* ]] ||
     bad "A beta: it said $said"
 ok "a beta: 1.0.0~beta.1-1, a prerelease, with the metainfo's 1.0.0~beta.1"
 
@@ -241,14 +253,15 @@ metainfo "<release version=\"1.0.0\" date=\"$today\"/><release version=\"1.0.0~b
 apiList "$lists/betas.json" "${mac[@]}" linux-v1.0.0-beta.1:false:true linux-v1.0.0-beta.2:false:true \
     linux-v1.0.0-beta.3:true:true linux-v2.0.0:true:false
 APT_SIGNING_FINGERPRINT=$fpr passes "a release after betas" version tag linux-v1.0.0 --releases "$lists/betas.json"
-[[ $said == *$'\nprevious=linux-v1.0.0-beta.2\n'* ]] || bad "A release after betas: it said $said"
-ok "a release after two betas, from GitHub's API in two pages: installed over the second; drafts don't count"
+[[ $said == *$'\nprevious=linux-v1.0.0-beta.2\nstable=\n'* ]] || bad "A release after betas: it said $said"
+ok "a release after two betas, from GitHub's API in two pages: installed over the second, and no release before;" \
+    "drafts don't count"
 
 appVersion 1.0.0-beta.10
 metainfo "<release version=\"1.0.0~beta.10\" date=\"$today\"/>"
 ghList "$lists/nine.json" linux-v1.0.0-beta.2:false:true linux-v1.0.0-beta.9:false:true
 APT_SIGNING_FINGERPRINT=$fpr passes "beta 10" version tag linux-v1.0.0-beta.10 --releases "$lists/nine.json"
-[[ $said == *$'\nprevious=linux-v1.0.0-beta.9\n'* ]] || bad "Beta 10: it said $said"
+[[ $said == *$'\nprevious=linux-v1.0.0-beta.9\nstable=\n'* ]] || bad "Beta 10: it said $said"
 ok "beta 10 is above beta 9, by dpkg's order"
 
 appVersion 1.1.0
@@ -256,11 +269,18 @@ metainfo "<!-- <release version=\"9.9.9\" date=\"$today\"/> -->
     <release version=\"1.1.0\" date=\"$(date -u -d yesterday +%F)\"/>"
 ghList "$lists/many.json" "${mac[@]}" linux-v1.0.0:false:false linux-v1.0.1:false:false \
     linux-v1.1.0-beta.1:false:true linux-v1.0.2:false:false
-APT_SIGNING_FINGERPRINT="  ${fpr,,}! " passes "a release after several" \
+APT_SIGNING_FINGERPRINT="  ${fpr,,}! " MAIN=behind passes "a release after several" \
     version tag linux-v1.1.0 --releases "$lists/many.json"
-[[ $said == *$'\nprevious=linux-v1.1.0-beta.1\n'* ]] || bad "A release after several: it said $said"
-ok "1.1.0 over the newest below it, 1.1.0-beta.1; a fingerprint in small letters, with spaces and !;" \
-    "yesterday's date; a commented-out release"
+[[ $said == *$'\nprevious=linux-v1.1.0-beta.1\nstable=linux-v1.0.2\n'* ]] ||
+    bad "A release after several: it said $said"
+ok "1.1.0 over the newest below it, 1.1.0-beta.1, and over the newest release, 1.0.2, listed after the beta;" \
+    "a fingerprint in small letters, with spaces and !; yesterday's date; a commented-out release; a tag on a" \
+    "commit main has moved on from"
+appVersion 1.1.0-beta.2
+metainfo "<release version=\"1.1.0~beta.2\" date=\"$today\"/>"
+APT_SIGNING_FINGERPRINT=$fpr passes "a beta after several" version tag linux-v1.1.0-beta.2 --releases "$lists/many.json"
+[[ $said == *$'\nprevious=linux-v1.1.0-beta.1\nstable=\n'* ]] || bad "A beta after several: it said $said"
+ok "a beta after a beta: installed over that beta alone"
 
 appVersion 1.0.0
 metainfo "<release version=\"1.0.0\" date=\"$(date -u -d tomorrow +%F)\"/>"
@@ -271,6 +291,26 @@ for case in "month:${month[1]}" "throwaway:${throwaway[2]}"; do
 done
 ok "a subkey that ends in 30 days, the second subkey of a keyring that revoked the first, and tomorrow's date," \
     "as somewhere it's today"
+# A subkey or a main key that ends within a year, with no subkey that ends later, is a warning:
+# every computer that installs the package stops reading apt.reqly.net then.
+for case in "fortnight:subkey:has no subkey that ends later" "month:subkey:has no subkey that ends later" \
+    "half-year:subkey:has no subkey that ends later" "main-year:main key:the main key ends on" "half-year-later::" \
+    "reqly::"; do
+    IFS=: read -r name what text <<<"$case"
+    keyring "$name"
+    mapfile -t keys < <(fingerprints "$committed")
+    GITHUB_ACTIONS=true APT_SIGNING_FINGERPRINT=${keys[1]} passes "keyring $name" version tag linux-v1.0.0 \
+        --releases "$lists/mac.json"
+    if [[ -n $text ]]; then
+        grep -q "^::warning::In linux/packaging/reqly-archive-keyring.pgp, .*$text" <<<"$said" &&
+            grep -q "^release-version.sh: warning: .*$text" <<<"$told" ||
+            bad "keyring $name: it didn't warn that the $what ends within a year: $said $told"
+    elif grep -q warning <<<"$said$told"; then
+        bad "keyring $name: it warned: $said $told"
+    fi
+done
+ok "a warning when the subkey, in 15 days, 30 or 200, or the main key, in 200, ends within a year with no subkey" \
+    "that ends later, and none with one, or with no end"
 
 # --- release-version.sh: what a tag stops on --------------------------------------------------------
 
@@ -337,6 +377,34 @@ refuses "a release below two" "linux-v1.0.1 linux-v2.0.0-beta.1." \
 ghList "$lists/odd.json" linux-v1.0:false:false
 refuses "a published release with an odd tag" "The published release linux-v1.0 isn't named" \
     version tag linux-v1.0.0 --releases "$lists/odd.json"
+# A published release GitHub calls a prerelease, or a beta it doesn't, as apt-repository.sh refuses;
+# a draft's flag doesn't count.
+ghList "$lists/flag-release.json" linux-v0.9.0:false:true
+refuses "a published release GitHub calls a prerelease" \
+    "GitHub calls the published release linux-v0.9.0 a prerelease, but its tag isn't a beta's" \
+    version tag linux-v1.0.0 --releases "$lists/flag-release.json"
+grep -qF 'gh release edit linux-v0.9.0 --prerelease=false --latest=false' <<<"$said" ||
+    bad "It didn't say how to make it a release: $said"
+apiList "$lists/flag-beta.json" "${mac[@]}" linux-v0.9.0-beta.1:false:false
+refuses "a published beta GitHub doesn't call a prerelease" \
+    "The published release linux-v0.9.0-beta.1 is a beta, but GitHub doesn't call it a prerelease" \
+    version tag linux-v1.0.0 --releases "$lists/flag-beta.json"
+grep -qF 'gh release edit linux-v0.9.0-beta.1 --prerelease --latest=false' <<<"$said" ||
+    bad "It didn't say how to make it a prerelease: $said"
+ghList "$lists/flag-draft.json" linux-v0.9.0-beta.1:true:false linux-v0.9.0:true:true
+passes "drafts with either flag" version tag linux-v1.0.0 --releases "$lists/flag-draft.json"
+ok "drafts with either flag don't count"
+# A tag whose commit isn't on main, as GitHub compares it.
+for comparison in ahead diverged; do
+    MAIN=$comparison refuses "a tag $comparison of main" "isn't on main: its commit is $comparison of main" \
+        version tag linux-v1.0.0 --releases "$lists/mac.json"
+done
+MAIN=unknown refuses "a comparison GitHub doesn't make" "--main is unknown" \
+    version tag linux-v1.0.0 --releases "$lists/mac.json"
+refuses "a tag without --main" "release-version.sh tag <tag>" bash "$repo/linux/scripts/release-version.sh" \
+    tag linux-v1.0.0 --releases "$lists/mac.json"
+refuses "a run by hand with --main" "release-version.sh tag <tag>" bash "$repo/linux/scripts/release-version.sh" \
+    rehearsal 7 --releases "$lists/mac.json" --main identical
 printf '{"tag_name": "linux-v0.9.0"}\n' >"$lists/object.json"
 : >"$lists/empty.json"
 printf '[{"tagName": "linux-v0.9.0"}]\n' >"$lists/fields.json"
@@ -388,6 +456,7 @@ debian=1.0.0~~ci7-1
 name=1.0.0-ci7
 prerelease=true
 previous=
+stable=
 keyring=
 throwaway=true
 draft=false" ]] || bad "A run by hand: \$GITHUB_OUTPUT has $(<"$work/hand")"
@@ -400,7 +469,7 @@ metainfo "<release version=\"1.1.0\" date=\"$today\"/>"
 keyring reqly
 ghList "$lists/one.json" "${mac[@]}" linux-v1.0.0:false:false
 APT_SIGNING_FINGERPRINT=$fpr passes "a run by hand with the key" version rehearsal 42 --releases "$lists/one.json"
-[[ $said == *$'\ndebian=1.1.0~~ci42-1\nname=1.1.0-ci42\nprerelease=false\nprevious=linux-v1.0.0\n'* &&
+[[ $said == *$'\ndebian=1.1.0~~ci42-1\nname=1.1.0-ci42\nprerelease=false\nprevious=linux-v1.0.0\nstable=\n'* &&
     $said == *$'\nkeyring=linux/packaging/reqly-archive-keyring.pgp\nthrowaway=false\ndraft=false' ]] ||
     bad "A run by hand with the key: it said $said"
 grep -qF 'would stop on 0 of its checks' <<<"$told" || bad "A run by hand with the key: it said $told"
@@ -410,7 +479,7 @@ appVersion 1.0.0-dev
 ghList "$lists/beta.json" linux-v1.0.0-beta.1:false:true
 keyring none
 APT_SIGNING_FINGERPRINT=$fpr passes "a run by hand below a beta" version rehearsal 42 --releases "$lists/beta.json"
-[[ $said == *$'\nprevious=\nkeyring=\nthrowaway=true\n'* ]] || bad "A run by hand below a beta: it said $said"
+[[ $said == *$'\nprevious=\nstable=\nkeyring=\nthrowaway=true\n'* ]] || bad "A run by hand below a beta: it said $said"
 grep -qF "isn't committed" <<<"$told" || bad "A run by hand below a beta: it said $told"
 ok "a run by hand whose version, 1.0.0~~ci42-1, is below the beta's: nothing to install it over, and no keyring," \
     "so a throwaway key's"

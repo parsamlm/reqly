@@ -2,14 +2,18 @@
 # Checks the version of a Linux release before .github/workflows/linux-release.yml builds it, and
 # says what the build needs, as name=value lines, which it also adds to $GITHUB_OUTPUT when that's
 # set:
-#   linux/scripts/release-version.sh tag <tag> --releases <file>
+#   linux/scripts/release-version.sh tag <tag> --releases <file> --main <comparison>
 #   linux/scripts/release-version.sh rehearsal <run> --releases <file>
 # <file> is the repository's releases, as gh lists them, or as GitHub's API gives them, a page or
 # several one after the other:
 #   gh release list --repo parsamlm/reqly --limit 1000 --json tagName,isDraft,isPrerelease
 #   gh api --paginate repos/parsamlm/reqly/releases
+# <comparison> is how the tag's commit compares with main, as GitHub's API says it:
+#   gh api repos/parsamlm/reqly/compare/main...<commit> --jq .status
 # tag is for a pushed tag, linux-v<version>: linux-v1.0.0 for a release, or linux-v1.0.0-beta.1
 # for a beta. It stops unless all of these hold:
+# - the tag's commit is on main: <comparison> is identical, or behind once main has moved on, and
+#   not ahead or diverged, as for a tag on a pull request's branch;
 # - <version> is App.version, in linux/Sources/ReqlyApp/App.swift;
 # - the newest release in linux/packaging/net.reqly.Reqly.metainfo.xml, its first <release>, is
 #   this version, as AppStream orders them: 1.0.0, or 1.0.0~beta.1 for a beta, with a ~ for its -,
@@ -19,11 +23,15 @@
 #   can push sees them, so the draft job looks again before it drafts;
 # - its Debian version, 1.0.0-1, or 1.0.0~beta.1-1 for a beta, is above every published Linux
 #   release's, each linux-v tag whose release isn't a draft, by dpkg's order, so apt offers it;
+# - GitHub calls each published Linux release a prerelease when it's a beta, and only then, as
+#   apt-repository.sh stops on any other;
 # - the repository variable APT_SIGNING_FINGERPRINT, which it reads from the environment, names a
 #   subkey by its whole fingerprint, and linux/packaging/reqly-archive-keyring.pgp, the apt
 #   repository's public key, is committed and holds that subkey, able to sign, in force, and not
 #   ending within 14 days, nor its main key: the package carries that keyring, and one built
-#   before the real key was committed would carry a keyring that can't read apt.reqly.net.
+#   before the real key was committed would carry a keyring that can't read apt.reqly.net. When
+#   the subkey or its main key ends within a year, and the keyring has no subkey that ends later,
+#   it warns, as apt-repository.sh does: the package carries that keyring.
 # rehearsal is for a run by hand, numbered <run>, which builds and checks, and drafts nothing. It
 # makes the same checks, for linux-v<App.version>, and says, as warnings, what a tag would stop on,
 # but stops only when App.version doesn't start with a version's three numbers, such as 1.0.0 in
@@ -40,6 +48,9 @@
 #   prerelease     true for a beta, false for a release
 #   previous       the newest published Linux release below the package's version, which the
 #                  check jobs install it over, or nothing before the first
+#   stable         for a release whose previous is a beta, the newest published release below it
+#                  that isn't one, which stable's computers upgrade from, so the check jobs install
+#                  it over that too; nothing otherwise
 #   keyring        linux/packaging/reqly-archive-keyring.pgp, the keyring the package carries, or
 #                  nothing for a rehearsal's throwaway key
 #   throwaway      true when the build makes a throwaway key for the package
@@ -55,9 +66,15 @@ fail() {
     echo "release-version.sh: $*" >&2
     exit 1
 }
+warn() {
+    if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+        echo "::warning::$*"
+    fi
+    echo "release-version.sh: warning: $*" >&2
+}
 
-[[ $# -eq 4 && ($1 == tag || $1 == rehearsal) && $3 == --releases ]] || usage
-mode=$1 given=$2 releases=$4
+[[ ($# -eq 6 && $1 == tag && $5 == --main) || ($# -eq 4 && $1 == rehearsal) ]] && [[ $3 == --releases ]] || usage
+mode=$1 given=$2 releases=$4 comparison=${6:-}
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 keyringPath=linux/packaging/reqly-archive-keyring.pgp
 metainfo=$root/linux/packaging/net.reqly.Reqly.metainfo.xml
@@ -97,6 +114,13 @@ if [[ $mode == tag ]]; then
     tag=$given
     [[ $tag =~ $releaseTag ]] ||
         fail "$tag isn't a Linux release's tag, such as linux-v1.0.0, or linux-v1.0.0-beta.1 for a beta."
+    case $comparison in
+        identical | behind) ;;
+        ahead | diverged)
+            fail "The tag $tag isn't on main: its commit is $comparison of main, as for a tag on a pull request's" \
+                "branch. Tag the merge on main, as private/releasing.md says." ;;
+        *) fail "--main is ${comparison:-nothing}, not identical, behind, ahead or diverged, as GitHub compares." ;;
+    esac
     [[ $tag == "linux-v$version" ]] ||
         fail "The tag is $tag, but App.version is $version, whose tag is linux-v$version."
 else
@@ -145,7 +169,7 @@ fi
 jq -r -s '.[][] | if has("tagName") then [.tagName, .isDraft, .isPrerelease] else [.tag_name, .draft, .prerelease]
     end | map(tostring) | @tsv' "$releases" >"$scratch/releases" ||
     fail "$releases isn't a list of releases, as gh release list --json or GitHub's API gives it."
-previous= above=
+previous= stable= above=
 while IFS=$'\t' read -r listed draft pre; do
     [[ ($draft == true || $draft == false) && ($pre == true || $pre == false) && -n $listed ]] ||
         fail "$releases lists a release without its tag, or whether it's a draft or a prerelease."
@@ -159,20 +183,36 @@ while IFS=$'\t' read -r listed draft pre; do
     [[ $listed =~ $releaseTag ]] || fail "The published release $listed isn't named by a Linux release's tag." \
         "apt-repository.sh would stop on it too: make it a draft."
     theirs=${listed#linux-v}
+    beta=false
+    [[ $theirs != *-* ]] || beta=true
+    if $beta && [[ $pre != true ]]; then
+        fail "The published release $listed is a beta, but GitHub doesn't call it a prerelease, and" \
+            "apt-repository.sh would stop on it too. Make it one: gh release edit $listed --prerelease --latest=false"
+    elif ! $beta && [[ $pre != false ]]; then
+        fail "GitHub calls the published release $listed a prerelease, but its tag isn't a beta's, and" \
+            "apt-repository.sh would stop on it too. Make it a release: gh release edit $listed --prerelease=false" \
+            "--latest=false"
+    fi
     [[ $theirs != *-* ]] || theirs=${theirs/-/\~}
     theirs=$theirs-1
     if ! dpkg --compare-versions "$debian" gt "$theirs"; then
         above+=" $listed"
     fi
-    # The newest published release below the package, to install it over.
-    if dpkg --compare-versions "$built" gt "$theirs" &&
-        { [[ -z $previous ]] || dpkg --compare-versions "$theirs" gt "$previousDebian"; }; then
+    # The newest published release below the package, to install it over, and the newest that
+    # isn't a beta.
+    dpkg --compare-versions "$built" gt "$theirs" || continue
+    if [[ -z $previous ]] || dpkg --compare-versions "$theirs" gt "$previousDebian"; then
         previous=$listed previousDebian=$theirs
+    fi
+    if ! $beta && { [[ -z $stable ]] || dpkg --compare-versions "$theirs" gt "$stableDebian"; }; then
+        stable=$listed stableDebian=$theirs
     fi
 done <"$scratch/releases"
 if [[ -n $above ]]; then
     problem "$debian isn't above every published Linux release's version, so apt wouldn't offer it:${above}."
 fi
+# Only for a release, and only when previous isn't that one already.
+[[ $prerelease == false && $stable != "$previous" ]] || stable=
 
 # The key the package carries, and the subkey that signs apt.reqly.net.
 fingerprint=${APT_SIGNING_FINGERPRINT:-}
@@ -212,6 +252,20 @@ else
             "with the next subkey, and set APT_SIGNING_FINGERPRINT to it."
     else
         keyed=true
+        # Within a year, and with no subkey that can sign, is in force and ends later, every
+        # computer that installs this package stops reading apt.reqly.net then.
+        year=$(($(date +%s) + 365 * 86400))
+        later=$(awk -v ends="$ends" '$1 == "sub" && $3 ~ /s/ && $5 !~ /[reid]/ &&
+            ($4 == "never" || (ends != "never" && $4 + 0 > ends + 0)) { print $2 }' <<<"$keys")
+        if [[ $mainEnds != never && $mainEnds -lt $year ]]; then
+            warn "In $keyringPath, the main key ends on $(date -u -d "@$mainEnds" +%F), and every subkey with it," \
+                "so computers that install this package stop reading apt.reqly.net then. Extend its end, and ship" \
+                "the keyring in a release."
+        elif [[ $ends != never && $ends -lt $year && -z $later ]]; then
+            warn "In $keyringPath, the subkey $fingerprint ends on $(date -u -d "@$ends" +%F), and the keyring has" \
+                "no subkey that ends later, so computers that install this package stop reading apt.reqly.net then." \
+                "Add the next one, and ship it in a release."
+        fi
     fi
 fi
 
@@ -221,6 +275,7 @@ say debian "$built"
 say name "$name"
 say prerelease "$prerelease"
 say previous "$previous"
+say stable "$stable"
 if [[ $mode == tag ]]; then
     say keyring "$keyringPath"
     say throwaway false

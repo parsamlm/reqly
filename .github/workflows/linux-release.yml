@@ -26,9 +26,10 @@ defaults:
     shell: bash
 
 jobs:
-  # linux/scripts/release-version.sh checks the tag against App.version, the metainfo's newest
-  # release and the published releases, and that the keyring the package carries is Reqly's, with
-  # the subkey APT_SIGNING_FINGERPRINT names. A tag stops on any of them; a run by hand warns.
+  # linux/scripts/release-version.sh checks that the tag's commit is on main, the tag against
+  # App.version, the metainfo's newest release and the published releases, and that the keyring the
+  # package carries is Reqly's, with the subkey APT_SIGNING_FINGERPRINT names. A tag stops on any
+  # of them; a run by hand warns.
   version:
     name: Check the version
     runs-on: ubuntu-24.04
@@ -40,6 +41,7 @@ jobs:
       name: ${{ steps.version.outputs.name }}
       prerelease: ${{ steps.version.outputs.prerelease }}
       previous: ${{ steps.version.outputs.previous }}
+      stable: ${{ steps.version.outputs.stable }}
       keyring: ${{ steps.version.outputs.keyring }}
       throwaway: ${{ steps.version.outputs.throwaway }}
       draft: ${{ steps.version.outputs.draft }}
@@ -48,7 +50,9 @@ jobs:
         with:
           persist-credentials: false
 
-      # The repository's own token sees no drafts, so the draft job looks for this tag's again.
+      # The repository's own token sees no drafts, so the draft job looks for this tag's again. A
+      # tag's commit must be on main, the same as main or behind it, as GitHub compares them: a tag
+      # ruleset says who may push a tag, but not which commit it names.
       - name: Check the version
         id: version
         env:
@@ -60,7 +64,8 @@ jobs:
         run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases" > "$RUNNER_TEMP/releases.json"
           if [[ $EVENT == push ]]; then
-            linux/scripts/release-version.sh tag "$TAG" --releases "$RUNNER_TEMP/releases.json"
+            main=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)
+            linux/scripts/release-version.sh tag "$TAG" --releases "$RUNNER_TEMP/releases.json" --main "$main"
           else
             linux/scripts/release-version.sh rehearsal "$RUN" --releases "$RUNNER_TEMP/releases.json"
           fi
@@ -172,7 +177,8 @@ jobs:
   # any source it can't read. Then the installed program's whole self-check, as an ordinary account,
   # as CI's linux-app-elsewhere runs it, with the desktop's own font, in about 36 minutes; a purge,
   # which must leave nothing; and once there's a Linux release, an install over the newest one below
-  # this version, from its release, then another purge.
+  # this version, from its release, then another purge, and for a release after betas, the same
+  # over the newest release, which stable's computers upgrade from, about a minute each.
   check:
     name: Check on ${{ matrix.system.name }} (${{ matrix.arch }})
     needs: [version, build]
@@ -198,6 +204,7 @@ jobs:
       DEBIAN: ${{ needs.version.outputs.debian }}
       NAME: ${{ needs.version.outputs.name }}
       PREVIOUS: ${{ needs.version.outputs.previous }}
+      STABLE: ${{ needs.version.outputs.stable }}
       ARCH: ${{ matrix.arch }}
       FONTS: ${{ matrix.system.fonts }}
       FONT: ${{ matrix.system.font }}
@@ -265,34 +272,33 @@ jobs:
             -o -name '*reqly*' ! -path /etc/default/reqly -print)
           [[ -z $left ]] || { echo "::error::Purging left$(printf ' %s' $left)"; exit 1; }
 
-      # The newest published Linux release below this version, as GitHub serves its files, checked
-      # against its SHA256SUMS.
-      - name: Install it over the last Linux release
+      # The newest published Linux release below this version, and for a release after betas, the
+      # newest release too, each as GitHub serves its files, checked against its SHA256SUMS, then
+      # purged.
+      - name: Install it over the last Linux releases
         if: needs.version.outputs.previous != ''
         run: |
           apt-get install -y --no-install-recommends curl ca-certificates
-          old=${PREVIOUS#linux-v}
-          mkdir -p previous
-          for file in SHA256SUMS "reqly-$old-$ARCH.deb"; do
-            curl -fsSL --proto =https --retry 3 -o "previous/$file" \
-              "https://github.com/$GITHUB_REPOSITORY/releases/download/$PREVIOUS/$file"
+          for tag in $PREVIOUS $STABLE; do
+            old=${tag#linux-v}
+            mkdir -p "previous/$old"
+            for file in SHA256SUMS "reqly-$old-$ARCH.deb"; do
+              curl -fsSL --proto =https --retry 3 -o "previous/$old/$file" \
+                "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$file"
+            done
+            (cd "previous/$old" && grep -F " reqly-$old-$ARCH.deb" SHA256SUMS | sha256sum --strict -c -)
+            apt-get install -y "./previous/$old/reqly-$old-$ARCH.deb"
+            reqly --version
+            apt-get install -y "./package/reqly-$NAME-$ARCH.deb"
+            [[ $(dpkg-query -W -f='${Version}' reqly) == "$DEBIAN" ]]
+            [[ $(reqly --version | sed -n 1p) == "Reqly $VERSION" ]]
+            runuser -u tester -- env -i HOME=/home/tester PATH=/usr/bin:/bin reqly --version
+            apt-get purge -y reqly
+            kept='-path /proc -o -path /home -o -path /tmp'
+            left=$(find / -xdev \( $kept -o -path "$HOME" -o -path "$GITHUB_WORKSPACE" \) -prune \
+              -o -name '*reqly*' ! -path /etc/default/reqly -print)
+            [[ -z $left ]] || { echo "::error::Purging left$(printf ' %s' $left) after an install over $tag"; exit 1; }
           done
-          (cd previous && grep -F " reqly-$old-$ARCH.deb" SHA256SUMS | sha256sum --strict -c -)
-          apt-get install -y "./previous/reqly-$old-$ARCH.deb"
-          reqly --version
-          apt-get install -y "./package/reqly-$NAME-$ARCH.deb"
-          [[ $(dpkg-query -W -f='${Version}' reqly) == "$DEBIAN" ]]
-          [[ $(reqly --version | sed -n 1p) == "Reqly $VERSION" ]]
-          runuser -u tester -- env -i HOME=/home/tester PATH=/usr/bin:/bin reqly --version
-
-      - name: Purge it again
-        if: needs.version.outputs.previous != ''
-        run: |
-          apt-get purge -y reqly
-          kept='-path /proc -o -path /home -o -path /tmp'
-          left=$(find / -xdev \( $kept -o -path "$HOME" -o -path "$GITHUB_WORKSPACE" \) -prune \
-            -o -name '*reqly*' ! -path /etc/default/reqly -print)
-          [[ -z $left ]] || { echo "::error::Purging left$(printf ' %s' $left)"; exit 1; }
 
   # Only for a tag, once every check has passed: linux/scripts/release-draft.sh writes SHA256SUMS
   # and drafts the release, with GitHub's own token, never as the latest release.
