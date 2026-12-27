@@ -270,7 +270,6 @@ extension SelfCheck {
         return found
     }
 
-    /// The label and action of each entry in a menu of sections.
     /// About's Report an Issue row, as you click it, with `link`: libadwaita 1.5's and 1.7's
     /// action row, whose tooltip is the link, or 1.9's link row, whose `uri` is.
     private func issueRow(under about: Widget, link: String) -> Widget? {
@@ -285,6 +284,7 @@ extension SelfCheck {
         }
     }
 
+    /// The label and action of each entry in a menu of sections.
     private func menuEntries(_ menu: OpaquePointer) -> [(label: String, action: String)] {
         func text(_ model: UnsafeMutablePointer<GMenuModel>, _ item: Int32, _ attribute: String) -> String {
             guard let value = g_menu_model_get_item_attribute_value(model, item, attribute, nil) else { return "" }
