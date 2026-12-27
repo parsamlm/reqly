@@ -27,7 +27,7 @@ extension SelfCheck {
 
     /// The window shows the list's header bar, with the capture switch, and the sidebar's, with
     /// the main menu, whose every entry has its action, on but for saving and exporting while the
-    /// session has no requests, and the status line.
+    /// session has no requests, and whose last section is Settings to Quit, and the status line.
     func checkWindow() async throws {
         let window = window
         try await until("the window to show") { gtk_widget_get_mapped(window.window) != 0 }
@@ -62,6 +62,21 @@ extension SelfCheck {
         }
         let missing = Self.menuActions.filter { action in !entries.contains { $0.action == action } }
         try require(missing.isEmpty, "the menu has no entry for \(missing.joined(separator: ", "))")
+        let general = [
+            "Settings", "Keyboard Shortcuts", "Help", "Welcome to Reqly", "Report a Problem…", "About Reqly", "Quit",
+        ]
+        let sections: UnsafeMutablePointer<GMenuModel> = cast(window.menu)
+        let count = g_menu_model_get_n_items(sections)
+        let last = count > 0 ? g_menu_model_get_item_link(sections, count - 1, "section") : nil
+        defer {
+            if let last {
+                g_object_unref(raw(last))
+            }
+        }
+        try require(
+            last.map { g_menu_model_get_n_items($0) } == Int32(general.count)
+                && entries.suffix(general.count).map(\.label) == general,
+            "the menu's last section isn't \(general.joined(separator: ", ")): \(entries.suffix(7).map(\.label))")
         note("main menu: \(entries.map { "\($0.label) (\($0.action))" }.joined(separator: ", "))")
 
         let status = string(gtk_label_get_text(cast(window.statusLabel))) ?? ""
@@ -113,6 +128,8 @@ extension SelfCheck {
         try require(name == "Reqly" && version == App.version, "About says \(name) \(version)")
         try require(website == "https://reqly.net", "About's website is \(website)")
         try require(adw_about_dialog_get_license_type(about) == GTK_LICENSE_MIT_X11, "About's license isn't MIT")
+        let filename = string(adw_about_dialog_get_debug_info_filename(about)) ?? ""
+        try require(filename == "Reqly Details.txt", "About's Troubleshooting saves to “\(filename)”")
         let details = string(adw_about_dialog_get_debug_info(about)) ?? ""
         let libraries = "GTK \(LibraryVersion.gtk), libadwaita \(LibraryVersion.adwaita)"
         for line in ["Reqly \(App.version) (\(App.id))", libraries] {
@@ -122,7 +139,10 @@ extension SelfCheck {
         let problem = CrashReports.problemLink(app.runDetails)
         let issue = string(adw_about_dialog_get_issue_url(about)) ?? ""
         try require(issue == CrashReports.newIssue, "About's Report an Issue is \(issue)")
-        gtk_widget_activate_action_variant(cast(about), "about.show-url-property", g_variant_new_string("issue-url"))
+        let row = try present(
+            issueRow(under: try present(window.about, "About closed"), link: issue),
+            "About has no Report an Issue row")
+        gtk_widget_activate(row)
         try await until("Report an Issue to be noted") { Links.opened.last == problem }
         await settle()
         adw_dialog_close(cast(window.about))
@@ -136,7 +156,7 @@ extension SelfCheck {
         activate("report-problem")
         try await until("Report a Problem… to be noted") { Links.opened.count > before && Links.opened.last == problem }
         activate("help")
-        try await until("Help to be noted") { Links.opened.last == Links.help }
+        try await until("Help to be noted") { Links.opened.last == "https://reqly.net/docs/" }
         note("Report an Issue and Report a Problem…: a new issue, \(problem.utf8.count) bytes; Help: \(Links.help)")
     }
 
@@ -251,6 +271,20 @@ extension SelfCheck {
     }
 
     /// The label and action of each entry in a menu of sections.
+    /// About's Report an Issue row, as you click it, with `link`: libadwaita 1.5's and 1.7's
+    /// action row, whose tooltip is the link, or 1.9's link row, whose `uri` is.
+    private func issueRow(under about: Widget, link: String) -> Widget? {
+        allWidgets(under: about).first { widget in
+            guard g_type_check_instance_is_a(cast(widget), gtk_list_box_row_get_type()) != 0 else { return false }
+            if string(gtk_widget_get_tooltip_text(widget)) == link {
+                return true
+            }
+            let type = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GTypeInstance.self).pointee.g_class
+            let objectClass = UnsafeMutableRawPointer(type)?.assumingMemoryBound(to: GObjectClass.self)
+            return g_object_class_find_property(objectClass, "uri") != nil && stringProperty(raw(widget), "uri") == link
+        }
+    }
+
     private func menuEntries(_ menu: OpaquePointer) -> [(label: String, action: String)] {
         func text(_ model: UnsafeMutablePointer<GMenuModel>, _ item: Int32, _ attribute: String) -> String {
             guard let value = g_menu_model_get_item_attribute_value(model, item, attribute, nil) else { return "" }
