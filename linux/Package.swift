@@ -167,7 +167,9 @@ let package = Package(
             name: "LinuxDesktopTests",
             dependencies: [
                 "LinuxDesktop", "CGio", "CLinux", "ReqlyBuild", .product(name: "ReqlyModel", package: "core"),
-            ]
+            ],
+            // Each released version's proxy restore file, which a test reads.
+            exclude: ["RestoreFiles"]
         ),
         .testTarget(
             name: "LinuxTrustTests",
