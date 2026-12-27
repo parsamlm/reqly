@@ -95,6 +95,11 @@ jobs:
           xcodebuild build -project mac/Reqly.xcodeproj -scheme Reqly -configuration Debug
           CODE_SIGNING_ALLOWED=NO
 
+      # From the core's checkouts, which its tests made, and those Xcode made for the packages only
+      # the app uses, such as Sparkle, in DerivedData.
+      - name: Check the Mac app's licenses list
+        run: python3 tools/acknowledgements.py --app mac --check
+
   # The Mac app optimized, as release.yml builds it, with the same Xcode, for Apple silicon and
   # Intel: the Debug build above is for the runner's own chip alone. On a job of its own, so it
   # runs beside build-and-test, and the run takes no longer.
@@ -274,6 +279,11 @@ jobs:
 
       - name: Check the licenses list
         run: python3 tools/acknowledgements.py --app linux --check --checkouts linux/.build/checkouts
+
+      # Windows' list, from the same checkouts: its packages are the core's, which linux/ resolves too.
+      # The Mac's is checked in build-and-test, after Xcode has checked out Sparkle.
+      - name: Check the Windows app's licenses list
+        run: python3 tools/acknowledgements.py --app windows --check --checkouts linux/.build/checkouts
 
       # Only its public keyring is kept: the key's folder goes, and its agent, once that's exported.
       # As the real key will be once it has moved on to its next subkey: a first subkey, as if on
@@ -515,7 +525,8 @@ jobs:
   # each of which Depends must name or bring: a library counts when apt-cache depends, following
   # only Depends, reaches it from the package. Installed with Recommends, the program's update
   # check runs, its self-check's updates part, as an ordinary account, against the part's own
-  # stand-in for apt.reqly.net, never apt.reqly.net itself. On Ubuntu 24.04, which
+  # stand-in for apt.reqly.net, never apt.reqly.net itself, then its about part, with the licenses
+  # list the package installed. On Ubuntu 24.04, which
   # linux-app-elsewhere leaves out, the self-check's crash part runs on the package as installed,
   # as the whole self-check does there. Then the apt repository's script is checked, and what the
   # package does to apt, through a repository built from it, mostly without add_repository=no.
@@ -658,6 +669,11 @@ jobs:
           apt-get install -y --no-install-recommends tzdata libgl1-mesa-dri libegl1 fonts-dejavu-core \
             adwaita-icon-theme libgtk-4-bin xvfb xauth dbus at-spi2-core python3-pyatspi libglib2.0-bin x11-utils
           runuser -u tester -- linux/scripts/self-check.sh /usr/lib/reqly/reqly --smoke-parts updates
+
+      # About, with Open-Source Licenses, which must show every entry of the list the package
+      # installed, /usr/share/reqly/acknowledgements.json, and From your system. About 10 seconds.
+      - name: Run the self-check's about part
+        run: runuser -u tester -- linux/scripts/self-check.sh /usr/lib/reqly/reqly --smoke-parts about
 
       # The package's program crashes on purpose, in each of its six places and through the
       # launcher, and each crash's report must come within 3 seconds, name its function, and be
