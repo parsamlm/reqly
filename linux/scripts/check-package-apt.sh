@@ -3,16 +3,19 @@
 # package CI built and its throwaway key, as linux-package runs it on each system Reqly supports:
 #   linux/scripts/check-package-apt.sh <package-folder> --verifier gpgv|sqv [<case>...]
 # <package-folder> is what the release-build job keeps: reqly_<version>_<arch>.deb, with a CI
-# version such as 1.0.0~~ci42-1. The keyring it carries is a throwaway key's whose secret half
-# went as soon as it was made, so nothing can sign for it, and beside it, the time and sum
-# package.sh wrote for it, which must be its own. So first it makes a throwaway key of its own,
-# shaped like the real one, as if on 2025-01-01, and repacks the package with that key's keyring,
-# as it is, and one version higher, 1.0.0~~ci42.1-1, with a second subkey made as if on 2026-01-01,
-# as the real key's next one is shipped, each with the time and sum package.sh would write. It
-# builds a repository from both with apt-repository.sh, signed with the first subkey, and another
-# with the higher one alone, signed only with the second, which only the newer keyring reads, and
-# checks that apt reads each through a file: source, with --verifier: gpgv on Ubuntu, sqv on
-# Debian 13. Then the cases, each from a system without Reqly, all of them unless some are named:
+# version such as 1.0.0~~ci42-1. The keyring it carries is a throwaway key's whose secret half went
+# as soon as it was made, so nothing can sign for it, and beside it, the time and sum package.sh
+# wrote for it, which must be its own. So first it makes a throwaway key of its own, shaped like
+# the real one, as if on 2025-01-01, and repacks the package with that key's keyring, as it is, and
+# one version higher, 1.0.0~~ci42.1-1, with a second subkey made as if on 2026-01-01, as the real
+# key's next one is shipped, each with the time and sum package.sh would write; and as it is with
+# the keyring as new as the first, with other bytes, a user ID added as if on 2025-01-01, and one
+# version higher with the newer keyring, but beside it another keyring's time and sum, or none. It
+# builds a repository from the first two with apt-repository.sh, signed with the first subkey, and
+# another with the higher one alone, signed only with the second, which only the newer keyring
+# reads, and checks that apt reads each through a file: source, with --verifier: gpgv on Ubuntu,
+# sqv on Debian 13. Then the cases, each from a system without Reqly, all of them unless some are
+# named:
 #   opt-out      with add_repository=no in /etc/default/reqly, installs the package from the
 #                repository, as a source of the job's own, and upgrades it through apt: no source
 #                is written, the key is, and noted, and purge takes the key out and leaves the file
@@ -24,8 +27,10 @@
 #                upgrades to the next version, which brings its newer key, and leaves the changed
 #                file. remove keeps it all, and apt-get update still works; apt-get install reqly
 #                brings it back; purge leaves nothing
-#   upgrade      the package by hand, then the next version through apt, which brings the newer
-#                keyring: apt reads the repository only its second subkey signs then, and not before
+#   upgrade      the package by hand, then the same version with the keyring as new as the one
+#                noted, with other bytes, by hand, which copies it, then the next version through
+#                apt, which brings the newer keyring: apt reads the repository only its second subkey
+#                signs then, and not before
 #   downgrade    the next version by hand, then the package by hand, which leaves the newer keyring
 #                and its note, so apt-get update still reads the repository only its second subkey
 #                signs
@@ -35,8 +40,12 @@
 #   key-changed  a key changed by other hands, another keyring or a link to one, stays as they left
 #                it when the same version or an older one is installed, and a newer version puts
 #                its own in its place, a file in place of the link, never through it; a key with
-#                the carried keyring's bytes is noted as the package's; and with no note, or one
-#                postinst can't read, the carried keyring is copied, as on a first install
+#                the carried keyring's bytes is noted as the package's; with no note, or one
+#                postinst can't read, the carried keyring is copied, as on a first install; and a
+#                note with more after its time and sum, on its line or after it, is read by those two
+#   damaged      the next version, with another keyring's time and sum beside its keyring or with
+#                none, fails as it's configured, saying the package is damaged, and leaves the key
+#                and the note as they were
 #   deleted      over a source exactly as a release's package wrote it, a beta's writes its own;
 #                once you delete it, the next version doesn't add it again, and replaces a key
 #                changed by other hands with its newer one
@@ -90,8 +99,8 @@ fail() {
 [[ $# -ge 3 && $2 == --verifier && ($3 == gpgv || $3 == sqv) ]] || usage
 package=$(cd "$1" && pwd) verifier=$3
 shift 3
-all=(opt-out adds upgrade downgrade key-missing key-changed deleted interrupted settings spellings switched-off
-    by-hand arguments)
+all=(opt-out adds upgrade downgrade key-missing key-changed damaged deleted interrupted settings spellings
+    switched-off by-hand arguments)
 cases=("$@")
 ((${#cases[@]})) || cases=("${all[@]}")
 for name in "${cases[@]}"; do
@@ -349,7 +358,8 @@ signers() {
         want && $1 == "fpr" { print $10; want = 0 }'
 }
 # The job's key: a main key that only certifies, and a signing subkey, as the real one has, made as
-# if on 2025-01-01. Then a second signing subkey, as if on 2026-01-01, as the real key's next one is
+# if on 2025-01-01. Then a second user ID as if on 2025-01-01 too, so a keyring with other bytes as
+# new as the first. Then a second signing subkey, as if on 2026-01-01, as the real key's next one is
 # added and shipped ahead: the next version's keyring, newer, has both.
 export GNUPGHOME=$work/gnupg
 install -d -m 0700 "$GNUPGHOME"
@@ -361,6 +371,9 @@ main=$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10;
 run "${gpg[@]}" --faked-system-time "$first!" --quick-add-key "$main" ed25519 sign never
 keyring=$work/keyring.pgp
 gpg --batch --export >"$keyring"
+run "${gpg[@]}" --faked-system-time "$first!" --quick-add-uid "$main" 'Reqly CI throwaway key <ci-too@reqly.invalid>'
+sameTime=$work/same-time-keyring.pgp
+gpg --batch --export >"$sameTime"
 run "${gpg[@]}" --faked-system-time "$second!" --quick-add-key "$main" ed25519 sign never
 newer=$work/newer-keyring.pgp
 gpg --batch --export >"$newer"
@@ -368,10 +381,10 @@ mapfile -t subkeys < <(signers "$newer")
 [[ ${#subkeys[@]} -eq 2 && $(signers "$keyring") == "${subkeys[0]}" ]] ||
     fail "The job's keyrings don't have the signing subkeys they should: $(signers "$newer" | tr '\n' ' ')"
 subkey=${subkeys[0]} nextSubkey=${subkeys[1]}
-[[ $(newestOf "$keyring") == "$(date -u -d 2025-01-01 +%s)" ]] &&
-    [[ $(newestOf "$newer") == "$(date -u -d 2026-01-01 +%s)" ]] ||
-    fail "The job's keyrings are as new as $(newestOf "$keyring") and $(newestOf "$newer")," \
-        "not 2025-01-01's and 2026-01-01's."
+[[ $(newestOf "$keyring") == "$(date -u -d 2025-01-01 +%s)" && $(newestOf "$sameTime") == "$(newestOf "$keyring")" ]] &&
+    [[ $(newestOf "$newer") == "$(date -u -d 2026-01-01 +%s)" ]] && ! cmp -s "$keyring" "$sameTime" ||
+    fail "The job's keyrings are as new as $(newestOf "$keyring"), $(newestOf "$sameTime") and $(newestOf "$newer")," \
+        "not 2025-01-01's, 2025-01-01's with other bytes and 2026-01-01's."
 # The keyring CI's package carries: other hands might put one like it in the key's place. Beside it
 # is the line package.sh wrote, which must be its time and sum.
 older=$work/older-keyring.pgp
@@ -381,19 +394,24 @@ said=$(dpkg-deb --fsys-tarfile "$artifact" | tar -xOf - "$carriedTime" 2>/dev/nu
 [[ $said == "$(stampOf "$older")" ]] ||
     fail "CI's package says its keyring's time and sum are \"$said\", not $(stampOf "$older")."
 # The package as CI built it, with one of the job's keyrings in place of its own, with its time and
-# sum beside it, and a version, packed quickly, with its md5sums.
+# sum beside it, or the line given, or none, and a version, packed quickly, with its md5sums.
 repack() {
-    local tree=$work/repack file sum
+    local tree=$work/repack file sum time=${4:-}
     rm -rf "$tree"
     dpkg-deb -R "$artifact" "$tree"
     install -m 0644 "$3" "$tree/usr/share/reqly/reqly-archive-keyring.pgp"
-    stampOf "$3" >"$tree/$carriedTime"
+    [[ -n $time ]] || time=$(stampOf "$3")
+    printf '%s\n' "$time" >"$tree/$carriedTime"
     sed -i "s/^Version: .*/Version: $1/" "$tree/DEBIAN/control"
     for file in usr/share/reqly/reqly-archive-keyring.pgp "${carriedTime#./}"; do
         grep -q "^[0-9a-f]\{32\}  $file\$" "$tree/DEBIAN/md5sums" || fail "CI's package's md5sums doesn't list $file."
         sum=$(cd "$tree" && md5sum "$file")
         sed -i "s|^[0-9a-f]\{32\}  $file\$|$sum|" "$tree/DEBIAN/md5sums"
     done
+    if [[ $time == none ]]; then
+        rm "$tree/$carriedTime"
+        sed -i "\|^[0-9a-f]\{32\}  ${carriedTime#./}\$|d" "$tree/DEBIAN/md5sums"
+    fi
     (cd "$tree" && md5sum --quiet --strict -c DEBIAN/md5sums) || fail "md5sums doesn't match the package for $1."
     dpkg-deb --root-owner-group -Zgzip -z1 -b "$tree" "$2" >/dev/null
     rm -rf "$tree"
@@ -402,6 +420,9 @@ repack() {
 deb=$work/this.deb
 repack "$version" "$deb" "$keyring"
 repack "$next" "$work/next.deb" "$newer"
+repack "$version" "$work/same-time.deb" "$sameTime"
+repack "$next" "$work/damaged-sum.deb" "$newer" "$(stampOf "$keyring")"
+repack "$next" "$work/damaged-none.deb" "$newer" none
 # A release for each, and the next one alone, for the repository only the second subkey signs: the
 # package's keyring hasn't that subkey, so apt-repository.sh would leave it out, with a warning.
 releases=$work/releases
@@ -503,6 +524,12 @@ upgrade() {
     run apt-get install -y --no-install-recommends "$deb"
     keyIs "$keyring" "postinst copies the key"
     noteIs "$keyring" "postinst notes the key it copied"
+    # A keyring as new as the one noted, with other bytes, is copied, as an upgrade that brings one
+    # must: apt-repository.sh refuses two releases whose keyrings are so.
+    run dpkg -i "$work/same-time.deb"
+    is "$version install ok installed"
+    keyIs "$sameTime" "postinst copies a keyring as new as the one noted, with other bytes"
+    noteIs "$sameTime" "postinst notes a keyring as new as the one noted, with other bytes"
     # Its key hasn't the second subkey, which alone signs the next repository.
     pointAt "$work/repo-next"
     updateFails "with a keyring that hasn't the subkey that signs it"
@@ -615,7 +642,7 @@ keyChanged() {
     rm -r "$keyrings"
     # With no note, as once /var/lib/reqly is deleted, or one postinst can't read, the carried keyring
     # is copied, as on a first install: over another, with a note that's a link to one that would
-    # keep it, one with another line after, or one that isn't a time and a sum.
+    # keep it, one whose first line isn't a time and a sum, though the next is, or one that isn't.
     rm -rf /var/lib/reqly
     install -m 0644 "$older" "$installed"
     run "$postinst" configure "$next"
@@ -623,7 +650,7 @@ keyChanged() {
     noteIs "$newer" "with no note, postinst notes the keyring it copied"
     mkdir -p "$keyrings"
     echo "9$(stampOf "$older")" >"$keyrings/note"
-    for note in link "$(echo "9$(stampOf "$older")"; echo more)" "$(stampOf "$older" | tr 0-9 a-j)" "older"; do
+    for note in link "$(echo more; echo "9$(stampOf "$older")")" "$(stampOf "$older" | tr 0-9 a-j)" "older"; do
         install -m 0644 "$older" "$installed"
         rm -f "$copied"
         if [[ $note == link ]]; then
@@ -636,8 +663,38 @@ keyChanged() {
         noteIs "$newer" "postinst notes the keyring it copied, over a note it couldn't read"
     done
     rm -r "$keyrings"
+    # A note with more after its time and sum, on its line or after it, as a later version may write
+    # it, is read by those two, Reqly 1.0's: here it says the key in place is newer, so it stays.
+    for note in "9$(stampOf "$older") 1.2.0-1" "$(echo "9$(stampOf "$older")"; echo 1.2.0-1)"; do
+        install -m 0644 "$older" "$installed"
+        printf '%s\n' "$note" >"$copied"
+        run "$postinst" configure "$next"
+        holds "$installed" "with the note $(printf %q "$note"), read by its time and sum, the key stays" <"$older"
+        holds "$copied" "postinst leaves a note it read, $(printf %q "$note")" <<<"$note"
+    done
     run apt-get purge -y reqly
     gone "$installed" "after purge, as no source names it"
+    gone /var/lib/reqly "after purge"
+    leftovers
+}
+
+damaged() {
+    local file before
+    for file in damaged-sum damaged-none; do
+        fresh
+        run apt-get install -y --no-install-recommends "$deb"
+        before=$(snapshot)
+        if apt-get install -y --no-install-recommends "$work/$file.deb" >"$work/said" 2>&1; then
+            fail "apt-get installed $file.deb, though the time and sum beside its keyring aren't its own."
+        fi
+        grep -qF "reqly's package is damaged" "$work/said" ||
+            fail "postinst didn't say $file.deb is damaged: $(cat "$work/said")"
+        [[ $(snapshot) == "$before" ]] || fail "$file.deb changed the source, the key, the settings or the notes."
+        keyIs "$keyring" "a damaged package leaves the key"
+        noteIs "$keyring" "a damaged package leaves the note"
+    done
+    run dpkg --purge reqly
+    gone "$installed" "after purge"
     gone /var/lib/reqly "after purge"
     leftovers
 }
@@ -1039,6 +1096,7 @@ for name in "${cases[@]}"; do
         downgrade) downgrade ;;
         key-missing) keyMissing ;;
         key-changed) keyChanged ;;
+        damaged) damaged ;;
         deleted) deleted ;;
         interrupted) interrupted ;;
         settings) settingsOfYourOwn ;;

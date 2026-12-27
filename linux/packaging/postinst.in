@@ -11,12 +11,17 @@
 #                                   does nothing: the key and the source stay as they were
 # The key is /usr/share/keyrings/reqly-archive-keyring.pgp. Beside the keyring the package carries,
 # package.sh writes how new it is, in reqly-archive-keyring.time: the newest time on any key,
-# subkey or signature in it, so a new subkey or a revocation raises it, and the keyring's sha256
-# sum, without which postinst fails. Each time postinst copies a keyring, it notes that line in
-# /var/lib/reqly/keyring, and it copies only when the carried keyring is at least as new as the one
-# it noted. So an upgrade always brings a newer key, and an older package installed by hand never
-# brings back a key or subkey that a newer keyring dropped or revoked. postinst can't count on gpg
-# to read a keyring, so it goes by the note:
+# subkey or signature in it, so a new subkey or a revocation made with a clock that's right raises
+# it, and the keyring's sha256 sum, without which postinst fails. Each time postinst copies a
+# keyring, it notes that line in /var/lib/reqly/keyring, and it copies only when the carried
+# keyring is at least as new as the one it noted. So an upgrade always brings a newer key, and an
+# older package installed by hand never brings back a key or subkey that a newer keyring dropped or
+# revoked, as long as no two keyrings with other bytes have the same time, which apt-repository.sh
+# refuses. postinst reads the first line of each, the time in seconds since 1970, a space and the
+# sum, and ignores anything after the sum, on that line or after it. Computers keep the note an
+# older version wrote, and every Reqly package can be installed by hand later, so those two fields
+# stay as Reqly 1.0 writes them: a later version may add to the line, or add lines, but must still
+# start it with them. postinst can't count on gpg to read a keyring, so it goes by the note:
 # - A key with the carried keyring's bytes is the carried keyring, so postinst notes it, if it
 #   hasn't: one it copied just before it stopped, or one put there by hand.
 # - A missing key is put back, unless the one noted is newer than the carried one: putting back
@@ -26,10 +31,11 @@
 #   changed by other hands, as by the install page's steps, which use the same file. postinst
 #   can't tell how new it is, so it leaves it as they left it, unless the carried keyring is newer
 #   than the one it noted: so the same package installed again leaves a key they put there, which
-#   may be newer than any Reqly put there, and an upgrade still always brings a newer key. postinst
-#   never follows a link there: when it copies, the link is replaced by a file.
-# - With no note it can read, as with /var/lib/reqly deleted, or a note that's a link or holds
-#   anything but that one line, postinst copies the carried keyring, as on a first install.
+#   may be newer than any Reqly put there, and an upgrade still always brings a newer key, though
+#   it replaces theirs even when theirs is newer still. postinst never follows a link there: when
+#   it copies, the link is replaced by a file.
+# - With no note it can read, as with /var/lib/reqly deleted, or a note that's a link or doesn't
+#   start with a time and a sum, postinst copies the carried keyring, as on a first install.
 #   Leaving the key there instead could leave an older one for good, since no later package could
 #   tell how new it is either. Purge keeps the note while it keeps the key, for a source of yours,
 #   so a package installed after it still can. A first install from an old release's link gets
@@ -212,12 +218,12 @@ sumOf() {
     echo "${sum%% *}"
 }
 
-# A keyring's time and sum, as package.sh writes them and postinst notes what it copied: one line,
-# seconds since 1970 and the sum, or nothing when the file is a link, or holds anything else.
+# A keyring's time and sum, as package.sh writes them and postinst notes what it copied: the first
+# line's seconds since 1970 and sum, without what follows them there or after, or nothing when the
+# file is a link, or its first line doesn't start with them.
 stamp() {
     { [ -f "$1" ] && [ ! -L "$1" ]; } || return 0
-    [ "$(LC_ALL=C sed -n '$=' "$1")" = 1 ] || return 0
-    LC_ALL=C sed -n '/^\(0\|[1-9][0-9]\{0,11\}\) [0-9a-f]\{64\}$/p' "$1"
+    LC_ALL=C sed -n '1s/^\(0\|[1-9][0-9]\{0,11\}\) \([0-9a-f]\{64\}\)\( .*\)\{0,1\}$/\1 \2/p' "$1"
 }
 
 # Notes the carried keyring as the one copied, which a later package reads.

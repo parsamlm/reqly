@@ -5,11 +5,12 @@
 # curl, with a stand-in for gh's attestations, so nothing reaches the network; that build --github
 # stops before it downloads anything with a gh like Ubuntu's and Debian's own, which has no gh
 # attestation; what it refuses; the keyrings the packages carry, with a subkey revoked, and that a
-# .deb left out for its keyring isn't in the pool either; the subkey's and the main key's dates, and
-# that no agent signs once it's done; the by-hash files it carries forward, and for how long; that
-# apt reads what it builds, through check; and that check, and apt, refuse a tree that's been
-# changed. Run it as root in a throwaway container of a system Reqly supports, as CI does, with
-# apt-utils, gpg, gpg-agent, gpgv, xz-utils, curl and jq installed:
+# .deb left out for its keyring isn't in the pool either; the time and sum beside them, and two
+# keyrings with other bytes but the same time, as from a clock behind; the subkey's and the main
+# key's dates, and that no agent signs once it's done; the by-hash files it carries forward, and
+# for how long; that apt reads what it builds, through check; and that check, and apt, refuse a
+# tree that's been changed. Run it as root in a throwaway container of a system Reqly supports, as
+# CI does, with apt-utils, gpg, gpg-agent, gpgv, xz-utils, curl and jq installed:
 #   linux/scripts/check-apt-repository.sh [gpgv|sqv]
 # The argument is what apt must check signatures with there: gpgv on Ubuntu, sqv on Debian 13.
 set -euo pipefail
@@ -68,13 +69,28 @@ newKey() {
     gpg --homedir "$home" --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10 }'
 }
 
-# A stand-in for Reqly's package: its control fields, and the keyring postinst would copy.
+# A keyring's time and sum, as package.sh writes them beside the keyring it carries: the newest
+# time on any key, subkey or signature in it, on the line gpg gives after each one's packet.
+stampOf() {
+    local newest
+    newest=$(gpg --homedir "$work/read" --batch --list-packets "$1" 2>/dev/null | awk '
+        /^:(public (sub )?key|signature) packet:/ {
+            getline; if (match($0, /created [0-9]+/)) print substr($0, RSTART + 8, RLENGTH - 8) }' |
+        sort -n | tail -n 1)
+    echo "$newest $(sha256sum <"$1" | cut -d ' ' -f 1)"
+}
+install -d -m 0700 "$work/read"
+
+# A stand-in for Reqly's package: its control fields, the keyring postinst would copy, and beside
+# it, the keyring's time and sum, or the line given, or none.
 fakeDeb() {
-    local version=$1 arch=$2 carried=$3 out=$4 extra=${5:-}
+    local version=$1 arch=$2 carried=$3 out=$4 extra=${5:-} time=${6:-}
     local root=$work/deb-root
     rm -rf "$root"
     mkdir -p "$root/DEBIAN" "$root/usr/share/reqly"
     cp "$carried" "$root/usr/share/reqly/reqly-archive-keyring.pgp"
+    [[ -n $time ]] || time=$(stampOf "$carried")
+    [[ $time == none ]] || printf '%s\n' "$time" >"$root/usr/share/reqly/reqly-archive-keyring.time"
     [[ -z $extra ]] || printf '%s\n' "$extra" >"$root/usr/share/reqly/extra"
     printf 'Package: reqly\nVersion: %s\nArchitecture: %s\nMaintainer: Reqly CI <ci@reqly.invalid>\n' \
         "$version" "$arch" >"$root/DEBIAN/control"
@@ -114,6 +130,8 @@ githubPages() {
 # --- Keys and releases ----------------------------------------------------------------------------
 
 mapfile -t key < <(newKey "$work/gnupg" 'Reqly CI throwaway key <ci@reqly.invalid>' '' never)
+# A second later, so the two keyrings, which some cases carry side by side, have other times.
+sleep 1
 mapfile -t other < <(newKey "$work/other" 'Someone else <else@reqly.invalid>' '' never)
 gpg --homedir "$work/gnupg" --batch --export >"$work/keyring.pgp"
 gpg --homedir "$work/other" --batch --export >"$work/other.pgp"
@@ -549,6 +567,8 @@ refuses "a suite's newest .deb whose keyring has another main key" "its keyring 
 # the first is left out, and stops the run as a suite's newest.
 mapfile -t leak < <(newKey "$work/leak" 'Leak <leak@reqly.invalid>' '' never never)
 gpg --homedir "$work/leak" --batch --export >"$work/leak-before.pgp"
+# A second later, so the revocation makes the revoking keyring newer, as it must be.
+sleep 1
 printf 'key 1\nrevkey\ny\n0\n\ny\nsave\n' | gpg --homedir "$work/leak" --batch --pinentry-mode loopback \
     --passphrase '' --command-fd 0 --edit-key "${leak[0]}" >/dev/null 2>&1
 gpgconf --homedir "$work/leak" --kill gpg-agent
@@ -573,6 +593,74 @@ release "$L" linux-v1.0.1 1.0.1-1 "$work/leak-before.pgp"
 refuses "a suite's newest .deb whose keyring trusts a revoked subkey" \
     "stable's newest, carries a keyring that won't do" env GNUPGHOME="$work/leak" bash "$script" build \
     --folder "$L" --keyring "$work/leak-revoking.pgp" --signing-key "${leak[2]}" "$work/out"
+
+# A subkey revoked on a computer whose clock was behind: the revocation, as if on 2025-09-01, is
+# older than the second user ID, as if on 2026-01-01, so both keyrings have that time, with other
+# bytes. postinst copies a keyring as new as the one it noted, so the run stops, though the older
+# .deb is left out for trusting the revoked subkey: it's still on its release's page.
+install -d -m 0700 "$work/behind"
+behind() { gpg --homedir "$work/behind" --batch --pinentry-mode loopback --passphrase '' "$@" 2>/dev/null; }
+behind --faked-system-time '20250101T000000!' --quick-gen-key 'Behind <behind@reqly.invalid>' ed25519 cert never
+fingerprints() { gpg --homedir "$1" --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10 }'; }
+mapfile -t late < <(fingerprints "$work/behind")
+behind --faked-system-time '20250101T000000!' --quick-add-key "${late[0]}" ed25519 sign never
+behind --faked-system-time '20250601T000000!' --quick-add-key "${late[0]}" ed25519 sign never
+behind --faked-system-time '20260101T000000!' --quick-add-uid "${late[0]}" 'Behind <behind-too@reqly.invalid>'
+gpg --homedir "$work/behind" --batch --export >"$work/behind-before.pgp"
+printf 'key 1\nrevkey\ny\n0\n\ny\nsave\n' | behind --faked-system-time '20250901T000000!' --command-fd 0 \
+    --edit-key "${late[0]}" >/dev/null
+gpg --homedir "$work/behind" --batch --export >"$work/behind-revoking.pgp"
+mapfile -t late < <(fingerprints "$work/behind")
+[[ $(stampOf "$work/behind-before.pgp" | cut -d ' ' -f 1) == "$(date -u -d 2026-01-01 +%s)" &&
+    $(stampOf "$work/behind-revoking.pgp" | cut -d ' ' -f 1) == "$(date -u -d 2026-01-01 +%s)" ]] &&
+    ! cmp -s "$work/behind-before.pgp" "$work/behind-revoking.pgp" &&
+    [[ $(gpg --homedir "$work/behind" --batch --with-colons --fixed-list-mode --show-keys "$work/behind-revoking.pgp" \
+        2>/dev/null | awk -F: '$1 == "sub" { print $2 }' | tr '\n' ' ') == 'r u ' ]] ||
+    bad "The keyrings made with a clock behind aren't as they should be."
+T=$work/releases-behind
+release "$T" linux-v1.0.0 1.0.0-1 "$work/behind-before.pgp"
+release "$T" linux-v1.0.1 1.0.1-1 "$work/behind-revoking.pgp"
+refuses "two .debs whose keyrings have other bytes but the same time, one left out" \
+    "carry keyrings with other bytes but the same time, 2026-01-01 00:00:00" env GNUPGHOME="$work/behind" \
+    bash "$script" build --folder "$T" --keyring "$work/behind-revoking.pgp" --signing-key "${late[2]}" "$work/out"
+# Once a user ID made with a clock that's right makes the revoking keyring newer, the run goes on.
+behind --quick-add-uid "${late[0]}" 'Behind <behind-later@reqly.invalid>'
+gpgconf --homedir "$work/behind" --kill gpg-agent
+gpg --homedir "$work/behind" --batch --export >"$work/behind-later.pgp"
+release "$T" linux-v1.0.1 1.0.1-1 "$work/behind-later.pgp"
+GNUPGHOME=$work/behind bash "$script" build --folder "$T" --keyring "$work/behind-later.pgp" \
+    --signing-key "${late[2]}" "$work/tree-behind" >"$work/said" 2>&1 || bad "build failed: $(cat "$work/said")"
+grep -qF "Leaving reqly 1.0.0-1 for amd64 out of stable: its keyring trusts the subkey ${late[1]} to sign," \
+    "$work/said" || bad "build said: $(cat "$work/said")"
+[[ $(packages "$work/tree-behind" stable amd64) == 1.0.1-1 ]] ||
+    bad "stable has $(packages "$work/tree-behind" stable amd64)"
+rm -rf "$work/tree-behind"
+ok "once the revoking keyring is newer, the run goes on, and leaves the older .deb out"
+
+# A .deb whose reqly-archive-keyring.time isn't its keyring's time and sum, or that has none: its
+# postinst would fail, so it's left out, and stops the run as a suite's newest. More after the sum,
+# on its line or after it, is left for a later version, as postinst reads only the first two fields.
+copyOf "$A" "$work/odd"
+odd() {
+    local arch
+    for arch in amd64 arm64; do
+        fakeDeb "$2" "$arch" "$work/keyring.pgp" "$work/odd/$1/reqly-${1#linux-v}-$arch.deb" '' "$3"
+    done
+    (cd "$work/odd/$1" && sha256sum reqly-*.deb >SHA256SUMS)
+}
+odd linux-v1.0.0 1.0.0-1 "$(stampOf "$work/other.pgp")"
+odd linux-v1.0.1 1.0.1-1 "$(stampOf "$work/keyring.pgp") 1.0.1-1"$'\n'"more"
+build --folder "$work/odd" "$work/tree-odd" >"$work/said" 2>&1 || bad "build failed: $(cat "$work/said")"
+grep -qF "Leaving reqly 1.0.0-1 for amd64 out of stable: its reqly-archive-keyring.time isn't its keyring's time" \
+    "$work/said" || bad "build said: $(cat "$work/said")"
+[[ $(packages "$work/tree-odd" stable arm64) == '1.1.0-1 1.0.1-1' ]] ||
+    bad "stable has $(packages "$work/tree-odd" stable arm64)"
+[[ $(poolOf "$work/tree-odd") != *reqly_1.0.0-1_* ]] || bad "The pool has $(poolOf "$work/tree-odd")"
+rm -rf "$work/tree-odd"
+ok "an older .deb whose .time is another keyring's is left out, and one with more after its sum is served"
+odd linux-v1.1.0 1.1.0-1 none
+refuses "a suite's newest .deb with no .time" "its reqly-archive-keyring.time isn't its keyring's time and sum" \
+    build --folder "$work/odd" "$work/out"
 
 mkdir -p "$work/full" && touch "$work/full/file"
 refuses "an out-dir that isn't empty" "isn't empty" build --folder "$A" "$work/full"

@@ -12,11 +12,15 @@
 # secret key in it, and one with more than one main key, a main key that can sign, or no subkey
 # that can sign today, are refused. Beside it, in reqly-archive-keyring.time, goes how new it is:
 # the newest time on any key, subkey or signature in it, a revocation and a new subkey's binding
-# signature too, so a new subkey or a revocation raises it with nothing to remember, as seconds
-# since 1970, and the keyring's sha256 sum. postinst copies the keyring only when it's at least as
-# new as the one it copied before, so a keyring with a time in the future, as from a computer
-# whose clock was ahead, is refused: it would keep every later one out. A subkey taken out of the
-# keyring without a revocation doesn't raise it, so to stop apt trusting one, revoke it.
+# signature too, as seconds since 1970, and the keyring's sha256 sum. postinst copies the keyring
+# only when it's at least as new as the one it copied before, so a keyring with a time in the
+# future, as from a computer whose clock was ahead, is refused: it would keep every later one out.
+# A new subkey or a revocation raises the time only when it's newer than all the keyring had, so
+# make it on a computer whose clock is right: one made with a clock behind leaves the time as it
+# was, and an older package installed by hand would then bring the older keyring back, which
+# apt-repository.sh stops by refusing two packages whose keyrings have other bytes and the same
+# time. A subkey taken out of the keyring without a revocation doesn't raise it, so to stop apt
+# trusting one, revoke it.
 # <out-dir> gets reqly_<version>_<arch>.deb, and beside it reqly_<version>_<arch>.debug, the
 # program's debug information, which the package leaves out: keep it to read crash reports from
 # this build, which name its build ID.

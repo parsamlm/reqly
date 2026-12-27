@@ -633,12 +633,17 @@ jobs:
           bash linux/scripts/check-apt-repository.sh ${{ matrix.system.verifier }}
 
       # With a repository apt-repository.sh builds from this package and a copy one version higher,
-      # both repacked with a throwaway key the step makes, which signs it: the package's source and
-      # key on a fresh install, the opt-out, a source you wrote, a source you deleted, remove and
-      # purge, apt-get update through the package's own Signed-By, and an upgrade through apt. Most
-      # cases install it without add_repository=no, so it writes its source for apt.reqly.net, but it
-      # never reaches https://apt.reqly.net: the script says how. Its apt-get update reads only the
-      # cases' own sources, so it needs neither Ubuntu's nor Debian's archive.
+      # repacked with a throwaway key the step makes, which signs it, the higher copy with a newer
+      # keyring that has a second subkey, and a second repository only that subkey signs: the
+      # package's source and key on a fresh install, the opt-out, a source you wrote, a source you
+      # deleted, remove and purge, apt-get update through the package's own Signed-By, and an
+      # upgrade through apt, which brings the newer key. Then that an older package installed by
+      # hand leaves the newer key, so apt still reads the second repository, and does after a purge
+      # that kept the key for a source you wrote too; a key that's missing or changed by other hands;
+      # a keyring as new as the one noted, with other bytes; and a package whose keyring's time and
+      # sum are damaged. Most cases install it without add_repository=no, so it writes its source for
+      # apt.reqly.net, but it never reaches https://apt.reqly.net: the script says how. Its apt-get
+      # update reads only the cases' own sources, so it needs neither Ubuntu's nor Debian's archive.
       - name: Check what the package does to apt
         run: bash linux/scripts/check-package-apt.sh package --verifier ${{ matrix.system.verifier }}
 

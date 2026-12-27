@@ -26,18 +26,23 @@
 # match its sum, its Package must be reqly, its Version the tag's, and its Architecture the one its
 # name says. Its keyring, which postinst copies into place, must be one package.sh takes, as
 # --keyring is below, and hold the signing subkey, which must not end within 14 days by its own
-# copy of the keys, or a computer that installs it couldn't read the repository. Nor may it trust
-# a subkey to sign that --keyring has revoked, as after a leak, or let end, or that it trusts for
-# longer than --keyring does, or a computer that installs it would trust that subkey again. An
-# older version whose keyring won't do is left out of the indexes and the pool, with a warning, so
-# the tree doesn't serve it at all, and a suite's newest for an architecture stops the run. So does
-# a .deb whose pool file in --previous has other bytes, since apt would then refuse it. With
-# --github, build also asks gh attestation verify for each .deb it takes: GitHub's attestation must
-# say that the repository's .github/workflows/linux-release.yml built it, for the release's tag, on
-# one of GitHub's own runners, or the run stops. So a release that anything else published, such
-# as another workflow with the repository's token, never gets signed. That needs GitHub's own gh,
-# from https://cli.github.com: Ubuntu's and Debian's own, 2.45 and 2.46, have no gh attestation.
-# Before it downloads anything, build checks that gh attestation verify has --signer-workflow,
+# copy of the keys, or a computer that installs it couldn't read the repository. Nor may it trust a
+# subkey to sign that --keyring has revoked, as after a leak, or let end, or that it trusts for
+# longer than --keyring does, or a computer that installs it would trust that subkey again. Beside
+# it, reqly-archive-keyring.time must hold its time and sum as package.sh writes them, or its
+# postinst would fail. An older version whose keyring won't do is left out of the indexes and the
+# pool, with a warning, so the tree doesn't serve it at all, and a suite's newest for an
+# architecture stops the run. So does a .deb whose pool file in --previous has other bytes, since
+# apt would then refuse it, and two .debs whose keyrings have other bytes but the same time, as
+# when the newer one's revocation or subkey was made on a computer whose clock was behind: postinst
+# copies a keyring as new as the one it noted, so either installed by hand over the other would
+# bring its keyring back, and trust again what the other revoked. With --github, build also asks gh
+# attestation verify for each .deb it takes: GitHub's attestation must say that the repository's
+# .github/workflows/linux-release.yml built it, for the release's tag, on one of GitHub's own
+# runners, or the run stops. So a release that anything else published, such as another workflow
+# with the repository's token, never gets signed. That needs GitHub's own gh, from
+# https://cli.github.com: Ubuntu's and Debian's own, 2.45 and 2.46, have no gh attestation. Before
+# it downloads anything, build checks that gh attestation verify has --signer-workflow,
 # --source-ref and --deny-self-hosted-runners, and stops, saying so, when it hasn't. --github-json
 # and --folder take a release's files as they are: they're for checks, and for a tree built from
 # files you've checked yourself.
@@ -327,6 +332,16 @@ keyringProblem() {
         fi
     fi
 }
+# A keyring's time and sum, as package.sh writes them beside the keyring a package carries: the
+# newest time on any key, subkey or signature in it, on the line gpg gives after each one's packet.
+stampOfKeyring() {
+    local newest
+    newest=$(gpg --homedir "$readHome" --batch --list-packets "$1" 2>/dev/null | awk '
+        /^:(public (sub )?key|signature) packet:/ {
+            getline; if (match($0, /created [0-9]+/)) print substr($0, RSTART + 8, RLENGTH - 8) }' |
+        sort -n | tail -n 1)
+    printf '%s %s\n' "$newest" "$(sha256sum <"$1" | cut -d ' ' -f 1)"
+}
 checkKeyring() {
     local problem
     problem=$(keyringProblem "$1" "$1")
@@ -491,11 +506,12 @@ releaseFiles() {
 
 # Checks a release's files, and puts in the pool each .deb whose keyring will do. Adds a line to
 # debsOf for each .deb, its tag and its architecture, with what's wrong with its keyring in issueOf,
-# and soonOf, as checkCarried says.
+# and soonOf, as checkCarried says, and its keyring's time and sum in stampOf, when its
+# reqly-archive-keyring.time has them, as postinst reads it: the first line's first two fields.
 debsOf=()
-declare -A issueOf=() soonOf=()
+declare -A issueOf=() soonOf=() stampOf=()
 takeRelease() {
-    local tag=$1 dir=$2 version debian line hash name arch deb fields poolName prior names= issue soon
+    local tag=$1 dir=$2 version debian line hash name arch deb fields poolName prior names= issue soon stamp
     version=$(appVersion "$tag")
     debian=$(debianVersion "$tag")
     [[ -f $dir/SHA256SUMS ]] || fail "The release $tag has no SHA256SUMS."
@@ -526,10 +542,21 @@ takeRelease() {
             fail "$poolName in $previous has other bytes than the release $tag's $name." \
                 "apt has its old sums, and would refuse it: a release's files mustn't change."
         fi
-        # The keyring it carries, which postinst copies into place.
+        # The keyring it carries, which postinst copies into place, and the time and sum beside it.
+        stamp=
         if dpkg-deb --fsys-tarfile "$deb" | tar -xOf - ./usr/share/reqly/reqly-archive-keyring.pgp \
             >"$scratch/carried.pgp" 2>/dev/null; then
             checkCarried "$scratch/carried.pgp"
+            stamp=$(dpkg-deb --fsys-tarfile "$deb" |
+                tar -xOf - ./usr/share/reqly/reqly-archive-keyring.time 2>/dev/null |
+                LC_ALL=C sed -n '1s/^\(0\|[1-9][0-9]\{0,11\}\) \([0-9a-f]\{64\}\)\( .*\)\{0,1\}$/\1 \2/p') || stamp=
+            if [[ $stamp != "$(stampOfKeyring "$scratch/carried.pgp")" ]]; then
+                stamp=
+                if [[ -z $issue ]]; then
+                    issue="its reqly-archive-keyring.time isn't its keyring's time and sum as package.sh writes"
+                    issue+=" them, so its postinst would fail." soon=
+                fi
+            fi
         else
             issue="it has no /usr/share/reqly/reqly-archive-keyring.pgp." soon=
         fi
@@ -539,6 +566,7 @@ takeRelease() {
         debsOf+=("$tag $arch")
         issueOf["$tag $arch"]=$issue
         soonOf["$tag $arch"]=$soon
+        stampOf["$tag $arch"]=$stamp
     done <"$dir/SHA256SUMS"
     [[ -n $names ]] || fail "The release $tag's SHA256SUMS names no .deb."
     # Every release and beta has both. Only CI's versions may have one.
@@ -548,6 +576,29 @@ takeRelease() {
                 fail "The release $tag's SHA256SUMS doesn't name reqly-$version-$arch.deb, which every release has."
         done
     fi
+}
+
+# Two .debs whose keyrings have other bytes but the same time, those left out too, since every
+# release stays on its page: postinst copies a keyring as new as the one it noted, so installing
+# either by hand over the other brings its keyring back, and trusts again what the other revoked.
+checkTimes() {
+    local entry time sum other
+    local -A whose=()
+    for entry in "${debsOf[@]+"${debsOf[@]}"}"; do
+        [[ -n ${stampOf[$entry]} ]] || continue
+        read -r time sum <<<"${stampOf[$entry]}"
+        other=${whose[$time]:-}
+        if [[ -z $other ]]; then
+            whose[$time]=$entry
+        elif [[ ${stampOf[$other]#* } != "$sum" ]]; then
+            fail "reqly $(debianVersion "${other% *}") for ${other#* } and reqly $(debianVersion "${entry% *}") for" \
+                "${entry#* } carry keyrings with other bytes but the same time, $(date -u -d "@$time" '+%F %T'):" \
+                "postinst copies a keyring as new as the one it noted, so either installed by hand over the" \
+                "other would bring its keyring back. Make the newer version's keyring again, with its revocation" \
+                "or subkey made on a computer whose clock is right, so it's newer than all the other keyring had," \
+                "make the release that carries it now a draft, and release again with the new keyring."
+        fi
+    done
 }
 
 # --- Writing the tree -----------------------------------------------------------------------------
@@ -864,6 +915,7 @@ case $command in
             releaseFiles "$tag"
             takeRelease "$tag" "$dir"
         done
+        checkTimes
         writeIndexes
         checkNotBack
         writeReleases
