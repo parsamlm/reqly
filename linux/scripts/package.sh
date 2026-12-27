@@ -10,9 +10,16 @@
 # program's. <keyring> is the apt repository's public key, as a binary OpenPGP keyring, which the
 # package carries as /usr/share/reqly/reqly-archive-keyring.pgp; armored text, a keyring with a
 # secret key in it, and one with more than one main key, a main key that can sign, or no subkey
-# that can sign today, are refused. <out-dir> gets reqly_<version>_<arch>.deb, and beside it
-# reqly_<version>_<arch>.debug, the program's debug information, which the package leaves out: keep
-# it to read crash reports from this build, which name its build ID.
+# that can sign today, are refused. Beside it, in reqly-archive-keyring.time, goes how new it is:
+# the newest time on any key, subkey or signature in it, a revocation and a new subkey's binding
+# signature too, so a new subkey or a revocation raises it with nothing to remember, as seconds
+# since 1970, and the keyring's sha256 sum. postinst copies the keyring only when it's at least as
+# new as the one it copied before, so a keyring with a time in the future, as from a computer
+# whose clock was ahead, is refused: it would keep every later one out. A subkey taken out of the
+# keyring without a revocation doesn't raise it, so to stop apt trusting one, revoke it.
+# <out-dir> gets reqly_<version>_<arch>.deb, and beside it reqly_<version>_<arch>.debug, the
+# program's debug information, which the package leaves out: keep it to read crash reports from
+# this build, which name its build ID.
 # It lays out the files with their modes, 0755 for programs and folders and 0644 for the rest,
 # splits off the program's debug information and keeps its function names, so reports name
 # functions, adds the toolchain's swift-backtrace-static as swift-backtrace beside it, takes out
@@ -124,6 +131,17 @@ gpg --export <fingerprint> > reqly-archive-keyring.pgp"
 ((signs == 0)) || fail "$keyring's main key can sign. Reqly's main key only certifies, and its subkey signs."
 ((signers > 0)) || fail "$keyring has no subkey that can sign: Reqly's main key only certifies, and its" \
     "subkey signs. A subkey for encryption alone, or one that has expired or been revoked, doesn't count."
+# How new it is: the newest time on any key, subkey or signature in it, which gpg says on the line
+# after each key's or signature's packet, revocations and binding signatures among them.
+newest=$(awk '/^:(public (sub )?key|signature) packet:/ {
+        getline; if (match($0, /created [0-9]+/)) print substr($0, RSTART + 8, RLENGTH - 8) }' <<<"$packets" |
+    sort -n | tail -n 1)
+[[ $newest =~ ^[1-9][0-9]{0,11}$ ]] || fail "gpg doesn't say when $keyring's keys and signatures were made."
+((newest <= $(date +%s) + 86400)) ||
+    fail "$keyring has a key or signature made on $(date -u -d "@$newest" +%F), in the future. postinst" \
+        "copies a keyring only when it's at least as new as the one it copied before, so this one would keep" \
+        "every later keyring out. Make it again on a computer whose clock is right."
+printf '%s %s\n' "$newest" "$(sha256sum <"$keyring" | cut -d ' ' -f 1)" >"$tmp/keyring.time"
 
 # The toolchain is the Swift and ICU whose licenses the list has, and so is the program. This comes
 # before the slow steps.
@@ -182,6 +200,7 @@ put 0644 "$packaging/icons/hicolor/symbolic/apps/$appID-symbolic.svg" \
     "usr/share/icons/hicolor/symbolic/apps/$appID-symbolic.svg"
 put 0644 "$packaging/$appID.metainfo.xml" "usr/share/metainfo/$appID.metainfo.xml"
 put 0644 "$keyring" usr/share/reqly/reqly-archive-keyring.pgp
+put 0644 "$tmp/keyring.time" usr/share/reqly/reqly-archive-keyring.time
 put 0644 "$packaging/acknowledgements.json" usr/share/reqly/acknowledgements.json
 put 0644 "$packaging/copyright" usr/share/doc/reqly/copyright
 put 0644 "$packaging/lintian-overrides" usr/share/lintian/overrides/reqly
@@ -300,3 +319,4 @@ echo "$out/$deb: $(stat -c %s "$out/$deb" | megabytes), $(( size / 1024 )) MiB i
 build=$(readelf -n "$lib/reqly" | sed -n 's/.*Build ID: //p')
 echo "$out/$debug: $(stat -c %s "$out/$debug" | megabytes), for build ID $build"
 echo "Swift $swift and ICU $icu, as the licenses list has them; no RUNPATH; $appID"
+echo "Its keyring's newest key or signature: $(date -u -d "@$newest" '+%F %T') UTC, $newest"

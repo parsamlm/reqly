@@ -4,10 +4,36 @@
 # a source, so apt keeps Reqly up to date with the rest of the system. linux/scripts/package.sh
 # packs it, with the package's suite, stable for a release and beta for a beta, in place of
 # @SUITE@, and its architecture in place of @ARCH@.
-#   postinst configure [<version>]  copies the key from /usr/share/reqly, every time, so a new
-#                                   subkey reaches every copy, and adds the source, as below
+#   postinst configure [<version>]  copies the key from /usr/share/reqly when it's at least as new
+#                                   as the one it put there before, so a new subkey reaches every
+#                                   copy, and adds the source, as below
 #   postinst abort-upgrade|abort-remove|abort-deconfigure ...
 #                                   does nothing: the key and the source stay as they were
+# The key is /usr/share/keyrings/reqly-archive-keyring.pgp. Beside the keyring the package carries,
+# package.sh writes how new it is, in reqly-archive-keyring.time: the newest time on any key,
+# subkey or signature in it, so a new subkey or a revocation raises it, and the keyring's sha256
+# sum, without which postinst fails. Each time postinst copies a keyring, it notes that line in
+# /var/lib/reqly/keyring, and it copies only when the carried keyring is at least as new as the one
+# it noted. So an upgrade always brings a newer key, and an older package installed by hand never
+# brings back a key or subkey that a newer keyring dropped or revoked. postinst can't count on gpg
+# to read a keyring, so it goes by the note:
+# - A key with the carried keyring's bytes is the carried keyring, so postinst notes it, if it
+#   hasn't: one it copied just before it stopped, or one put there by hand.
+# - A missing key is put back, unless the one noted is newer than the carried one: putting back
+#   an older one would trust again what the newer one dropped or revoked. So it stays missing,
+#   and apt can't read Reqly's source, until a newer package puts it back, which postinst says.
+# - A key that isn't the one noted, with other bytes, a link or anything but a file, has been
+#   changed by other hands, as by the install page's steps, which use the same file. postinst
+#   can't tell how new it is, so it leaves it as they left it, unless the carried keyring is newer
+#   than the one it noted: so the same package installed again leaves a key they put there, which
+#   may be newer than any Reqly put there, and an upgrade still always brings a newer key. postinst
+#   never follows a link there: when it copies, the link is replaced by a file.
+# - With no note it can read, as after a purge that kept the key for a source of yours, since
+#   purge takes /var/lib/reqly out, or with /var/lib/reqly deleted, or a note that's a link or holds
+#   anything but that one line, postinst copies the carried keyring, as on a first install. Leaving
+#   the key there instead could leave an older one for good, since no later package could tell how
+#   new it is either. A first install from an old release's link gets that release's key, so
+#   install the newest.
 # The source is /etc/apt/sources.list.d/reqly.sources. It's added only when /etc/default/reqly
 # doesn't say add_repository=no, Reqly hasn't added it before, which repository_added=yes there
 # says, so a source you deleted stays deleted, and no other source names apt.reqly.net, since two
@@ -37,7 +63,9 @@ export PATH
 suite=@SUITE@
 arch=@ARCH@
 carried=/usr/share/reqly/reqly-archive-keyring.pgp
+carriedTime=/usr/share/reqly/reqly-archive-keyring.time
 keyring=/usr/share/keyrings/reqly-archive-keyring.pgp
+copied=/var/lib/reqly/keyring
 source=/etc/apt/sources.list.d/reqly.sources
 settings=/etc/default/reqly
 noted=/var/lib/reqly/codename
@@ -178,13 +206,72 @@ named() {
     return 1
 }
 
-# Files are written beside where they go, then moved into place, so apt never reads half of one.
-trap 'rm -f "$keyring.new" "$source.new" "$noted.new"' EXIT
+# A keyring's sha256 sum.
+sumOf() {
+    sum=$(sha256sum <"$1") || return 1
+    echo "${sum%% *}"
+}
 
-mkdir -p /usr/share/keyrings
-cp "$carried" "$keyring.new"
-chmod 0644 "$keyring.new"
-mv -f "$keyring.new" "$keyring"
+# A keyring's time and sum, as package.sh writes them and postinst notes what it copied: one line,
+# seconds since 1970 and the sum, or nothing when the file is a link, or holds anything else.
+stamp() {
+    { [ -f "$1" ] && [ ! -L "$1" ]; } || return 0
+    [ "$(LC_ALL=C sed -n '$=' "$1")" = 1 ] || return 0
+    LC_ALL=C sed -n '/^\(0\|[1-9][0-9]\{0,11\}\) [0-9a-f]\{64\}$/p' "$1"
+}
+
+# Notes the carried keyring as the one copied, which a later package reads.
+noteKey() {
+    mkdir -p "${copied%/*}"
+    rm -f "$copied.new"
+    echo "$carriedStamp" >"$copied.new"
+    chmod 0644 "$copied.new"
+    mv -fT "$copied.new" "$copied"
+}
+
+# Copies the carried keyring into place, then notes it. If postinst stops between the two, the
+# next run of the same package finds the keyring's bytes its own, and notes it then.
+copyKey() {
+    mkdir -p "${keyring%/*}"
+    rm -f "$keyring.new"
+    cp "$carried" "$keyring.new"
+    chmod 0644 "$keyring.new"
+    mv -fT "$keyring.new" "$keyring"
+    noteKey
+}
+
+# Files are written beside where they go, then moved into place, so apt never reads half of one.
+trap 'rm -f "$keyring.new" "$copied.new" "$source.new" "$noted.new"' EXIT
+
+carriedStamp=$(stamp "$carriedTime")
+carriedSum=$(sumOf "$carried")
+if [ "${carriedStamp#* }" != "$carriedSum" ]; then
+    echo "reqly's package is damaged: $carriedTime isn't the time and sum of $carried." >&2
+    exit 1
+fi
+keyTime=${carriedStamp%% *}
+copiedStamp=$(stamp "$copied")
+installedSum=
+if [ -f "$keyring" ] && [ ! -L "$keyring" ]; then
+    installedSum=$(sumOf "$keyring")
+fi
+if [ "$installedSum" = "$carriedSum" ]; then
+    [ "$copiedStamp" = "$carriedStamp" ] || noteKey
+elif [ ! -e "$keyring" ] && [ ! -L "$keyring" ]; then
+    if [ -n "$copiedStamp" ] && [ "$keyTime" -lt "${copiedStamp%% *}" ]; then
+        echo "reqly: Reqly's apt key, $keyring, is missing. This package's key is older than the one" \
+            "Reqly put there before, so it stays missing, and apt can't read Reqly's source, until a" \
+            "newer Reqly package puts it back." >&2
+    else
+        copyKey
+    fi
+elif [ -z "$copiedStamp" ]; then
+    copyKey
+elif [ "$installedSum" = "${copiedStamp#* }" ]; then
+    [ "$keyTime" -lt "${copiedStamp%% *}" ] || copyKey
+elif [ "$keyTime" -gt "${copiedStamp%% *}" ]; then
+    copyKey
+fi
 
 # A system without apt has nowhere to add it.
 [ -d /etc/apt/sources.list.d ] || exit 0

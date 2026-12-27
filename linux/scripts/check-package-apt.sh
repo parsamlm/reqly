@@ -4,25 +4,42 @@
 #   linux/scripts/check-package-apt.sh <package-folder> --verifier gpgv|sqv [<case>...]
 # <package-folder> is what the release-build job keeps: reqly_<version>_<arch>.deb, with a CI
 # version such as 1.0.0~~ci42-1. The keyring it carries is a throwaway key's whose secret half
-# went as soon as it was made, so nothing can sign for it. So first it makes a throwaway key of
-# its own, shaped like the real one, and repacks the package with that key's keyring, as it is and
-# one version higher, 1.0.0~~ci42.1-1. It builds a repository from both with apt-repository.sh,
-# signed with that key, and checks that apt reads it through a file: source, with --verifier: gpgv
-# on Ubuntu, sqv on Debian 13. Then the cases, each from a system without Reqly, all of them
-# unless some are named:
+# went as soon as it was made, so nothing can sign for it, and beside it, the time and sum
+# package.sh wrote for it, which must be its own. So first it makes a throwaway key of its own,
+# shaped like the real one, as if on 2025-01-01, and repacks the package with that key's keyring,
+# as it is, and one version higher, 1.0.0~~ci42.1-1, with a second subkey made as if on 2026-01-01,
+# as the real key's next one is shipped, each with the time and sum package.sh would write. It
+# builds a repository from both with apt-repository.sh, signed with the first subkey, and another
+# with the higher one alone, signed only with the second, which only the newer keyring reads, and
+# checks that apt reads each through a file: source, with --verifier: gpgv on Ubuntu, sqv on
+# Debian 13. Then the cases, each from a system without Reqly, all of them unless some are named:
 #   opt-out      with add_repository=no in /etc/default/reqly, installs the package from the
 #                repository, as a source of the job's own, and upgrades it through apt: no source
-#                is written, the key is, and purge takes the key out and leaves the file as it was
-#   adds         installs the package: the source is Reqly's, line by line, with the key,
-#                /etc/default/reqly and the system's release noted in /var/lib/reqly; configuring
-#                again changes nothing. With its URIs line pointed
-#                at the repository, apt-get update reads it through the package's own Signed-By,
-#                and apt upgrades to the next version, which replaces an older key, and leaves the
-#                changed file. remove keeps it all, and apt-get update still works; apt-get install
-#                reqly brings it back; purge leaves nothing
+#                is written, the key is, and noted, and purge takes the key out and leaves the file
+#                as it was
+#   adds         installs the package: the source is Reqly's, line by line, with the key and the
+#                keyring it copied noted in /var/lib/reqly, /etc/default/reqly and the system's
+#                release noted; configuring again changes nothing. With its URIs line pointed at the
+#                repository, apt-get update reads it through the package's own Signed-By, and apt
+#                upgrades to the next version, which brings its newer key, and leaves the changed
+#                file. remove keeps it all, and apt-get update still works; apt-get install reqly
+#                brings it back; purge leaves nothing
+#   upgrade      the package by hand, then the next version through apt, which brings the newer
+#                keyring: apt reads the repository only its second subkey signs then, and not before
+#   downgrade    the next version by hand, then the package by hand, which leaves the newer keyring
+#                and its note, so apt-get update still reads the repository only its second subkey
+#                signs
+#   key-missing  a key you deleted is put back by the same version and by a newer one, which puts
+#                back its own; an older version leaves it missing, as its keyring is older than the
+#                one noted, and says so, and the newer one then puts it back
+#   key-changed  a key changed by other hands, another keyring or a link to one, stays as they left
+#                it when the same version or an older one is installed, and a newer version puts
+#                its own in its place, a file in place of the link, never through it; a key with
+#                the carried keyring's bytes is noted as the package's; and with no note, or one
+#                postinst can't read, the carried keyring is copied, as on a first install
 #   deleted      over a source exactly as a release's package wrote it, a beta's writes its own;
-#                once you delete it, the next version doesn't add it again, and replaces an older
-#                key
+#                once you delete it, the next version doesn't add it again, and replaces a key
+#                changed by other hands with its newer one
 #   interrupted  over a source exactly as Reqly writes it, with no /etc/default/reqly, or an empty
 #                one, as a postinst that stopped between the two leaves them, the package says it
 #                added the source, so once you delete it, the next version doesn't add it again
@@ -71,7 +88,8 @@ fail() {
 [[ $# -ge 3 && $2 == --verifier && ($3 == gpgv || $3 == sqv) ]] || usage
 package=$(cd "$1" && pwd) verifier=$3
 shift 3
-all=(opt-out adds deleted interrupted settings spellings switched-off by-hand arguments)
+all=(opt-out adds upgrade downgrade key-missing key-changed deleted interrupted settings spellings switched-off
+    by-hand arguments)
 cases=("$@")
 ((${#cases[@]})) || cases=("${all[@]}")
 for name in "${cases[@]}"; do
@@ -98,6 +116,9 @@ next=$app~~ci$run.1-1
 source=/etc/apt/sources.list.d/reqly.sources
 settings=/etc/default/reqly
 installed=/usr/share/keyrings/reqly-archive-keyring.pgp
+# What postinst notes it copied, and the time and sum of the keyring the package carries beside it.
+copied=/var/lib/reqly/keyring
+carriedTime=./usr/share/reqly/reqly-archive-keyring.time
 # The job's own source for the repository, and sources and settings written by hand.
 ours=/etc/apt/sources.list.d/ci-repository.sources
 byHand=/etc/apt/sources.list.d/ci-by-hand.list
@@ -105,6 +126,7 @@ byHandSources=/etc/apt/sources.list.d/ci-by-hand.sources
 list=/etc/apt/sources.list
 elsewhere=/etc/ci-settings
 linked=/etc/ci-sources
+keyrings=/etc/ci-keyrings
 noted=/var/lib/reqly/codename
 guard=/etc/apt/apt.conf.d/00ci-closed-host
 postinst=/var/lib/dpkg/info/reqly.postinst
@@ -150,8 +172,8 @@ restoreRelease() {
     cp -a "$work/os-release" /etc/os-release
     releaseWas=
 }
-trap 'restoreList; restoreRelease; rm -rf "$work" "$guard" "$ours" "$byHand" "$byHandSources" "$elsewhere" "$linked"' \
-    EXIT
+trap 'restoreList; restoreRelease
+    rm -rf "$work" "$guard" "$ours" "$byHand" "$byHandSources" "$elsewhere" "$linked" "$keyrings"' EXIT
 cat >"$guard" <<'EOF'
 // check-package-apt.sh's: nothing for apt.reqly.net leaves this computer while it runs.
 Acquire::http::Proxy::apt.reqly.net "http://127.0.0.1:9/";
@@ -179,6 +201,17 @@ update() {
     done
     run apt-get -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts="$parts" -o APT::Get::List-Cleanup=0 \
         update --error-on=any
+}
+# apt-get update, as above, which must fail, as when the key can't read the repository.
+updateFails() {
+    if (update) >/dev/null 2>&1; then
+        fail "apt-get update read the repository: $1."
+    fi
+}
+# The package's source, pointed at one of the job's repositories, and so no longer as Reqly wrote it.
+pointAt() {
+    sed -i "s|^URIs: .*\$|URIs: file:$1|" "$source"
+    [[ $(grep -c "^URIs: file:$1\$" "$source") == 1 ]] || fail "The source's URIs line didn't change."
 }
 # The source and the settings as postinst writes them.
 written() {
@@ -243,7 +276,7 @@ state() {
         echo "no $1"
     fi
 }
-snapshot() { state "$source" && state "$installed" && state "$settings" && state "$noted"; }
+snapshot() { state "$source" && state "$installed" && state "$settings" && state "$noted" && state "$copied"; }
 # That a file holds what's on standard input, and is root's, with mode 0644.
 holds() {
     [[ -f $1 && ! -L $1 ]] || fail "$1 isn't there: $2."
@@ -253,8 +286,12 @@ holds() {
 gone() {
     [[ ! -e $1 && ! -L $1 ]] || fail "$1 is there: $2."
 }
-keyIn() {
-    holds "$installed" "$1" <"$keyring"
+# That the key is this keyring, and that postinst noted it, with its time and sum.
+keyIs() {
+    holds "$installed" "$2" <"$1"
+}
+noteIs() {
+    holds "$copied" "$2" <<<"$(stampOf "$1")"
 }
 is() {
     local said
@@ -293,41 +330,78 @@ madison() {
 # --- The repository -------------------------------------------------------------------------------
 
 started=$(date +%s)
-# The job's key: a main key that only certifies, and a signing subkey, as the real one has.
+# How new a keyring is, as package.sh works it out: the newest time on any key, subkey or
+# signature in it, on the line gpg gives after each one's packet. With its sum, that's the line
+# package.sh writes beside the keyring it carries, and postinst notes when it copies it.
+newestOf() {
+    gpg --batch --list-packets "$1" 2>/dev/null | awk '/^:(public (sub )?key|signature) packet:/ {
+        getline; if (match($0, /created [0-9]+/)) print substr($0, RSTART + 8, RLENGTH - 8) }' | sort -n | tail -n 1
+}
+stampOf() {
+    echo "$(newestOf "$1") $(sha256sum <"$1" | cut -d ' ' -f 1)"
+}
+# A keyring's subkeys that can sign, in the order they were added.
+signers() {
+    gpg --batch --with-colons --fixed-list-mode --show-keys "$1" 2>/dev/null | awk -F: '
+        $1 == "sub" { want = ($12 ~ /s/); next }
+        want && $1 == "fpr" { print $10; want = 0 }'
+}
+# The job's key: a main key that only certifies, and a signing subkey, as the real one has, made as
+# if on 2025-01-01. Then a second signing subkey, as if on 2026-01-01, as the real key's next one is
+# added and shipped ahead: the next version's keyring, newer, has both.
 export GNUPGHOME=$work/gnupg
 install -d -m 0700 "$GNUPGHOME"
 gpg=(gpg --batch --pinentry-mode loopback --passphrase '')
-run "${gpg[@]}" --quick-gen-key 'Reqly CI throwaway key <ci@reqly.invalid>' ed25519 cert never
+first=20250101T000000 second=20260101T000000
+run "${gpg[@]}" --faked-system-time "$first!" --quick-gen-key 'Reqly CI throwaway key <ci@reqly.invalid>' \
+    ed25519 cert never
 main=$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10; exit }')
-run "${gpg[@]}" --quick-add-key "$main" ed25519 sign never
+run "${gpg[@]}" --faked-system-time "$first!" --quick-add-key "$main" ed25519 sign never
 keyring=$work/keyring.pgp
 gpg --batch --export >"$keyring"
-subkey=$(gpg --batch --with-colons --fixed-list-mode --show-keys "$keyring" 2>/dev/null | awk -F: '
-    $1 == "sub" && $12 ~ /s/ && !found { want = 1; next }
-    want && $1 == "fpr" { print $10; want = 0; found = 1 }')
-[[ -n $subkey ]] || fail "The job's keyring has no signing subkey."
-# The keyring CI's package carries: one an older version might have, which an upgrade replaces.
+run "${gpg[@]}" --faked-system-time "$second!" --quick-add-key "$main" ed25519 sign never
+newer=$work/newer-keyring.pgp
+gpg --batch --export >"$newer"
+mapfile -t subkeys < <(signers "$newer")
+[[ ${#subkeys[@]} -eq 2 && $(signers "$keyring") == "${subkeys[0]}" ]] ||
+    fail "The job's keyrings don't have the signing subkeys they should: $(signers "$newer" | tr '\n' ' ')"
+subkey=${subkeys[0]} nextSubkey=${subkeys[1]}
+[[ $(newestOf "$keyring") == "$(date -u -d 2025-01-01 +%s)" ]] &&
+    [[ $(newestOf "$newer") == "$(date -u -d 2026-01-01 +%s)" ]] ||
+    fail "The job's keyrings are as new as $(newestOf "$keyring") and $(newestOf "$newer")," \
+        "not 2025-01-01's and 2026-01-01's."
+# The keyring CI's package carries: other hands might put one like it in the key's place. Beside it
+# is the line package.sh wrote, which must be its time and sum.
 older=$work/older-keyring.pgp
 dpkg-deb --fsys-tarfile "$artifact" | tar -xOf - ./usr/share/reqly/reqly-archive-keyring.pgp >"$older"
 ! cmp -s "$older" "$keyring" || fail "CI's package carries the job's keyring."
-# The package as CI built it, with the job's keyring in place of its own and a version, packed
-# quickly, with its md5sums.
+said=$(dpkg-deb --fsys-tarfile "$artifact" | tar -xOf - "$carriedTime" 2>/dev/null || true)
+[[ $said == "$(stampOf "$older")" ]] ||
+    fail "CI's package says its keyring's time and sum are \"$said\", not $(stampOf "$older")."
+# The package as CI built it, with one of the job's keyrings in place of its own, with its time and
+# sum beside it, and a version, packed quickly, with its md5sums.
 repack() {
-    local tree=$work/repack sum
+    local tree=$work/repack file sum
     rm -rf "$tree"
     dpkg-deb -R "$artifact" "$tree"
-    install -m 0644 "$keyring" "$tree/usr/share/reqly/reqly-archive-keyring.pgp"
+    install -m 0644 "$3" "$tree/usr/share/reqly/reqly-archive-keyring.pgp"
+    stampOf "$3" >"$tree/$carriedTime"
     sed -i "s/^Version: .*/Version: $1/" "$tree/DEBIAN/control"
-    sum=$(cd "$tree" && md5sum usr/share/reqly/reqly-archive-keyring.pgp)
-    sed -i "s|^[0-9a-f]\{32\}  usr/share/reqly/reqly-archive-keyring.pgp\$|$sum|" "$tree/DEBIAN/md5sums"
+    for file in usr/share/reqly/reqly-archive-keyring.pgp "${carriedTime#./}"; do
+        grep -q "^[0-9a-f]\{32\}  $file\$" "$tree/DEBIAN/md5sums" || fail "CI's package's md5sums doesn't list $file."
+        sum=$(cd "$tree" && md5sum "$file")
+        sed -i "s|^[0-9a-f]\{32\}  $file\$|$sum|" "$tree/DEBIAN/md5sums"
+    done
     (cd "$tree" && md5sum --quiet --strict -c DEBIAN/md5sums) || fail "md5sums doesn't match the package for $1."
     dpkg-deb --root-owner-group -Zgzip -z1 -b "$tree" "$2" >/dev/null
     rm -rf "$tree"
     [[ $(dpkg-deb -f "$2" Version) == "$1" ]] || fail "The package for $1 isn't $1."
 }
 deb=$work/this.deb
-repack "$version" "$deb"
-repack "$next" "$work/next.deb"
+repack "$version" "$deb" "$keyring"
+repack "$next" "$work/next.deb" "$newer"
+# A release for each, and the next one alone, for the repository only the second subkey signs: the
+# package's keyring hasn't that subkey, so apt-repository.sh would leave it out, with a warning.
 releases=$work/releases
 for tag in "linux-v$app-ci$run" "linux-v$app-ci$run.1"; do
     mkdir -p "$releases/$tag"
@@ -336,11 +410,17 @@ for tag in "linux-v$app-ci$run" "linux-v$app-ci$run.1"; do
     cp "$file" "$releases/$tag/reqly-${tag#linux-v}-$arch.deb"
     (cd "$releases/$tag" && sha256sum "reqly-${tag#linux-v}-$arch.deb" >SHA256SUMS)
 done
-bash "$scripts/apt-repository.sh" build --folder "$releases" --keyring "$keyring" --signing-key "$subkey" "$work/repo"
-bash "$scripts/apt-repository.sh" check "$work/repo" --keyring "$keyring" --verifier "$verifier"
+mkdir -p "$work/releases-next"
+cp -a "$releases/linux-v$app-ci$run.1" "$work/releases-next/"
+bash "$scripts/apt-repository.sh" build --folder "$releases" --keyring "$newer" --signing-key "$subkey" "$work/repo"
+bash "$scripts/apt-repository.sh" check "$work/repo" --keyring "$newer" --verifier "$verifier"
+bash "$scripts/apt-repository.sh" build --folder "$work/releases-next" --keyring "$newer" --signing-key "$nextSubkey" \
+    "$work/repo-next"
+bash "$scripts/apt-repository.sh" check "$work/repo-next" --keyring "$newer" --verifier "$verifier"
 # The job's source has a copy of the key of its own, so the package's key is never one it names.
-install -m 0644 "$keyring" "$work/job-keyring.pgp"
-echo "ok: the repository, with reqly $version and $next, in $(($(date +%s) - started)) s"
+install -m 0644 "$newer" "$work/job-keyring.pgp"
+echo "ok: the repositories, with reqly $version and $next signed by the first subkey, and $next by the second," \
+    "in $(($(date +%s) - started)) s"
 
 # --- The cases ------------------------------------------------------------------------------------
 
@@ -354,16 +434,19 @@ optOut() {
     run apt-get install -y --no-install-recommends "reqly=$version"
     is "$version install ok installed"
     gone "$source" "with add_repository=no"
-    gone /var/lib/reqly "with add_repository=no"
-    keyIn "postinst copies the key whatever the settings say"
+    gone "$noted" "with add_repository=no"
+    keyIs "$keyring" "postinst copies the key whatever the settings say"
+    noteIs "$keyring" "postinst notes the key it copied whatever the settings say"
     holds "$settings" "postinst leaves your own settings as they are" <<<'add_repository=no'
     run apt-get install -y --only-upgrade reqly
     grep -q '^1 upgraded, 0 newly installed' "$work/said" || fail "The upgrade did more: $(cat "$work/said")"
     is "$next install ok installed"
     gone "$source" "with add_repository=no, after an upgrade"
-    keyIn "after an upgrade"
+    keyIs "$newer" "the upgrade brings its newer key"
+    noteIs "$newer" "after the upgrade"
     run apt-get purge -y reqly
     gone "$installed" "after purge, as no source names it"
+    gone /var/lib/reqly "after purge"
     holds "$settings" "after purge" <<<'add_repository=no'
     rm -f "$ours" "$settings"
     leftovers
@@ -375,30 +458,30 @@ adds() {
     run apt-get install -y --no-install-recommends "$deb"
     is "$version install ok installed"
     written beta | holds "$source" "postinst writes the beta suite's source for a beta"
-    keyIn "postinst copies the key"
+    keyIs "$keyring" "postinst copies the key"
+    noteIs "$keyring" "postinst notes the key it copied"
     reqlySettings | holds "$settings" "postinst says it added the source"
     holds "$noted" "postinst notes the system's release, with the source on" <<<"$(codename)"
     before=$(snapshot)
     run "$postinst" configure "$version"
-    [[ $(snapshot) == "$before" ]] || fail "Configuring again changed the source, the key or the settings."
+    [[ $(snapshot) == "$before" ]] || fail "Configuring again changed the source, the key, the settings or the notes."
     # Pointed at the job's repository, and so no longer as Reqly wrote it.
-    sed -i "s|^URIs: https://apt.reqly.net\$|URIs: file:$work/repo|" "$source"
-    [[ $(grep -c "^URIs: file:$work/repo\$" "$source") == 1 ]] || fail "The source's URIs line didn't change."
+    pointAt "$work/repo"
     changed=$(state "$source")
     update
     [[ $(madison) == "$version $next " ]] || fail "apt lists reqly through the package's source as $(madison)"
-    # As an older version would have left it: the upgrade copies its own in place.
-    install -m 0644 "$older" "$installed"
     run apt-get install -y --only-upgrade reqly
     grep -q '^1 upgraded, 0 newly installed' "$work/said" || fail "The upgrade did more: $(cat "$work/said")"
     is "$next install ok installed"
     [[ $(state "$source") == "$changed" ]] || fail "The upgrade rewrote a source that's no longer as Reqly wrote it."
-    keyIn "after the upgrade, over an older key"
+    keyIs "$newer" "the upgrade brings its newer key"
+    noteIs "$newer" "after the upgrade"
     reqlySettings | holds "$settings" "after the upgrade"
     run apt-get remove -y reqly
     is "$next deinstall ok config-files"
     [[ $(state "$source") == "$changed" ]] || fail "remove changed the source."
-    keyIn "after remove"
+    keyIs "$newer" "after remove"
+    noteIs "$newer" "after remove"
     reqlySettings | holds "$settings" "after remove"
     update
     run apt-get install -y --no-install-recommends reqly
@@ -413,6 +496,150 @@ adds() {
     update
 }
 
+upgrade() {
+    fresh
+    run apt-get install -y --no-install-recommends "$deb"
+    keyIs "$keyring" "postinst copies the key"
+    noteIs "$keyring" "postinst notes the key it copied"
+    # Its key hasn't the second subkey, which alone signs the next repository.
+    pointAt "$work/repo-next"
+    updateFails "with a keyring that hasn't the subkey that signs it"
+    pointAt "$work/repo"
+    update
+    run apt-get install -y --only-upgrade reqly
+    is "$next install ok installed"
+    keyIs "$newer" "the upgrade brings the newer keyring"
+    noteIs "$newer" "postinst notes the newer keyring"
+    pointAt "$work/repo-next"
+    update
+    run apt-get purge -y reqly
+    gone "$installed" "after purge, as no source names it"
+    gone /var/lib/reqly "after purge"
+    leftovers
+}
+
+downgrade() {
+    fresh
+    run apt-get install -y --no-install-recommends "$work/next.deb"
+    is "$next install ok installed"
+    keyIs "$newer" "postinst copies the newer keyring"
+    noteIs "$newer" "postinst notes the newer keyring"
+    pointAt "$work/repo-next"
+    update
+    # An older version, by hand, as from an old release's page: its keyring is older than the one
+    # noted, so the newer one stays, and apt still reads the repository only its second subkey signs.
+    run apt-get install -y --no-install-recommends --allow-downgrades "$deb"
+    is "$version install ok installed"
+    keyIs "$newer" "an older version installed by hand leaves the newer keyring"
+    noteIs "$newer" "an older version installed by hand leaves the note"
+    update
+    run "$postinst" configure "$version"
+    keyIs "$newer" "configuring the older version again leaves the newer keyring"
+    run apt-get purge -y reqly
+    gone "$source" "after purge, as its first line is still Reqly's"
+    gone "$installed" "after purge, as no source names it"
+    gone /var/lib/reqly "after purge"
+    leftovers
+}
+
+keyMissing() {
+    fresh
+    run apt-get install -y --no-install-recommends "$deb"
+    rm "$installed"
+    run "$postinst" configure "$version"
+    keyIs "$keyring" "configuring again puts back a key you deleted"
+    noteIs "$keyring" "after putting back a key you deleted"
+    rm "$installed"
+    run apt-get install -y --no-install-recommends "$work/next.deb"
+    keyIs "$newer" "the next version puts back a key you deleted, as its newer one"
+    noteIs "$newer" "after the next version put back a key you deleted"
+    rm "$installed"
+    run apt-get install -y --no-install-recommends --reinstall "$work/next.deb"
+    keyIs "$newer" "the same version installed again puts back a key you deleted"
+    # An older version leaves it missing, as putting back its older keyring would trust again what
+    # the newer one dropped or revoked, and says so.
+    rm "$installed"
+    run apt-get install -y --no-install-recommends --allow-downgrades "$deb"
+    is "$version install ok installed"
+    gone "$installed" "an older version doesn't put back an older keyring than the one noted"
+    grep -qF "Reqly's apt key, $installed, is missing. This package's key is older" "$work/said" ||
+        fail "postinst didn't say why the key stays missing: $(cat "$work/said")"
+    noteIs "$newer" "an older version leaves the note"
+    run apt-get install -y --no-install-recommends "$work/next.deb"
+    keyIs "$newer" "the newer version puts it back"
+    run apt-get purge -y reqly
+    gone "$installed" "after purge, as no source names it"
+    gone /var/lib/reqly "after purge"
+    leftovers
+}
+
+keyChanged() {
+    local note target
+    fresh
+    run apt-get install -y --no-install-recommends "$deb"
+    # Another keyring in the key's place, as other hands might put there: the same version, and an
+    # older one, leave it; a newer one puts its own in its place.
+    install -m 0644 "$older" "$installed"
+    run "$postinst" configure "$version"
+    holds "$installed" "the same version leaves a key changed by other hands" <"$older"
+    noteIs "$keyring" "the same version leaves the note, with a key changed by other hands"
+    run apt-get install -y --no-install-recommends "$work/next.deb"
+    keyIs "$newer" "the next version replaces a key changed by other hands with its newer one"
+    noteIs "$newer" "the next version notes its own"
+    install -m 0644 "$older" "$installed"
+    run apt-get install -y --no-install-recommends --allow-downgrades "$deb"
+    holds "$installed" "an older version leaves a key changed by other hands" <"$older"
+    noteIs "$newer" "an older version leaves the note, with a key changed by other hands"
+    # The carried keyring's bytes, as one put there by hand, or one postinst copied before it
+    # stopped: postinst notes it as the package's.
+    install -m 0644 "$keyring" "$installed"
+    run "$postinst" configure "$version"
+    keyIs "$keyring" "postinst leaves a key with the carried keyring's bytes"
+    noteIs "$keyring" "postinst notes a key with the carried keyring's bytes"
+    # A link to a keyring elsewhere, as other hands might make: never followed, left by the same
+    # version, and replaced by a file of the newer one's, with the file it points to as it was.
+    mkdir -p "$keyrings"
+    install -m 0644 "$newer" "$keyrings/elsewhere.pgp"
+    rm "$installed"
+    ln -s "$keyrings/elsewhere.pgp" "$installed"
+    target=$(state "$keyrings/elsewhere.pgp")
+    run "$postinst" configure "$version"
+    [[ -L $installed && $(readlink "$installed") == "$keyrings/elsewhere.pgp" ]] ||
+        fail "The same version replaced a link in the key's place: $(state "$installed")"
+    noteIs "$keyring" "the same version leaves the note, with a link in the key's place"
+    run apt-get install -y --no-install-recommends "$work/next.deb"
+    keyIs "$newer" "the next version puts a file of its own in place of a link"
+    [[ $(state "$keyrings/elsewhere.pgp") == "$target" ]] || fail "postinst changed the keyring a link pointed to."
+    rm -r "$keyrings"
+    # With no note, as once /var/lib/reqly is deleted, or one postinst can't read, the carried keyring
+    # is copied, as on a first install: over another, with a note that's a link to one that would
+    # keep it, one with another line after, or one that isn't a time and a sum.
+    rm -rf /var/lib/reqly
+    install -m 0644 "$older" "$installed"
+    run "$postinst" configure "$next"
+    keyIs "$newer" "with no note, postinst copies the carried keyring"
+    noteIs "$newer" "with no note, postinst notes the keyring it copied"
+    mkdir -p "$keyrings"
+    echo "9$(stampOf "$older")" >"$keyrings/note"
+    for note in link "$(echo "9$(stampOf "$older")"; echo more)" "$(stampOf "$older" | tr 0-9 a-j)" "older"; do
+        install -m 0644 "$older" "$installed"
+        rm -f "$copied"
+        if [[ $note == link ]]; then
+            ln -s "$keyrings/note" "$copied"
+        else
+            printf '%s\n' "$note" >"$copied"
+        fi
+        run "$postinst" configure "$next"
+        keyIs "$newer" "with a note postinst can't read, $(printf %q "$note"), postinst copies the carried keyring"
+        noteIs "$newer" "postinst notes the keyring it copied, over a note it couldn't read"
+    done
+    rm -r "$keyrings"
+    run apt-get purge -y reqly
+    gone "$installed" "after purge, as no source names it"
+    gone /var/lib/reqly "after purge"
+    leftovers
+}
+
 deleted() {
     fresh
     # As a release's package would have left them.
@@ -423,12 +650,13 @@ deleted() {
     written beta | holds "$source" "a beta's package rewrites a source exactly as a release's wrote it"
     reqlySettings | holds "$settings" "after a beta over a release"
     rm "$source"
+    # A key changed by other hands, which the next version's newer one replaces.
     install -m 0644 "$older" "$installed"
     run apt-get install -y --no-install-recommends "$work/next.deb"
     is "$next install ok installed"
     gone "$source" "after an upgrade, once you deleted it"
     reqlySettings | holds "$settings" "after an upgrade, once you deleted the source"
-    keyIn "after an upgrade over an older key, once you deleted the source"
+    keyIs "$newer" "after an upgrade over a key changed by other hands, once you deleted the source"
     run apt-get purge -y reqly
     gone "$settings" "after purge"
     gone "$installed" "after purge"
@@ -564,7 +792,7 @@ switchedOff() {
     is "$next install ok installed"
     [[ $(state "$source") == "$off" ]] || fail "The next version turned on a source switched off on this release."
     holds "$noted" "with the source off" <<<"$now"
-    keyIn "with the source off"
+    keyIs "$newer" "with the source off"
     # The system's release upgrade, which switched it off.
     asRelease ci-next
     run "$postinst" configure "$next"
@@ -613,7 +841,8 @@ switchedOff() {
     asRelease ci-other
     run "$postinst" configure "$next"
     [[ $(state "$source") == "$off" ]] || fail "postinst turned on a source with no release noted."
-    gone /var/lib/reqly "with the source off and no release noted"
+    gone "$noted" "with the source off and no release noted"
+    noteIs "$newer" "postinst notes the key again, with /var/lib/reqly gone"
     restoreRelease
     run apt-get purge -y reqly
     gone "$source" "after purge, as its first line is still Reqly's"
@@ -634,10 +863,10 @@ byHand() {
     run apt-get install -y --no-install-recommends "$deb"
     [[ $(state "$source") == "$hand" ]] || fail "postinst changed a reqly.sources you wrote."
     gone "$settings" "beside a source you wrote"
-    keyIn "beside a source you wrote"
+    keyIs "$keyring" "beside a source you wrote"
     run apt-get purge -y reqly
     [[ $(state "$source") == "$hand" ]] || fail "purge changed a reqly.sources you wrote."
-    keyIn "after purge, as your source names it"
+    keyIs "$keyring" "after purge, as your source names it"
     leftovers "$source" "$installed"
     rm "$source" "$installed"
 
@@ -645,9 +874,9 @@ byHand() {
     run apt-get install -y --no-install-recommends "$deb"
     gone "$source" "beside a .list you wrote"
     gone "$settings" "beside a .list you wrote"
-    keyIn "beside a .list you wrote"
+    keyIs "$keyring" "beside a .list you wrote"
     run apt-get purge -y reqly
-    keyIn "after purge, as your .list names it"
+    keyIs "$keyring" "after purge, as your .list names it"
     leftovers "$installed"
     rm "$byHand" "$installed"
 
@@ -656,9 +885,9 @@ byHand() {
     run apt-get install -y --no-install-recommends "$deb"
     gone "$source" "beside another .sources you wrote"
     gone "$settings" "beside another .sources you wrote"
-    keyIn "beside another .sources you wrote"
+    keyIs "$keyring" "beside another .sources you wrote"
     run apt-get purge -y reqly
-    keyIn "after purge, as your other .sources names it"
+    keyIs "$keyring" "after purge, as your other .sources names it"
     leftovers "$installed"
     rm "$byHandSources" "$installed"
 
@@ -667,9 +896,9 @@ byHand() {
     run apt-get install -y --no-install-recommends "$deb"
     gone "$source" "beside a line in sources.list"
     gone "$settings" "beside a line in sources.list"
-    keyIn "beside a line in sources.list"
+    keyIs "$keyring" "beside a line in sources.list"
     run apt-get purge -y reqly
-    keyIn "after purge, as sources.list names it"
+    keyIs "$keyring" "after purge, as sources.list names it"
     leftovers "$installed"
     restoreList
     rm "$installed"
@@ -681,10 +910,10 @@ byHand() {
     run apt-get install -y --no-install-recommends "$deb"
     [[ $(state "$source") == "$hand" ]] || fail "postinst changed a reqly.sources of yours for another address."
     gone "$settings" "beside a reqly.sources of yours for another address"
-    keyIn "beside a reqly.sources of yours for another address"
+    keyIs "$keyring" "beside a reqly.sources of yours for another address"
     run apt-get purge -y reqly
     [[ $(state "$source") == "$hand" ]] || fail "purge changed a reqly.sources of yours for another address."
-    keyIn "after purge, as your reqly.sources for another address names it"
+    keyIs "$keyring" "after purge, as your reqly.sources for another address names it"
     leftovers "$source" "$installed"
     rm "$source" "$installed"
 
@@ -702,13 +931,13 @@ byHand() {
     [[ -L $source && $(readlink "$source") == "$linked/reqly.sources" ]] ||
         fail "A beta's postinst replaced a link to a source of yours: $(state "$source")"
     [[ $(state "$linked/reqly.sources") == "$target" ]] || fail "A beta's postinst changed the source a link points to."
-    gone /var/lib/reqly "beside a link to a source of yours"
-    keyIn "beside a link to a source of yours"
+    gone "$noted" "beside a link to a source of yours"
+    keyIs "$keyring" "beside a link to a source of yours"
     run apt-get purge -y reqly
     [[ -L $source && $(readlink "$source") == "$linked/reqly.sources" ]] ||
         fail "purge took out a link to a source of yours."
     [[ $(state "$linked/reqly.sources") == "$target" ]] || fail "purge changed the source a link points to."
-    keyIn "after purge, as the source the link points to names it"
+    keyIs "$keyring" "after purge, as the source the link points to names it"
     gone "$settings" "after purge, as Reqly wrote it"
     leftovers "$source" "$installed" "$linked/reqly.sources"
     rm -r "$source" "$linked" "$installed"
@@ -795,6 +1024,10 @@ for name in "${cases[@]}"; do
     case $name in
         opt-out) optOut ;;
         adds) adds ;;
+        upgrade) upgrade ;;
+        downgrade) downgrade ;;
+        key-missing) keyMissing ;;
+        key-changed) keyChanged ;;
         deleted) deleted ;;
         interrupted) interrupted ;;
         settings) settingsOfYourOwn ;;
