@@ -1,68 +1,42 @@
-import BodyKit
+import Presentation
 import ReqlyModel
 import SwiftUI
 
-/// A request or a response held at a breakpoint, as you edit it before it goes on.
+/// A request or a response held at a breakpoint, as you edit it before it goes on. The core's
+/// paused edit, which the Windows and Linux apps edit too, says what the editor shows first, and
+/// checks and makes the message to go on with, so the three apps take the same edits.
 struct PausedDraft {
-    let original: PausedMessage
-    /// The name of the breakpoint's rule.
-    let breakpoint: String
-    var method = ""
-    var url = ""
-    var status = ""
-    var reason = ""
-    var headers: [EditableHeader] = []
-    var body = ""
-    /// A body that isn't text. It goes on as it was.
-    let binaryBody: Data?
+    /// The message as the editor first showed it.
+    private let shown: PausedEdit
+    var method: String
+    var url: String
+    var status: String
+    var reason: String
+    var headers: [EditableHeader]
+    var body: String
     /// Each header as it was, to mark the ones you change.
     let originalHeaders: [UUID: HeaderField]
-    /// The body's text as the editor first showed it. A body still the same goes on byte for byte.
-    private let originalText: String
     /// Why the message can't go on as it is, after the last try.
     var problem: String?
 
-    /// Reqly sets these from the body as the message goes on, so they aren't for editing.
-    static let framingHeaders: Set<String> = ["content-length", "transfer-encoding"]
-
     init(_ message: PausedMessage, breakpoint: String) {
-        original = message
-        self.breakpoint = breakpoint
-        let fields: Headers
-        let data: Data
-        switch message {
-        case .request(let request, let body):
-            method = request.method
-            url = request.url?.absoluteString ?? ""
-            (fields, data) = (request.headers, body)
-        case .response(let response, let body):
-            status = String(response.status)
-            reason = response.reason
-            (fields, data) = (response.headers, body)
-        }
-        let editable = fields.filter { !Self.framingHeaders.contains($0.name.lowercased()) }
-            .map { EditableHeader(name: $0.name, value: $0.value) }
+        shown = PausedEdit(message, breakpoint: breakpoint)
+        method = shown.method
+        url = shown.url
+        status = shown.status
+        reason = shown.reason
+        body = shown.body
+        let editable = shown.headers.map { EditableHeader(name: $0.name, value: $0.value) }
         headers = editable
         originalHeaders = Dictionary(
             uniqueKeysWithValues: editable.map { ($0.id, HeaderField(name: $0.name, value: $0.value)) })
-        let contentType = fields["Content-Type"]
-        if data.isEmpty {
-            binaryBody = nil
-            originalText = ""
-        } else if let text = BodyText.decode(data, contentType: contentType) {
-            // JSON is easier to edit laid out.
-            let shown =
-                BodyKind.detect(data, contentType: contentType) == .json
-                ? ((try? JSONValue.parse(data))?.formatted().text ?? text) : text
-            body = shown
-            binaryBody = nil
-            originalText = shown
-        } else {
-            binaryBody = data
-            originalText = ""
-        }
     }
 
+    var original: PausedMessage { shown.original }
+    /// The name of the breakpoint's rule.
+    var breakpoint: String { shown.breakpoint }
+    /// A body that isn't text. It goes on as it was.
+    var binaryBody: Data? { shown.binaryBody }
     var part: MessagePart { original.part }
 
     func isEdited(_ header: EditableHeader) -> Bool {
@@ -70,64 +44,22 @@ struct PausedDraft {
         return original.name != header.name || original.value != header.value
     }
 
-    /// The body to go on with: the original bytes unless you changed the text.
-    private var editedBody: Data {
-        switch original {
-        case .request(_, let data), .response(_, let data):
-            if let binaryBody { return binaryBody }
-            return body == originalText ? data : Data(body.utf8)
-        }
-    }
-
-    private var editedHeaders: Headers {
-        Headers(
-            headers.compactMap { header in
-                let name = header.name.trimmingCharacters(in: .whitespaces)
-                return name.isEmpty ? nil : HeaderField(name: name, value: header.value)
-            })
-    }
-
     /// The message as you edited it, or `nil` with ``problem`` saying what to fix.
     mutating func edited() -> PausedMessage? {
-        switch original {
-        case .request(let request, _):
-            guard let url = URLComponents(string: url.trimmingCharacters(in: .whitespaces)),
-                let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
-                let host = url.host, !host.isEmpty
-            else {
-                problem = "Enter a URL that starts with http:// or https://."
-                return nil
-            }
-            var edited = request
-            edited.method = method
-            edited.scheme = scheme
-            edited.host = host.lowercased()
-            edited.port = url.port ?? (scheme == "https" ? 443 : 80)
-            let path = url.percentEncodedPath.isEmpty ? "/" : url.percentEncodedPath
-            edited.target = url.percentEncodedQuery.map { "\(path)?\($0)" } ?? path
-            var fields = editedHeaders
-            // The Host header follows the URL to another server, unless you set it yourself.
-            if edited.authority != request.authority, fields["Host"] == request.authority {
-                fields = Headers(
-                    fields.map {
-                        $0.name.lowercased() == "host" ? HeaderField(name: $0.name, value: edited.authority) : $0
-                    })
-            }
-            edited.headers = fields
+        var edit = shown
+        edit.method = method
+        edit.url = url
+        edit.status = status
+        edit.reason = reason
+        edit.headers = headers.map { PausedEdit.Header(name: $0.name, value: $0.value) }
+        edit.body = body
+        do {
+            let message = try edit.edited()
             problem = nil
-            return .request(edited, body: editedBody)
-        case .response(let response, _):
-            // A 1xx can't end a response: it's an interim one, which the final one follows.
-            guard let code = Int(status.trimmingCharacters(in: .whitespaces)), (200...599).contains(code) else {
-                problem = "Enter a status from 200 to 599."
-                return nil
-            }
-            var edited = response
-            edited.status = code
-            edited.reason = reason
-            edited.headers = editedHeaders
-            problem = nil
-            return .response(edited, body: editedBody)
+            return message
+        } catch {
+            problem = error.message
+            return nil
         }
     }
 }
