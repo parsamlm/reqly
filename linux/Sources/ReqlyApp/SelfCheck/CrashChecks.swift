@@ -199,29 +199,99 @@ extension SelfCheck {
     }
 
     /// A copy started on the crashed run's Crashes folder, with settings of its own, as the next
-    /// launch: it offers to report the crash, and its part says what the offer says: see
-    /// ``checkCrashOffer()``.
+    /// launch, the first, which hasn't seen Welcome, with accessibility on: it offers to report
+    /// the crash, and its part says what the offer says: see ``checkCrashOffer()``.
     private func checkOffer(after crashed: CrashedRun) async throws {
-        let lines = try await runInCopy(["crash-offer"], options: ["--crash-reports-folder", crashed.crashes.path])
+        let lines = try await runInCopy(
+            ["crash-offer"], options: ["--crash-reports-folder", crashed.crashes.path, "--has-seen-welcome", "no"],
+            seconds: 90, accessible: true)
         for line in lines {
             note("the next launch: \(line.trimmingCharacters(in: .whitespaces))")
         }
     }
 
-    /// The offer, in the copy that ``checkOffer(after:)`` starts, after a crash in GLib: its
-    /// heading and text, and what the issue says, which has the crash's log lines and the kind's
-    /// function, and no Reqly note or home folder; its link, under 7,500 bytes, strictly encoded;
-    /// Copy Details, which copies it, Show in Files and Report on GitHub…, which a test run only
-    /// notes, and which closes it. Then the crash's files are kept, renamed, without the run's
-    /// others, and your settings say when Reqly looked.
+    /// The offer, in the copy that ``checkOffer(after:)`` starts, after a crash in GLib: only once
+    /// Welcome, which shows first, has closed, over the live window; its heading and text, its
+    /// buttons, Report on GitHub… the default, with the keyboard's focus, and Don't Report what
+    /// Escape does; what the issue says, wrapped in its box, which screen readers call Crash
+    /// details, and which has the crash's log lines and the kind's function, and no Reqly note or
+    /// home folder; its link, under 7,500 bytes, strictly encoded. Escape closes it, opening
+    /// nothing. Shown again: Copy Details, which copies it, Show in Files and Report on GitHub…,
+    /// which a test run only notes, and which closes it. Then the crash's files are kept, renamed,
+    /// without the run's others, and your settings say when Reqly looked.
     func checkCrashOffer() async throws {
-        try await until("the offer to report the crash", seconds: 30) { CrashOffer.current != nil }
+        try await until("Welcome, as Reqly first opens", seconds: 30) { WelcomeDialog.current != nil }
+        let welcome = try present(WelcomeDialog.current, "Welcome didn't show")
+        try await until("Reqly to find the crash", seconds: 30) { app.foundCrash != nil || CrashOffer.current != nil }
+        await settle()
+        try require(CrashOffer.current == nil, "the offer showed while Welcome did")
+        welcome.close()
+        try await until("the offer to report the crash, once Welcome closed", seconds: 10) {
+            CrashOffer.current != nil
+        }
         let offer = try present(CrashOffer.current, "the offer closed")
         await settle()
+        try require(
+            gtk_widget_get_mapped(window.window) != 0 && raw(gtk_widget_get_root(offer.alert)) == raw(window.window),
+            "the offer isn't over the live window, which shows")
+        note("Welcome showed first, then the offer, over the live window, once Welcome closed")
         let heading = string(adw_alert_dialog_get_heading(cast(offer.alert))) ?? ""
         let text = string(adw_alert_dialog_get_body(cast(offer.alert))) ?? ""
-        try require(heading == CrashOffer.heading, "the offer's heading is “\(heading)”")
-        try require(text == CrashOffer.body(offer.crash.date), "the offer says “\(text)”")
+        try require(heading == "Reqly Quit Unexpectedly", "the offer's heading is “\(heading)”")
+        try require(
+            text == CrashOffer.body(offer.crash.date) && text.hasPrefix("It happened on "), "the offer says “\(text)”")
+        let alert: UnsafeMutablePointer<AdwAlertDialog> = cast(offer.alert)
+        let labels = [
+            string(gtk_button_get_label(cast(offer.copyButton))), string(gtk_button_get_label(cast(offer.showButton))),
+            string(adw_alert_dialog_get_response_label(alert, "dont-report")),
+            string(adw_alert_dialog_get_response_label(alert, "report")),
+        ]
+        try require(
+            labels == ["Copy Details", "Show in Files", "Don't Report", "Report on GitHub…"],
+            "the offer's buttons say \(labels.map { $0 ?? "nothing" })")
+        let responses = (
+            string(adw_alert_dialog_get_default_response(alert)), string(adw_alert_dialog_get_close_response(alert))
+        )
+        try require(
+            responses == ("report", "dont-report")
+                && adw_alert_dialog_get_response_appearance(alert, "report") == ADW_RESPONSE_SUGGESTED,
+            "the offer's default response is \(responses.0 ?? "none"), and Escape's \(responses.1 ?? "none")")
+        let report = try present(button(saying: CrashOffer.report, under: offer.alert), "there's no Report on GitHub…")
+        do {
+            try await until("Report on GitHub… to have the keyboard's focus", seconds: 5) {
+                gtk_root_get_focus(cast(window.window)) == report
+            }
+        } catch {
+            let focus = gtk_root_get_focus(cast(window.window))
+            throw Failure(
+                "Report on GitHub… doesn't have the keyboard's focus: \(focus.map { typeName(raw($0)) } ?? "nothing") "
+                    + "has it, “\(focus.flatMap { string(gtk_widget_get_tooltip_text($0)) } ?? "")”")
+        }
+        typealias PrefersWide = @convention(c) (Widget?) -> gboolean
+        if let prefersWide = Newer.lookup("adw_alert_dialog_get_prefer_wide_layout", as: PrefersWide.self) {
+            try require(prefersWide(offer.alert) != 0, "the offer isn't wide, as libadwaita 1.6 and later can make it")
+        }
+        note("its buttons: \(labels.compactMap { $0 }.joined(separator: ", ")); Report on GitHub… has the focus")
+        // What the issue says: wrapped, never wider than its box, and named for screen readers.
+        let scrolled = try present(
+            gtk_widget_get_ancestor(offer.details, gtk_scrolled_window_get_type()), "the details aren't in a box")
+        var policies = (GTK_POLICY_ALWAYS, GTK_POLICY_ALWAYS)
+        gtk_scrolled_window_get_policy(cast(scrolled), &policies.0, &policies.1)
+        try require(
+            gtk_label_get_wrap(cast(offer.details)) != 0
+                && gtk_label_get_wrap_mode(cast(offer.details)) == PANGO_WRAP_WORD_CHAR
+                && policies == (GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC)
+                && gtk_widget_get_width(offer.details) <= gtk_widget_get_width(scrolled),
+            "the details don't wrap in their box: \(gtk_widget_get_width(offer.details)) wide in "
+                + "\(gtk_widget_get_width(scrolled)), scrolling \(policies)")
+        let tree = try await AccessibilityTree.read(depth: 60, children: 40)
+        let detailsName = "Crash details"
+        try require(
+            CrashOffer.detailsName == detailsName && tree.nodes.contains { $0.name == detailsName },
+            "screen readers don't hear “Crash details”: \(tree.nodes.filter { $0.depth > 3 }.prefix(20).map(\.line))")
+        note(
+            "the details wrap in their box, \(gtk_widget_get_width(scrolled)) wide, and screen readers hear “Crash details”"
+        )
         let crash = offer.crash
         note("“\(heading)”: “\(text)”")
         note(
@@ -248,20 +318,31 @@ extension SelfCheck {
         let body = query.components(separatedBy: "&body=").last?.removingPercentEncoding ?? ""
         try require(body == crash.body, "the issue's link doesn't have its text, or cuts it short")
 
+        // Escape closes it, as Don't Report, opening nothing; then it's shown again.
+        let opened = Links.opened
+        try FakeInput.press("Escape", in: window.window)
+        try await until("Escape to close the offer", seconds: 10) { CrashOffer.current == nil }
+        try await Task.sleep(for: .milliseconds(300))
+        try require(Links.opened == opened, "Escape opened \(Links.opened.dropFirst(opened.count))")
+        note("Escape closed the offer, and opened nothing")
+        CrashOffer.present(crash, over: window)
+        let again = try present(CrashOffer.current, "the offer didn't show again")
+        await settle()
+
         // Copy Details, then Show in Files and Report on GitHub…, which are only noted.
         // A button that's activated says it's clicked a moment later, as it shows the press.
-        gtk_widget_activate(offer.copyButton)
-        let copied = { string(gtk_button_get_label(cast(offer.copyButton))) ?? "" }
+        gtk_widget_activate(again.copyButton)
+        let copied = { string(gtk_button_get_label(cast(again.copyButton))) ?? "" }
         try await until("Copy Details to say it copied") { copied() == CrashOffer.copied }
-        let clipboard = clipboardText(of: offer.copyButton)
+        let clipboard = clipboardText(of: again.copyButton)
         try require(clipboard == crash.body, "Copy Details copied \(clipboard.prefix(60))")
-        let tooltip = string(gtk_widget_get_tooltip_text(offer.showButton)) ?? ""
+        let tooltip = string(gtk_widget_get_tooltip_text(again.showButton)) ?? ""
         try require(tooltip == CrashOffer.showHelp, "Show in Files' tooltip is “\(tooltip)”")
-        gtk_widget_activate(offer.showButton)
+        gtk_widget_activate(again.showButton)
         try await until("Show in Files to be noted") { Links.opened.last == crash.file.path }
-        let report = try present(
-            button(saying: CrashOffer.report, under: offer.alert), "the offer has no Report on GitHub…")
-        gtk_widget_activate(report)
+        let reportAgain = try present(
+            button(saying: CrashOffer.report, under: again.alert), "the offer has no Report on GitHub…")
+        gtk_widget_activate(reportAgain)
         try await until("Report on GitHub… to be noted, and the offer to close", seconds: 10) {
             Links.opened.last == link && CrashOffer.current == nil
         }
@@ -277,9 +358,16 @@ extension SelfCheck {
             kept == ["\(stem).json", "\(stem).txt"] && crash.file.pathExtension == "json",
             "the Crashes folder has \(left), and the offer's report is \(crash.file.lastPathComponent)")
         let saved = (try? Data(contentsOf: crash.file)).flatMap { try? JSONSerialization.jsonObject(with: $0) }
+        let threads = (saved as? [String: Any])?["threads"] as? [[String: Any]] ?? []
         try require(
-            (saved as? [String: Any]).map { $0["threads"] != nil && $0["capturedMemory"] == nil } ?? false,
-            "the kept report isn't Swift's, without its captured memory")
+            (saved as? [String: Any]).map { $0["capturedMemory"] == nil } ?? false && !threads.isEmpty
+                && threads.allSatisfy { $0["registers"] == nil },
+            "the kept report isn't Swift's, without its captured memory and registers")
+        let keptRun = (try? String(contentsOf: folder.appending(path: "\(stem).txt"), encoding: .utf8)) ?? ""
+        try require(
+            keptRun.hasPrefix("Reqly \(App.version)\n") && keptRun.contains("GLib-ERROR **")
+                && !keptRun.contains("Reqly: "),
+            "the kept run's file has Reqly's notes, or not GLib's error: \(keptRun.suffix(300))")
         try require(
             model.settings.crashReportsCheckedAt != nil, "your settings don't say when Reqly looked for crashes")
         note("kept: \(kept.joined(separator: ", ")), and your settings say when Reqly looked")

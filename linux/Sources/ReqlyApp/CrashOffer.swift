@@ -120,6 +120,8 @@ final class CrashOffer {
     static let showHelp = "Shows the full report, to attach to the issue."
     static let dontReport = "Don't Report"
     static let report = "Report on GitHub…"
+    /// What screen readers call what the issue says.
+    static let detailsName = "Crash details"
 
     /// What it says of the crash, as Windows' says it.
     static func body(_ date: Date) -> String {
@@ -156,6 +158,10 @@ final class CrashOffer {
         }
         details = gtk_label_new(crash.body)
         gtk_label_set_selectable(cast(details), 1)
+        // A long line, as a frame's or GLib's can be, wraps, wherever it has to, so nothing of it
+        // is out of sight to the side.
+        gtk_label_set_wrap(cast(details), 1)
+        gtk_label_set_wrap_mode(cast(details), PANGO_WRAP_WORD_CHAR)
         gtk_label_set_xalign(cast(details), 0)
         gtk_label_set_yalign(cast(details), 0)
         gtk_widget_add_css_class(details, "monospace")
@@ -163,8 +169,9 @@ final class CrashOffer {
         gtk_widget_set_margin_end(details, 12)
         gtk_widget_set_margin_top(details, 8)
         gtk_widget_set_margin_bottom(details, 8)
-        setAccessibleLabel(details, "What the issue says")
+        setAccessibleLabel(details, Self.detailsName)
         let scrolled = gtk_scrolled_window_new()!
+        gtk_scrolled_window_set_policy(cast(scrolled), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC)
         gtk_scrolled_window_set_child(cast(scrolled), details)
         gtk_scrolled_window_set_min_content_height(cast(scrolled), 160)
         gtk_scrolled_window_set_max_content_height(cast(scrolled), 260)
