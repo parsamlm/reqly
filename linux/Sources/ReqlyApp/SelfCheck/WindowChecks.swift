@@ -18,7 +18,7 @@ extension SelfCheck {
     private static let menuActions = [
         "app.new-request", "app.open", "win.save-session", "win.export-har", "app.devices", "app.set-up-https",
         "app.open-terminal", "app.copy-terminal-setup", "app.settings", "app.shortcuts", "app.welcome", "app.about",
-        "app.quit",
+        "app.check-for-updates", "app.quit",
     ]
 
     /// The menu's entries that are off while the window's session has no requests.

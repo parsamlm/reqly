@@ -1,5 +1,6 @@
 import AppSetup
 import CGtk
+import Foundation
 import GtkBinding
 
 extension SettingsDialog {
@@ -9,8 +10,8 @@ extension SettingsDialog {
 
     /// Settings › General: the port Reqly captures on, whether capturing starts when Reqly opens,
     /// and which of your desktop's proxy settings it changes, then whether Reqly's icon shows in
-    /// the notification area. Each change is saved at once, but a port a reverse proxy listens on,
-    /// which Reqly refuses, as the Mac does.
+    /// the notification area, and Updates. Each change is saved at once, but a port a reverse
+    /// proxy listens on, which Reqly refuses, as the Mac does.
     func generalPage() -> Widget {
         let page = adw_preferences_page_new()!
         adw_preferences_page_set_title(cast(page), "General")
@@ -77,12 +78,21 @@ extension SettingsDialog {
 
         adw_preferences_page_add(cast(page), cast(capture))
         adw_preferences_page_add(cast(page), cast(notificationAreaGroup()))
-        // Each time Settings opens: capturing may have started on another port since.
+        let updates = UpdatesGroup(updates: model.updates, store: model, opensLinks: !model.options.isTestRun) {
+            [weak self] text in self?.toast(text)
+        }
+        updatesGroup = updates
+        adw_preferences_page_add(cast(page), cast(updates.group))
+        model.observe { updates.show() }
+        // Each time Settings opens: capturing may have started on another port since, and apt
+        // may have installed a newer Reqly.
         whenPresented { [weak self] in
             guard let self else { return }
             adw_preferences_group_set_description(cast(capture), proxyDescription())
             adw_spin_row_set_value(cast(port), Double(model.settings.proxyPort))
             showPort(port, problem: nil)
+            model.updates.refresh()
+            updates.show()
         }
         return page
     }
@@ -172,6 +182,170 @@ extension SettingsDialog {
             try model.changeSettings(change)
         } catch {
             toast("Reqly couldn't save its settings. \(error.localizedDescription)")
+        }
+    }
+}
+
+/// Settings › General's Updates, as the Mac's: the switch for checking once a day, this copy's
+/// version with what the latest check found, and Check Now. Once a newer version is out, how it
+/// gets installed: by the system's updates, with the commands that do it by hand and the system's
+/// software updater, while apt has Reqly's repository; otherwise its download, on its release's
+/// page, and how to turn Reqly's updates through apt on. Once apt has installed it, only that it's
+/// installed. A test run, `opensLinks` false, opens no page and no program: it notes each instead,
+/// for the self-check, which builds groups of its own for its own checks.
+@MainActor
+final class UpdatesGroup {
+    let group: Widget
+    let switchRow: Widget
+    let versionRow: Widget
+    let checkNow: Widget
+    /// The source is on: the system's updates install it.
+    let systemRow: Widget
+    let copyButton: Widget
+    let updaterButton: Widget
+    /// The source is off or missing: the download, and the install page.
+    let offRow: Widget
+    let downloadButton: Widget
+    let linkRow: Widget
+    /// What a test run would have opened: addresses, and the updater's command.
+    private(set) var opened: [String] = []
+    private let updates: UpdatesModel
+    private unowned let store: any UpdateSettings
+    private let opensLinks: Bool
+    private let toast: @MainActor (String) -> Void
+
+    init(
+        updates: UpdatesModel, store: any UpdateSettings, opensLinks: Bool,
+        toast: @escaping @MainActor (String) -> Void
+    ) {
+        self.updates = updates
+        self.store = store
+        self.opensLinks = opensLinks
+        self.toast = toast
+        group = adw_preferences_group_new()!
+        adw_preferences_group_set_title(cast(group), "Updates")
+
+        switchRow = adw_switch_row_new()!
+        adw_preferences_row_set_title(cast(switchRow), UpdateWords.switchTitle)
+        adw_action_row_set_subtitle(cast(switchRow), UpdateWords.switchSubtitle)
+        adw_switch_row_set_active(cast(switchRow), cBool(store.settings.checksForUpdates))
+        versionRow = HTTPSWidgets.row(UpdateWords.version(updates.setup.version), updates.words)
+        checkNow = HTTPSWidgets.suffixButton(UpdateWords.checkNow)
+        adw_action_row_add_suffix(cast(versionRow), checkNow)
+
+        systemRow = HTTPSWidgets.row(UpdateWords.systemInstalls, UpdateWords.orRun)
+        copyButton = HTTPSWidgets.copyButton(UpdateWords.command, label: "Copy the commands") { toast("Copied") }
+        updaterButton = HTTPSWidgets.suffixButton(UpdateWords.openUpdater)
+        adw_action_row_add_suffix(cast(systemRow), copyButton)
+        adw_action_row_add_suffix(cast(systemRow), updaterButton)
+
+        offRow = HTTPSWidgets.row(UpdateWords.sourceIsOff)
+        downloadButton = HTTPSWidgets.suffixButton("")
+        gtk_widget_add_css_class(downloadButton, "suggested-action")
+        adw_action_row_add_suffix(cast(offRow), downloadButton)
+        linkRow = HTTPSWidgets.row(UpdateWords.howToTurnOn, "reqly.net/docs/install")
+        let external = gtk_image_new_from_icon_name("adw-external-link-symbolic")!
+        adw_action_row_add_suffix(cast(linkRow), external)
+        gtk_list_box_row_set_activatable(cast(linkRow), 1)
+
+        for row in [switchRow, versionRow, systemRow, offRow, linkRow] {
+            adw_preferences_group_add(cast(group), row)
+        }
+        connect(switchRow, "notify::active") { [weak self] in self?.switched() }
+        connect(checkNow, "clicked") { [weak self] in self?.check() }
+        connect(updaterButton, "clicked") { [weak self] in self?.openUpdater() }
+        connect(downloadButton, "clicked") { [weak self] in
+            guard let self, let version = updates.available else { return }
+            open(UpdateWords.releasePage(version))
+        }
+        connect(linkRow, "activated") { [weak self] in self?.open(UpdateWords.installPage) }
+        show()
+    }
+
+    /// Shows what the update check knows now.
+    func show() {
+        let isOn = store.settings.checksForUpdates
+        if (adw_switch_row_get_active(cast(switchRow)) != 0) != isOn {
+            adw_switch_row_set_active(cast(switchRow), cBool(isOn))
+        }
+        adw_action_row_set_subtitle(cast(versionRow), updates.words)
+        gtk_widget_set_visible(checkNow, cBool(updates.canCheck))
+        gtk_widget_set_sensitive(checkNow, cBool(!updates.isChecking))
+        let found = updates.installed == nil ? updates.available : nil
+        let sourceIsOn = updates.source == .on
+        gtk_widget_set_visible(systemRow, cBool(found != nil && sourceIsOn))
+        gtk_widget_set_visible(updaterButton, cBool(updates.softwareUpdater != nil))
+        gtk_widget_set_visible(offRow, cBool(found != nil && !sourceIsOn))
+        gtk_widget_set_visible(linkRow, cBool(found != nil && !sourceIsOn))
+        if let found {
+            gtk_button_set_label(cast(downloadButton), UpdateWords.download(found))
+        }
+    }
+
+    private func switched() {
+        let isOn = adw_switch_row_get_active(cast(switchRow)) != 0
+        guard isOn != store.settings.checksForUpdates else { return }
+        do {
+            try store.changeSettings { $0.checksForUpdates = isOn }
+        } catch {
+            toast("Reqly couldn't save its settings. \(error.localizedDescription)")
+        }
+        updates.reschedule()
+    }
+
+    /// Check Now.
+    func check() {
+        Task { await updates.check() }
+    }
+
+    /// Opens `address` in your browser, as GTK's launcher does: through the portal, or GIO.
+    private func open(_ address: String) {
+        guard opensLinks else {
+            opened.append(address)
+            AppLog.write("a test run opens no page: \(address)")
+            return
+        }
+        guard let launcher = gtk_uri_launcher_new(address) else { return }
+        let window: UnsafeMutablePointer<GtkWindow>? = gtk_widget_get_root(group).map { cast($0) }
+        let (callback, context) = whenReady { [weak self] source, result in
+            var error: UnsafeMutablePointer<GError>?
+            if gtk_uri_launcher_launch_finish(cast(source), result, &error) == 0 {
+                AppLog.write("couldn't open \(address): \(message(error))")
+                self?.toast("Reqly couldn't open \(address).")
+            }
+            g_object_unref(raw(launcher))
+        }
+        gtk_uri_launcher_launch(launcher, window, nil, callback, context)
+    }
+
+    /// Opens the system's software updater, which tells your desktop it's starting.
+    private func openUpdater() {
+        guard let command = updates.softwareUpdater else { return }
+        let line = command.joined(separator: " ")
+        guard opensLinks else {
+            opened.append(line)
+            AppLog.write("a test run opens no program: \(line)")
+            return
+        }
+        var error: UnsafeMutablePointer<GError>?
+        // G_APP_INFO_CREATE_SUPPORTS_STARTUP_NOTIFICATION, which Swift doesn't see by its name.
+        let supportsStartupNotification = GAppInfoCreateFlags(rawValue: 1 << 2)
+        guard
+            let app = g_app_info_create_from_commandline(
+                line, UpdateWords.openUpdater, supportsStartupNotification, &error)
+        else {
+            AppLog.write("couldn't start \(line): \(message(error))")
+            toast("Reqly couldn't open the software updater.")
+            return
+        }
+        defer { g_object_unref(raw(app)) }
+        let context = gtk_widget_get_display(group).flatMap { gdk_display_get_app_launch_context($0) }
+        defer {
+            if let context { g_object_unref(raw(context)) }
+        }
+        if g_app_info_launch(app, nil, context.map { cast($0) }, &error) == 0 {
+            AppLog.write("couldn't start \(line): \(message(error))")
+            toast("Reqly couldn't open the software updater.")
         }
     }
 }

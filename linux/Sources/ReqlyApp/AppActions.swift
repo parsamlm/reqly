@@ -7,14 +7,14 @@ extension App {
     /// The app's actions, `app.<name>`, each in one place, calling the feature that owns it, with
     /// their keyboard shortcuts, which work in every Reqly window. The live session's commands
     /// show the live window first, made if it never was, and act there: New Request, Set Up
-    /// HTTPS…, Settings and Welcome. Devices and Show Rules bring their window to the front, or
+    /// HTTPS…, Settings, Check for Updates… and Welcome. Devices and Show Rules bring their window to the front, or
     /// make it with the live window shown first. The rule kinds' switches and Continue All Paused
     /// Requests change only the live session, so they work from any window, as the Mac's menu bar
     /// lets them. Keyboard Shortcuts opens over the window you're in, whichever it is. Dialogs
     /// open, and Show Live Traffic brings the live window to the front, once the menu has closed:
     /// see ``afterMenu(_:)`` and ``ActivationToken``. While a dialog shows, the shortcuts wait, as
-    /// the windows' own do; Quit, Settings, About and the three that Settings › HTTPS has too
-    /// don't, as before.
+    /// the windows' own do; Quit, Settings, Check for Updates…, About and the three that Settings
+    /// › HTTPS has too don't, as before.
     func addActions() {
         add("new-request", accelerator: "<Control>n") { [weak self] in self?.forLive { $0.newRequest() } }
         add("open", accelerator: "<Control>o") { [weak self] in self?.inFront { $0.openFiles() } }
@@ -34,6 +34,14 @@ extension App {
                 if let window = self?.lastActiveWindow {
                     ShortcutsDialog.present(over: window)
                 }
+            }
+        }
+        // As the Mac's: Settings on General, and a check, where this copy checks.
+        add("check-for-updates", waitsForDialogs: false) { [weak self] in
+            self?.forLive { window in
+                window.showGeneralSettings()
+                guard let updates = self?.model.updates, updates.canCheck else { return }
+                Task { await updates.check() }
             }
         }
         add("welcome") { [weak self] in self?.forLive { $0.showWelcome() } }

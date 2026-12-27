@@ -127,7 +127,7 @@ let package = Package(
             name: "ReqlyApp",
             dependencies: [
                 "AppSetup", "CGio", "CGtk", "CGtkSource", "GtkBinding", "LinuxDesktop", "LinuxTrust", "LinuxApps",
-                "LinuxSystem", "ReqlyBuild",
+                "LinuxSystem", "LinuxUpdates", "ReqlyBuild",
                 .product(name: "CoreInterface", package: "core-interface"),
                 .product(name: "BodyKit", package: "core"),
                 .product(name: "Capture", package: "core"),

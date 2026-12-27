@@ -529,7 +529,8 @@ final class MainWindow {
 
     /// The main menu, in three sections: New Request, Open…, Save Session… and Export as HAR…,
     /// with Show Live Traffic in a file's window; Devices, Set Up HTTPS…, Open Terminal and Copy
-    /// Terminal Setup; Settings, Keyboard Shortcuts, Welcome to Reqly, About Reqly and Quit.
+    /// Terminal Setup; Settings, Keyboard Shortcuts, Welcome to Reqly, About Reqly, Check for
+    /// Updates… beside it, as on the Mac, and Quit.
     private static func mainMenu(isLive: Bool) -> OpaquePointer {
         let menu = g_menu_new()!
         let files = g_menu_new()!
@@ -550,6 +551,7 @@ final class MainWindow {
         g_menu_append(general, "Keyboard Shortcuts", "app.shortcuts")
         g_menu_append(general, "Welcome to Reqly", "app.welcome")
         g_menu_append(general, "About Reqly", "app.about")
+        g_menu_append(general, "Check for Updates…", "app.check-for-updates")
         g_menu_append(general, "Quit", "app.quit")
         for section in [files, tools, general] {
             g_menu_append_section(menu, nil, cast(section))

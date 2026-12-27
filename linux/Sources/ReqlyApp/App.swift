@@ -239,6 +239,7 @@ final class App {
         let tray = Tray(app: self)
         self.tray = tray
         tray.start()
+        followUpdates()
     }
 
     /// You've confirmed the logout, and the session manager waits for Reqly's answer before it
@@ -293,6 +294,7 @@ final class App {
         isQuitting = true
         withdrawNotifications()
         tray?.stop()
+        model.updates.stop()
         let task = startClosing()
         let done = Closing()
         Task {
@@ -603,6 +605,7 @@ final class App {
         g_application_hold(cast(application))
         // The icon goes at once, rather than after the close.
         tray?.stop()
+        model.updates.stop()
         let closing = startClosing()
         Task {
             await closing.value
