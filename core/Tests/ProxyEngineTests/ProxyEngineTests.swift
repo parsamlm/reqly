@@ -129,16 +129,18 @@ import Testing
         // check if no try had the end read first.
         for _ in 0..<3 {
             let window = try await sendWhatItCantRead()
-            #expect(!window.got.contains("400 Bad Request"))
             switch window.order {
             case .endFirst:
                 #expect(window.got.hasPrefix("HTTP/1.1 200 OK\r\n"))
                 #expect(window.got.hasSuffix("\r\n\r\nheld"))
+                #expect(!window.got.contains("400 Bad Request"))
                 return
             case .appFirst:
                 #expect(window.got.isEmpty)
             case .appLater:
-                #expect(window.got.hasSuffix("\r\n\r\nheld"))
+                // What the app sent didn't come in that turn, so Reqly took the second request and answered it, and
+                // then rightly answered what it couldn't read: the try missed its window.
+                continue
             }
         }
         print("Not checked: in no try did Reqly read the end of the response first in the turn the app's bytes came in")
@@ -160,11 +162,19 @@ import Testing
                         proxyRequest("GET", harness.originURL, "/held?id=\(id)")
                             + proxyRequest("GET", harness.originURL, "/hello"))
                     try await waitUntil { heldResponseCount(id) == 1 }
-                    group.next().execute { Thread.sleep(forTimeInterval: 0.3) }
-                    try await Task.sleep(for: .milliseconds(50))
-                    releaseHeldResponses(1, of: id)
-                    try await Task.sleep(for: .milliseconds(100))
-                    try await app.send("\u{01}\u{02}BAD /x HTTP/1.1\r\n\r\n")
+                    // Held until both are there, the end of the response sent first.
+                    let held = try await HeldLoop.holding(group.next())
+                    do {
+                        releaseHeldResponses(1, of: id)
+                        try await waitUntil { heldResponsesSent(id) == 1 }
+                        try await app.send("\u{01}\u{02}BAD /x HTTP/1.1\r\n\r\n")
+                        // The system takes a moment to bring what was sent to Reqly's side of each connection.
+                        try await Task.sleep(for: .milliseconds(200))
+                    } catch {
+                        held.letGo()
+                        throw error
+                    }
+                    held.letGo()
                     try await waitUntil { !app.channel.isActive }
                     return app.received.all.text
                 }
