@@ -45,9 +45,14 @@ extension SelfCheck {
                 "open-files", windows.path,
             ], environment: ["GTK_A11Y": "none"])
         defer { one.stop() }
+        // Or its check to fail, which its report then says.
+        let said = { ((try? String(contentsOf: report, encoding: .utf8)) ?? "").split(separator: "\n").dropFirst() }
         try await until("the first Reqly to show Windows.reqly", seconds: 30) {
-            FileManager.default.fileExists(atPath: report.path + ".shown")
+            FileManager.default.fileExists(atPath: report.path + ".shown") || said().contains { $0.hasPrefix("FAIL ") }
         }
+        try require(
+            FileManager.default.fileExists(atPath: report.path + ".shown"),
+            "the first Reqly, \(one.identifier): \(said().joined(separator: " | "))")
         note("the first Reqly, \(one.identifier), started with Windows.reqly")
         let runFile = "-\(one.identifier).txt"
         try require(
