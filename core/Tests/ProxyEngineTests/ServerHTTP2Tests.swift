@@ -303,21 +303,53 @@ import Testing
         try await withDecryptingHarness(http2Origin: true) { harness in
             let origin = harness.origin.authority
             let app = try await harness.openSecureConnection(inside: .http2)
-            let broken = try await openStream(on: app, .GET, "/head-then-no-such-stream", origin)
             // What ends the connection came in the same read as the head, so the app has the head, and then the end
-            // of the stream, as the response can't go on.
-            try await waitUntil { broken.watcher.isClosed }
+            // of the stream, as the response can't go on. The next request goes out as the stream closes, from the
+            // connection's event loop, as a busy machine can hold the test itself up for longer than TLS waits.
+            let next = StreamWatcher()
+            let broken = try await openStream(
+                on: app, .GET, "/head-then-no-such-stream", origin,
+                watcher: StreamWatcher { startStream(on: app, .GET, "/hello", origin, watcher: next) })
+            try await waitUntil { next.isClosed }
             #expect(broken.watcher.status == 200)
-            let next = try await sendOverStream(app, .GET, "/hello", authority: origin)
-            #expect(next.body == "hello")
+            #expect(next.status == 200)
+            #expect(next.hasEnded)
+            #expect(next.bodyBytes == 5)
             #expect(harness.origin.connectionCount == 2)
-            // The exchange ended seconds before TLS gave up and the connection closed, by the times Reqly and the
-            // website noted as each happened, as a busy machine can hold the test itself up for seconds.
-            try await waitUntil { harness.origin.openConnectionCount == 1 }
+            // The exchange ended seconds before TLS gave up and the connection closed, and the next request came
+            // before it closed, by the times Reqly and the website noted as each happened.
+            try await waitUntil { !harness.origin.connectionCloseTimes.isEmpty }
             let events = try await harness.log.wait { $0.contains { $0.failure != nil } }
             let ended = try #require(events.first { $0.failure != nil }?.time)
+            let sent = try #require(events.first { $0.requestHead?.target == "/hello" }?.time)
             let closed = try #require(harness.origin.connectionCloseTimes.first)
             #expect(closed.timeIntervalSince(ended) > 2)
+            #expect(sent < closed)
+        }
+    }
+
+    @Test func givesASlowAppTheEndOfAResponseThatCameWithWhatBrokeTheConnection() async throws {
+        // The app is still sending its upload, which the server answers as its head comes, and takes nothing of the
+        // response for now, so Reqly stops reading it from the server, which sends it until it may send no more, then
+        // the end of the response and something that ends the whole connection, at once. As the stream is still open
+        // for the upload, NIO holds the end for it until Reqly reads from it again, which it does as NIO is done with
+        // the connection, so the app has the whole response once it reads, rather than one that broke off.
+        try await withDecryptingHarness(http2Origin: true) { harness in
+            let origin = harness.origin.authority
+            let app = try await harness.openSecureConnection(inside: .http2)
+            let slow = try await openStream(
+                on: app, .POST, "/endless-then-no-such-stream", origin, body: 1000, ends: false, reads: false)
+            // Reqly closed the connection, as NIO is done with it, before the app reads.
+            try await waitUntil { harness.origin.connectionCount == 1 && harness.origin.openConnectionCount == 0 }
+            try await slow.stream.eventLoop.submit {
+                try slow.stream.syncOptions?.setOption(ChannelOptions.autoRead, value: true)
+                slow.stream.read()
+            }.get()
+            try await waitUntil { slow.watcher.isClosed }
+            #expect(slow.watcher.status == 200)
+            #expect(slow.watcher.hasEnded)
+            let events = try await harness.log.wait { $0.contains { $0.isResponseEnd || $0.failure != nil } }
+            #expect(events.compactMap(\.failure).isEmpty)
         }
     }
 
@@ -595,18 +627,27 @@ import Testing
     }
 }
 
-/// What an app has had on a stream it keeps open: the response's status, how much of the body, and whether the stream
-/// closed.
+/// What an app has had on a stream it keeps open: the response's status, how much of the body, whether the response
+/// ended, and whether the stream closed.
 private final class StreamWatcher: ChannelInboundHandler, Sendable {
     typealias InboundIn = HTTPClientResponsePart
 
     private let statusCode = Atomic<Int>(0)
     private let bytes = Atomic<Int>(0)
+    private let ended = Atomic<Bool>(false)
     private let closed = Atomic<Bool>(false)
+    /// What the app does as the stream closes, on the connection's event loop.
+    private let whenClosed: (@Sendable () -> Void)?
+
+    init(whenClosed: (@Sendable () -> Void)? = nil) {
+        self.whenClosed = whenClosed
+    }
 
     /// The status of the response, once its head has come, or 0.
     var status: Int { statusCode.load(ordering: .relaxed) }
     var bodyBytes: Int { bytes.load(ordering: .relaxed) }
+    /// Whether the response's end came, rather than the stream closing before it.
+    var hasEnded: Bool { ended.load(ordering: .relaxed) }
     /// Whether the stream closed, after which what came on it before shows too.
     var isClosed: Bool { closed.load(ordering: .acquiring) }
 
@@ -617,33 +658,51 @@ private final class StreamWatcher: ChannelInboundHandler, Sendable {
         case .body(let buffer):
             bytes.add(buffer.readableBytes, ordering: .relaxed)
         case .end:
-            break
+            ended.store(true, ordering: .relaxed)
         }
     }
 
     func channelInactive(context: ChannelHandlerContext) {
         closed.store(true, ordering: .releasing)
+        whenClosed?()
         context.fireChannelInactive()
     }
 }
 
-/// Opens a stream, sends a request with `body` bytes, and its end if `ends`, and keeps the stream open.
+/// Opens a stream, sends a request with `body` bytes, and its end if `ends`, and keeps the stream open. An app that
+/// doesn't read takes nothing that comes on the stream until it asks to.
 private func openStream(
     on multiplexer: NIOHTTP2Handler.StreamMultiplexer, _ method: HTTPMethod, _ path: String, _ authority: String,
-    headers: HTTPHeaders = [:], body: Int = 0, ends: Bool = true
+    headers: HTTPHeaders = [:], body: Int = 0, ends: Bool = true, reads: Bool = true,
+    watcher: StreamWatcher = StreamWatcher()
 ) async throws -> (stream: any Channel, watcher: StreamWatcher) {
-    let watcher = StreamWatcher()
-    let stream = try await multiplexer.createStreamChannel { stream in
+    let stream = try await startStream(
+        on: multiplexer, method, path, authority, headers: headers, body: body, ends: ends, reads: reads,
+        watcher: watcher
+    ).get()
+    return (stream, watcher)
+}
+
+/// Opens a stream and sends a request on it, as `openStream` does, without waiting for either, so an app can on the
+/// connection's event loop.
+@discardableResult
+private func startStream(
+    on multiplexer: NIOHTTP2Handler.StreamMultiplexer, _ method: HTTPMethod, _ path: String, _ authority: String,
+    headers: HTTPHeaders = [:], body: Int = 0, ends: Bool = true, reads: Bool = true, watcher: StreamWatcher
+) -> EventLoopFuture<any Channel> {
+    var all: HTTPHeaders = ["Host": authority]
+    all.add(contentsOf: headers)
+    let head = HTTPRequestHead(version: .http1_1, method: method, uri: path, headers: all)
+    return multiplexer.createStreamChannel { stream in
         stream.eventLoop.makeCompletedFuture {
+            if !reads {
+                try stream.syncOptions?.setOption(ChannelOptions.autoRead, value: false)
+            }
             try stream.pipeline.syncOperations.addHandlers([
                 HTTP2FramePayloadToHTTP1ClientCodec(httpProtocol: .https), watcher,
             ])
         }
-    }.get()
-    var all: HTTPHeaders = ["Host": authority]
-    all.add(contentsOf: headers)
-    let head = HTTPRequestHead(version: .http1_1, method: method, uri: path, headers: all)
-    try await stream.eventLoop.submit {
+    }.map { stream in
         stream.write(HTTPClientRequestPart.head(head), promise: nil)
         if body > 0 {
             let bytes = ByteBuffer(repeating: UInt8(ascii: "x"), count: body)
@@ -653,8 +712,8 @@ private func openStream(
             stream.write(HTTPClientRequestPart.end(nil), promise: nil)
         }
         stream.flush()
-    }.get()
-    return (stream, watcher)
+        return stream
+    }
 }
 
 /// Sends `count` requests at once, each on a stream of its own.

@@ -809,6 +809,15 @@ final class RawFrameWriter: ChannelOutboundHandler {
         context.writeAndFlush(NIOAny(frames), promise: nil)
     }
 
+    /// Sends an empty DATA frame that ends `stream`, then an empty DATA frame for `other`, in one write.
+    func sendEnd(on stream: Int, thenDataOn other: Int) {
+        guard let context else { return }
+        var frames = context.channel.allocator.buffer(capacity: 18)
+        Self.write(type: 0, flags: 0x1, stream: stream, payload: [], to: &frames)
+        Self.write(type: 0, flags: 0, stream: other, payload: [], to: &frames)
+        context.writeAndFlush(NIOAny(frames), promise: nil)
+    }
+
     /// Sends a WINDOW_UPDATE for the connection that adds nothing, which HTTP/2 doesn't allow, then the head of a 204
     /// that ends `stream`, in one write.
     func sendWindowUpdateOfNothing(thenHeadOn stream: Int) {

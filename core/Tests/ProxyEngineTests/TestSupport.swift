@@ -265,6 +265,10 @@ final class OriginHandler: ChannelInboundHandler {
     private var body = ByteBuffer()
     /// The `/endless` response being sent: its `id`, and how many bytes of its body have gone.
     private var endless: (id: String, sent: Int)?
+    /// What the website sends once the app has taken none of an endless body for a second, if anything.
+    private var onceHeld: (() -> Void)?
+    /// Sends `onceHeld`, unless the piece of the body on its way goes first.
+    private var holdCheck: Scheduled<Void>?
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         switch unwrapInboundIn(data) {
@@ -274,6 +278,10 @@ final class OriginHandler: ChannelInboundHandler {
             if head.uri == "/reset-at-head" {
                 // Over HTTP/2, resets the stream as the request's head comes, without its body.
                 context.close(promise: nil)
+            } else if head.uri == "/endless-then-no-such-stream" {
+                // Answers as the request's head comes, whether the rest of the request comes or not.
+                self.head = nil
+                respond(to: head, context: context)
             }
         case .body(var buffer):
             body.writeBuffer(&buffer)
@@ -285,15 +293,24 @@ final class OriginHandler: ChannelInboundHandler {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        holdCheck?.cancel()
         if let endless {
             endlessResponsesClosed.withLock { $0[endless.id] = endless.sent }
         }
         context.fireChannelInactive()
     }
 
-    /// Sends the next piece of an `/endless` body once the last has gone, right away or after `pause`.
+    /// Sends the next piece of an endless body once the last has gone, right away or after `pause`, and
+    /// `onceHeld` if it hasn't gone a second later.
     private func sendEndlessPiece(of size: Int, every pause: TimeAmount?, context: ChannelHandlerContext) {
         let piece = ByteBuffer(repeating: UInt8(ascii: "x"), count: size)
+        if let onceHeld {
+            holdCheck?.cancel()
+            holdCheck = context.eventLoop.assumeIsolated().scheduleTask(in: .seconds(1)) {
+                self.onceHeld = nil
+                onceHeld()
+            }
+        }
         context.writeAndFlush(wrapOutboundOut(.body(.byteBuffer(piece)))).assumeIsolated().whenSuccess {
             self.endless?.sent += size
             let next = { self.sendEndlessPiece(of: size, every: pause, context: context) }
@@ -414,6 +431,18 @@ final class OriginHandler: ChannelInboundHandler {
             let writer = try? connection.pipeline.syncOperations.handler(type: RawFrameWriter.self)
             writer?.sendHead(on: Int(stream), thenDataOn: Int(Int32.max))
             (try? connection.pipeline.syncOperations.handler(type: Deafness.self))?.isDeaf = true
+        case "/endless-then-no-such-stream":
+            // Over HTTP/2, as the request's head comes, a body that goes on as the app takes it, as `/endless`'s does,
+            // until the app has taken none of it for a second, as the website may send no more until the app has,
+            // then the end of the stream and a frame for a stream the app never opened, which ends the whole
+            // connection for the app once it has the end, in one write.
+            guard let stream = try? context.channel.syncOptions?.getOption(HTTP2StreamChannelOptions.streamID),
+                let writer = try? context.channel.parent?.pipeline.syncOperations.handler(type: RawFrameWriter.self)
+            else { break }
+            onceHeld = { writer.sendEnd(on: Int(stream), thenDataOn: Int(Int32.max)) }
+            let responseHead = HTTPResponseHead(version: .http1_1, status: .ok)
+            context.writeAndFlush(wrapOutboundOut(.head(responseHead)), promise: nil)
+            sendEndlessPiece(of: 16 << 10, every: nil, context: context)
         case "/window-update-of-nothing":
             // Over HTTP/2, a WINDOW_UPDATE for the connection that adds nothing, which ends the whole connection for
             // the app, then the answer, in the same write.
