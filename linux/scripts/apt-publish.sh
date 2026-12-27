@@ -19,10 +19,10 @@
 #              there, and a dry run goes on with a throwaway key
 #   signing    real, for the subkey the variable names, or throwaway
 #   deploy     true for a release, or a run by hand without dry-run
-# release stops when TAG's release is a draft or isn't there, or is the latest release, and for a
-# run by hand, when the latest release is a Linux one. Then it prints the command that sets the
-# Mac's newest release as the latest again: copies of Reqly for Mac read their updates from it. It
-# asks GitHub with gh, for REPOSITORY, such as parsamlm/reqly.
+# release stops when TAG's release is a draft or isn't there, and for a release or a run by hand,
+# when the latest release is a Linux one, this one or another. Then it prints the command that sets
+# the Mac's newest release as the latest again: copies of Reqly for Mac read their updates from it.
+# It asks GitHub with gh, for REPOSITORY, such as parsamlm/reqly.
 # key makes <folder>, which only its owner can open, and in it the GnuPG folder gnupg, with the
 # subkey that signs: APT_SIGNING_KEY, the subkey's secret part, armored, as gpg
 # --export-secret-subkeys gives it, with APT_SIGNING_PASSPHRASE, its passphrase, in the file
@@ -37,17 +37,19 @@
 #   previous      <folder>, or nothing
 # build runs apt-repository.sh build with <folder>'s GnuPG folder and passphrase. That stops if the
 # subkey ends within 14 days, and warns when it ends within a year and the keyring has no subkey
-# that ends later. Then it adds what GitHub Pages needs: .nojekyll, so Pages serves every file as it
-# is, and CNAME, apt.reqly.net. In GitHub Actions the releases come only from --github, so
-# apt-repository.sh checks each .deb's attestation; --folder is for checks. It says:
+# that ends later. Once that's done, whether it signed or stopped, build deletes the GnuPG folder
+# and the passphrase, so the subkey is gone before the steps after it run. Then it adds what GitHub
+# Pages needs: .nojekyll, so Pages serves every file as it is, and CNAME, apt.reqly.net. In GitHub
+# Actions the releases come only from --github, so apt-repository.sh checks each .deb's
+# attestation; --folder is for checks. It says:
 #   tree          <out>
 # deploy makes one commit of the tree, with no history, so old .debs never pile up in git, and
 # force-pushes it to the gh-pages branch of <repository>, whose name must be reqly-apt, never the
 # app's own. Then it checks that the branch is that commit. To an SSH address, such as
 # git@github.com:parsamlm/reqly-apt.git, it pushes with APT_DEPLOY_KEY, a deploy key's private part,
 # from a file in <folder>, and only to the host key GitHub publishes for github.com.
-# clean stops <folder>'s gpg-agent and deletes <folder>, with the GnuPG folder, the passphrase and
-# the deploy key's file. The workflow runs it however the job ends.
+# clean stops <folder>'s gpg-agent and deletes <folder>, with the GnuPG folder and the passphrase,
+# if build hasn't, and the deploy key's file. The workflow runs it however the job ends.
 # It uses bash, coreutils, gpg, gpg-agent, jq and git, gh for release, ssh for deploy, and what
 # apt-repository.sh uses for build.
 set -euo pipefail
@@ -193,6 +195,10 @@ case $command in
             if [[ $latest == "$tag" ]]; then
                 fail "The release $tag is the latest release, which copies of Reqly for Mac read their updates" \
                     "from. Set the Mac's newest release as the latest again, then run this by hand: $(macCommand)"
+            elif [[ $latest == linux-v* ]]; then
+                fail "The latest release is $latest, a Linux one, and copies of Reqly for Mac read their updates" \
+                    "from the latest. Set the Mac's newest release as the latest again, then run this by hand:" \
+                    "$(macCommand)"
             fi
             echo "apt-publish.sh: $tag is published, and isn't the latest release${latest:+, $latest is}." >&2
         elif [[ $event == workflow_dispatch ]]; then
@@ -298,8 +304,14 @@ case $command in
         options=(--keyring "$keyring" --signing-key "$signing")
         [[ ! -f $work/passphrase ]] || options+=(--passphrase-file "$work/passphrase")
         [[ -z $previous ]] || options+=(--previous "$previous")
+        built=0
         GNUPGHOME=$work/gnupg bash "$root/linux/scripts/apt-repository.sh" build "${source[@]}" "${options[@]}" \
-            "$out" >&2
+            "$out" >&2 || built=$?
+        # Only this signs: the subkey goes now, whatever happened.
+        gpgconf --homedir "$work/gnupg" --kill all 2>/dev/null || true
+        rm -rf -- "$work/gnupg" "$work/passphrase"
+        [[ ! -e $work/gnupg && ! -e $work/passphrase ]] || fail "$work/gnupg or $work/passphrase is still there."
+        ((built == 0)) || exit "$built"
         : >"$out/.nojekyll"
         printf 'apt.reqly.net\n' >"$out/CNAME"
         chmod 0644 "$out/.nojekyll" "$out/CNAME"

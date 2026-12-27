@@ -12,10 +12,11 @@
 #   keyring its packages carry against the release before's, the release it drafts, and what it
 #   refuses;
 # - apt-publish.sh's steps, with that stand-in for gh: what gate decides for each event, release's
-#   refusal of a draft, of a release that's the latest, and of a Linux latest release, with the
-#   command it prints; key's refusals of a secret with the main key's secret part, or another
-#   key's, or other subkeys'; build's stop when the subkey ends within 14 days, and its warning
-#   when it ends within a year with no later subkey in the keyring; deploy, twice, to a local bare
+#   refusal of a draft, of a release that's the latest, and of a Linux latest release, for a release
+#   and by hand, with the command it prints; key's refusals of a secret with the main key's secret
+#   part, or another key's, or other subkeys'; build's stop when the subkey ends within 14 days,
+#   and its warning when it ends within a year with no later subkey in the keyring, and that the
+#   subkey and its passphrase are gone once it has signed or stopped; deploy, twice, to a local bare
 #   repository, as one commit each time, and with a stand-in for ssh, to GitHub's address, with the
 #   deploy key's file and GitHub's host key; that no secret is printed; and that clean leaves
 #   nothing, with no gpg-agent running. Then the whole of a release's run, step after step.
@@ -761,6 +762,11 @@ EVENT=release TAG=linux-v1.0.0 refuses "a release that's the latest" \
 EVENT=workflow_dispatch refuses "a run by hand while a Linux release is the latest" \
     "The latest release is linux-v1.0.0, a Linux one" publish release
 grep -qF 'gh release edit v1.2 --repo parsamlm/reqly --latest' <<<"$said" || bad "It didn't print the command: $said"
+published linux-v1.0.1
+EVENT=release TAG=linux-v1.0.1 refuses "a release while another Linux release is the latest" \
+    "The latest release is linux-v1.0.0, a Linux one" publish release
+grep -qF 'gh release edit v1.2 --repo parsamlm/reqly --latest' <<<"$said" || bad "It didn't print the command: $said"
+rm "$GH_STAND_IN/api/repos_parsamlm_reqly_releases_tags_linux-v1.0.1"
 latest v1.2
 published linux-v1.0.0 true
 EVENT=release TAG=linux-v1.0.0 refuses "a release that's a draft" "The release linux-v1.0.0 is a draft" publish release
@@ -877,7 +883,18 @@ done
 versions=$(sed -n 's/^Version: //p' "$tree/dists/beta/main/binary-amd64/Packages" | tr '\n' ' ')
 [[ $versions == "1.0.0-1 1.0.0~beta.1-1 " ]] ||
     bad "build: beta has $(sed -n 's/^Version: //p' "$tree/dists/beta/main/binary-amd64/Packages")"
-ok "build: signed with the subkey from APT_SIGNING_KEY, its passphrase from the file, with .nojekyll and CNAME"
+# The subkey is gone once it has signed, and no agent keeps it.
+gone() {
+    local process
+    [[ ! -e $1/gnupg && ! -e $1/passphrase ]] || bad "$2: the GnuPG folder or the passphrase is still there."
+    for process in /proc/[0-9]*; do
+        ! tr '\0' ' ' <"$process/cmdline" 2>/dev/null | grep -qE -- "$1/gnupg( |\$)" ||
+            bad "$2: a process still runs with the GnuPG folder: $(tr '\0' ' ' <"$process/cmdline")"
+    done
+}
+gone "$runWork" "build"
+ok "build: signed with the subkey from APT_SIGNING_KEY, its passphrase from the file, with .nojekyll and CNAME," \
+    "then deleted the subkey and its passphrase"
 
 for case in "soon:within 14 days" "main-soon:within 14 days" "half-year:has no subkey that ends later" \
     "half-year-later:"; do
@@ -891,6 +908,7 @@ for case in "soon:within 14 days" "main-soon:within 14 days" "half-year:has no s
         refuses "build with a subkey that ends within 14 days ($name)" "$text" publish build --work "$runWork" \
             --keyring "$committed" --signing-key "${keys[1]}" --folder "$work/none" --out "$runWork/tree"
         [[ ! -e $runWork/tree ]] || bad "build with $name left a tree."
+        gone "$runWork" "build that stopped ($name)"
     else
         passes "build with $name" publish build --work "$runWork" --keyring "$committed" --signing-key "${keys[1]}" \
             --folder "$work/none" --out "$runWork/tree"
