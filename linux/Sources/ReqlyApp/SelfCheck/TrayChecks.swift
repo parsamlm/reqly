@@ -1307,10 +1307,11 @@ extension SelfCheck {
     /// on a dark panel and dark on a light one, at 16, 22 and 24 pixels, with enough pixels in the
     /// text's color to catch a glyph GTK doesn't recolor. At 16 pixels, on the grid it's drawn on, a
     /// few pixels are where they should be: the bars' and the band's in the text's color, the disc's,
-    /// below the band and in the gap between the band and the line, partway between the text's color
-    /// and the panel's, and the panel's below the line, above the disc and in the corner, which
-    /// catches a glyph drawn wrong, such as one whose band touches the line. The text check in
-    /// ``checkTrayItem(_:standIn:)`` keeps masks and clip paths out.
+    /// below the band, in the gap between the band and the line and in the line's row, where the
+    /// line stops at the disc, partway between the text's color and the panel's, and the panel's
+    /// above and below the line, above the disc and in the corner, which catches a glyph drawn
+    /// wrong, such as one whose band touches the line or whose line runs through the disc. The text
+    /// check in ``checkTrayItem(_:standIn:)`` keeps masks and clip paths out.
     private func checkGlyph() throws {
         guard let display = gdk_display_get_default(), let theme = gtk_icon_theme_get_for_display(display),
             let native = gtk_widget_get_native(window.window), let renderer = gtk_native_get_renderer(native)
@@ -1398,11 +1399,13 @@ extension SelfCheck {
     /// Pixels of the glyph drawn at 16 pixels, 4 in from the picture's corner, each wholly inside
     /// one of its shapes: the left bar's and the right one's, at x 2 and 13 of row 7, the line's
     /// only row, and the band's, the line inside the disc, at x 7 of row 5, in the text's color;
-    /// the disc's, at 38% of it, at x 8 of row 9, and of row 6, the gap between the band and the
-    /// line, partway from the panel's color to the text's, as GTK blends it, and not the text's;
-    /// and outside the shapes, at x 2 of row 8, below the line, at x 8 of row 1, above the disc,
-    /// and at x 0 of row 0, the panel's. So a glyph whose band touches the line, or whose line is 2
-    /// pixels high, fails. Returns how far the disc's two are from the panel's color to the text's.
+    /// the disc's, at 38% of it, at x 8 of row 9, of row 7, the line's row, where the line stops at
+    /// the disc, and of row 6, the gap between the band and the line, partway from the panel's color
+    /// to the text's, as GTK blends it, and not the text's; and outside the shapes, at x 2 of rows 6
+    /// and 8, above and below the line, at x 8 of row 1, above the disc, and at x 0 of row 0, the
+    /// panel's. So a glyph whose band touches the line, whose line is 2 pixels high or whose line
+    /// runs through the disc fails. Returns how far the disc at row 9 and the gap are from the
+    /// panel's color to the text's.
     private func checkGlyphPixels(
         _ bytes: [UInt8], width: Int, text: GdkRGBA, panel: GdkRGBA, _ scheme: String
     ) throws -> (disc: Double, gap: Double) {
@@ -1421,8 +1424,10 @@ extension SelfCheck {
         let isDisc = { (found: Double) in (0.15...0.75).contains(share(found)) }
         let wanted: [(x: Int, y: Int, what: String, isRight: (Double) -> Bool)] = [
             (2, 7, "the left bar", isText), (13, 7, "the right bar", isText), (7, 5, "the band", isText),
-            (8, 9, "the disc", isDisc), (8, 6, "the gap between the band and the line", isDisc),
-            (2, 8, "below the line", isPanel), (8, 1, "above the disc", isPanel), (0, 0, "the corner", isPanel),
+            (8, 9, "the disc", isDisc), (8, 7, "the disc in the line's row", isDisc),
+            (8, 6, "the gap between the band and the line", isDisc),
+            (2, 6, "above the line", isPanel), (2, 8, "below the line", isPanel), (8, 1, "above the disc", isPanel),
+            (0, 0, "the corner", isPanel),
         ]
         for pixel in wanted {
             let found = value(pixel.x, pixel.y)
