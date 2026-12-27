@@ -33,10 +33,9 @@ extension SelfCheck {
     /// started on the last crash's folder offers to report it: see ``checkCrashOffer()``; and one
     /// with only the first crash's report, newer than when it last looked: see
     /// ``checkOfferAlone(after:)``. Then GLib's crash with the journal as the standard error: see
-    /// ``checkJournal(backtracer:)``. Then the
-    /// launcher: once with `XDG_STATE_HOME` set, where the crash's report must go in the folder
-    /// Reqly reads, and once as plain `reqly`, from a folder whose own `swift-backtrace` must not
-    /// run.
+    /// ``checkJournal(backtracer:)``. Then the launcher: once with `XDG_STATE_HOME` set, where the
+    /// crash's report must go in the folder Reqly reads, and once as plain `reqly`, from a folder
+    /// whose own `swift-backtrace` must not run.
     func checkCrashes() async throws {
         let program = ProxyGuard.currentExecutable
         let beside = URL(filePath: program).deletingLastPathComponent().appending(path: "swift-backtrace").path

@@ -19,10 +19,10 @@ extension SelfCheck {
     /// off, and the button says so, and Shift+Ctrl+B, Shift+Ctrl+T and Space in the Rules menu to
     /// screen readers too; Keyboard Shortcuts opens over the window Ctrl+? is pressed in, focused,
     /// and closes; the new actions wait behind a dialog; F1 opens Help, over About too, which a
-    /// test run only notes; Shift+Ctrl+D runs Devices, not GTK's
-    /// Inspector; a file's window has no capture switch or Rules button, the Request menu's entries
-    /// in its rows' menu, and Show Live Traffic; Ctrl+W closes it, but not the live window; the new
-    /// events reach the app's model. GTK warns of nothing meanwhile.
+    /// test run only notes; Shift+Ctrl+D runs Devices, not GTK's Inspector; a file's window has no
+    /// capture switch or Rules button, the Request menu's entries in its rows' menu, and Show Live
+    /// Traffic; Ctrl+W closes it, but not the live window; the new events reach the app's model.
+    /// GTK warns of nothing meanwhile.
     func checkFrame() async throws {
         let window = window
         _ = try await session()

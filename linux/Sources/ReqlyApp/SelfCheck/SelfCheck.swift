@@ -7,9 +7,9 @@ import LinuxSystem
 
 /// The self-check, `--smoke <report>`: runs its parts one after another on the main loop, each
 /// within its time limit, or only the ones `--smoke-parts` names, which may be ones that run only
-/// by name, such as `speed`, and writes PASS or FAIL for each to the report, with what it found. Then Reqly quits, with status 0 when every part
-/// passed and 1 when any failed. linux/scripts/app.sh's `self-check` runs it headless, with
-/// stand-ins for your settings.
+/// by name, such as `speed`, and writes PASS or FAIL for each to the report, with what it found.
+/// Then Reqly quits, with status 0 when every part passed and 1 when any failed.
+/// linux/scripts/app.sh's `self-check` runs it headless, with stand-ins for your settings.
 ///
 /// Each feature lists its own parts, in a file of its own beside this one; ``parts`` puts the
 /// lists in order.
