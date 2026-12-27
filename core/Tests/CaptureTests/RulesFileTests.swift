@@ -56,9 +56,9 @@ import Testing
 
     @Test func readsAStatusBelow200AsAnEarlierReqlySavedIt() throws {
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        // Earlier versions took any status from 100, which can't end a response below 200. The rules read and save as
-        // they were: the engine answers with a 500 instead, or leaves the response's status, and the editors ask for
-        // another status before they save.
+        // Earlier versions took any status from 100, though one below 200 can't end a response. The rules read and
+        // save as they were: the engine answers with a 500 instead, or leaves the response's status, and the editors
+        // ask for another status before they save.
         let rules = RuleSet(
             rules: [
                 Rule(name: "Early", match: RequestMatch(), action: .block(.status(100))),
