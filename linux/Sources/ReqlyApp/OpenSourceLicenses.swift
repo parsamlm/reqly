@@ -2,12 +2,14 @@ import CGtk
 import Foundation
 import GtkBinding
 import LinuxDesktop
+import LinuxSystem
 
 /// The open-source code inside Reqly for Linux, each package with its license and notices in
 /// full, and the libraries it uses from your system, each with its license by name: the list
 /// tools/acknowledgements.py writes, linux/packaging/acknowledgements.json. The package installs
 /// it as /usr/share/reqly/acknowledgements.json, and a program run from the build folder reads the
-/// repository's, as it finds the app's icons there.
+/// repository's, as it finds the app's icons there. A development build installed by hand, built
+/// where its checkout isn't, reads the copy linux/README.md's steps install in its own data folder.
 struct Acknowledgements: Decodable, Equatable {
     /// A package whose code is inside Reqly.
     struct Package: Decodable, Equatable {
@@ -47,11 +49,18 @@ struct Acknowledgements: Decodable, Equatable {
     /// linux/packaging/acknowledgements.json in the checkout this program was built from.
     static let builtFrom = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appending(path: "packaging/acknowledgements.json")
+    /// The copy in the build's own data folder, a development build's `~/.local/share/reqly-devel`,
+    /// beside its secrets when there's no keyring.
+    static var ownCopy: URL { LinuxFolders().secretsFolder.appending(path: "acknowledgements.json") }
 
     /// The list `program` reads: the package's, or for any other program the checkout's, as it
-    /// takes the app's icons from it (``Icons/usesCheckoutIcons(program:)``).
-    static func file(program: String = ProxyGuard.currentExecutable) -> URL {
-        Icons.usesCheckoutIcons(program: program) ? builtFrom : installed
+    /// takes the app's icons from it (``Icons/usesCheckoutIcons(program:)``), or where the checkout
+    /// isn't, as on a desktop that runs a copy built in Docker, `own`.
+    static func file(
+        program: String = ProxyGuard.currentExecutable, checkout: URL = builtFrom, own: URL = ownCopy
+    ) -> URL {
+        guard Icons.usesCheckoutIcons(program: program) else { return installed }
+        return FileManager.default.fileExists(atPath: checkout.path) ? checkout : own
     }
 
     /// The list in `file`, or `nil` when there's none or it isn't one.

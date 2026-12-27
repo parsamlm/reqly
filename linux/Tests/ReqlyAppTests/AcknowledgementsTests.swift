@@ -12,6 +12,19 @@ import Testing
         #expect(Acknowledgements.builtFrom.path.hasSuffix("/linux/packaging/acknowledgements.json"))
     }
 
+    /// A development build installed by hand, built where its checkout isn't, as in Docker, reads
+    /// the copy linux/README.md's steps install in its own data folder. The package's never does.
+    @Test func readsItsOwnCopyWhereTheCheckoutIsnt() {
+        let gone = URL(filePath: "/nonexistent/linux/packaging/acknowledgements.json")
+        let own = URL(filePath: "/home/you/.local/share/reqly-devel/acknowledgements.json")
+        let devel = "/home/you/.local/bin/reqly-devel"
+        #expect(Acknowledgements.file(program: devel, checkout: gone, own: own) == own)
+        #expect(Acknowledgements.file(program: devel, own: own) == Acknowledgements.builtFrom)
+        let package = "/usr/lib/reqly/reqly"
+        #expect(Acknowledgements.file(program: package, checkout: gone, own: own) == Acknowledgements.installed)
+        #expect(Acknowledgements.ownCopy.path.hasSuffix("/reqly-devel/acknowledgements.json"))
+    }
+
     /// The repository's list, which tools/acknowledgements.py writes, as the app reads it: every
     /// package with its license and notices, and From your system with each library's license.
     @Test func readsTheRepositorysList() throws {
