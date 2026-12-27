@@ -1,5 +1,6 @@
 import AppSetup
 import Foundation
+import LinuxTrust
 import Testing
 
 @testable import ReqlyApp
@@ -87,7 +88,7 @@ import Testing
         #expect(DpkgQuery(path: notRunnable.path).run() == .failure(.missing(path: notRunnable.path)))
         // A file it may run, which Linux can't, with neither a program's header nor a script's.
         let tools = try standInDpkgQuery("", in: folder)
-        try Data([0x00, 0x01, 0x02, 0x03]).write(to: URL(filePath: tools).appending(path: "dpkg-query"))
+        try writeProgram(Data([0x00, 0x01, 0x02, 0x03]), at: URL(filePath: tools).appending(path: "dpkg-query"))
         #expect(DpkgQuery(path: tools).run() == .failure(.couldNotStart(ENOEXEC)))
         let missing = DpkgQuery.Failure.missing(path: "/usr/bin:/bin")
         #expect(missing.description == "there's no dpkg-query in /usr/bin:/bin")
@@ -134,8 +135,20 @@ func dpkgScratchFolder() throws -> URL {
 func standInDpkgQuery(_ body: String, in folder: URL) throws -> String {
     let tools = folder.appending(path: "tools-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
-    let program = tools.appending(path: "dpkg-query")
-    try Data("#!/bin/sh\n\(body)\n".utf8).write(to: program)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+    try writeProgram(Data("#!/bin/sh\n\(body)\n".utf8), at: tools.appending(path: "dpkg-query"))
     return tools.path
+}
+
+/// Writes `contents` to `file` as a program you can run, through a shell of its own, which reads
+/// them on its input, so this process never has the file open for writing. The tests run side by
+/// side in one process, and others start programs all the time: one started while this process
+/// had the file open gets a copy of that descriptor, which it holds until it runs its own program,
+/// and running the file meanwhile fails with "Text file busy". Once the shell that wrote it has
+/// ended, nothing has it open for writing.
+func writeProgram(_ contents: Data, at file: URL) throws {
+    let ended = try ToolRun(
+        path: "/bin/sh", arguments: ["-c", #"cat > "$1" && chmod 755 "$1""#, "sh", file.path],
+        environment: ["PATH": "/usr/bin:/bin"], input: contents, timeLimit: 30
+    ).run()
+    try #require(ended.status == 0, "Couldn't write \(file.path): \(ended.errorText)")
 }
