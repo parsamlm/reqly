@@ -1304,11 +1304,14 @@ extension SelfCheck {
     // MARK: - The glyph
 
     /// The glyph as GTK finds it by name and draws a symbolic icon, in a panel's text color: light
-    /// on a dark panel and dark on a light one, at 16, 22 and 24 pixels, which catches a glyph GTK
-    /// doesn't recolor. At 16 pixels, on the grid it's drawn on, a few pixels are where they should
-    /// be: the bars' and the band's in the text's color, the disc's below the band between it and
-    /// the panel's, and the corner's the panel's, which catches a glyph drawn wrong. The text check
-    /// in ``checkTrayItem(_:standIn:)`` keeps masks and clip paths out.
+    /// on a dark panel and dark on a light one, at 16, 22 and 24 pixels, with enough pixels in the
+    /// text's color to catch a glyph GTK doesn't recolor. At 16 pixels, on the grid it's drawn on, a
+    /// few pixels are where they should be: the bars' and the band's in the text's color, the disc's,
+    /// below the band, in the gap between the band and the line and in the line's row, where the
+    /// line stops at the disc, partway between the text's color and the panel's, and the panel's
+    /// above and below each bar, above the disc and in the corner, which catches a glyph drawn
+    /// wrong, such as one whose band touches the line or whose line runs through the disc. The text
+    /// check in ``checkTrayItem(_:standIn:)`` keeps masks and clip paths out.
     private func checkGlyph() throws {
         guard let display = gdk_display_get_default(), let theme = gtk_icon_theme_get_for_display(display),
             let native = gtk_widget_get_native(window.window), let renderer = gtk_native_get_renderer(native)
@@ -1366,53 +1369,77 @@ extension SelfCheck {
                 let height = Int(gdk_texture_get_height(texture))
                 var bytes = [UInt8](repeating: 0, count: width * height * 4)
                 bytes.withUnsafeMutableBufferPointer { gdk_texture_download(texture, $0.baseAddress, gsize(width * 4)) }
-                // The glyph's own pixels: light on the dark panel, dark on the light one.
+                // The glyph's own pixels: light on the dark panel, dark on the light one. Its lines
+                // are a pixel high on its grid, so it has fewer of them than its size: with GTK 4.14,
+                // 4.18 and 4.22, 12 at 16 pixels, 16 at 22 and 18 at 24, or 28 on 4.22's dark panel.
+                // A glyph GTK doesn't recolor has none on the dark panel, so 3 catches that, and stays
+                // below the bars' own 4 at 16 pixels, so a glyph that's lost its band fails on the band.
                 let wantsLight = scheme.name == "dark"
                 let glyphPixels = stride(from: 0, to: bytes.count, by: 4).filter { pixel in
                     let channels = bytes[pixel..<pixel + 3]
                     return wantsLight ? channels.allSatisfy { $0 >= 0xC0 } : channels.allSatisfy { $0 <= 0x40 }
                 }.count
                 try require(
-                    glyphPixels >= size,
+                    glyphPixels >= 3,
                     "at \(size) pixels, on a \(scheme.name) panel, the glyph has \(glyphPixels) "
                         + "\(wantsLight ? "light" : "dark") pixels")
-                found.append("\(size) px \(scheme.name): \(glyphPixels)")
+                var drawn = "\(size) px \(scheme.name): \(glyphPixels)"
                 if size == 16 {
-                    try checkGlyphPixels(bytes, width: width, text: scheme.text, panel: scheme.panel, scheme.name)
+                    let shares = try checkGlyphPixels(
+                        bytes, width: width, text: scheme.text, panel: scheme.panel, scheme.name)
+                    drawn += String(
+                        format: " (the disc at %.0f%%, the gap at %.0f%%)", shares.disc * 100, shares.gap * 100)
                 }
+                found.append(drawn)
             }
         }
         let from = paths.sorted().joined(separator: ", ")
-        note("the glyph, from \(from), drawn light and dark: \(found.joined(separator: ", "))")
+        note("the glyph, from \(from), drawn light and dark: \(found.joined(separator: "; "))")
     }
 
     /// Pixels of the glyph drawn at 16 pixels, 4 in from the picture's corner, each wholly inside
-    /// one of its shapes: the left bar's and the right one's, at x 2 and 13 of rows 7 and 8, and
-    /// the band's, across the disc's top, at x 7 of row 5, in the text's color; the disc's, at 38%
-    /// of it, at x 8 of row 9, toward the text's color from the panel's, however GTK blends it; and
-    /// outside it, at x 8 of row 1 and x 0 of row 0, the panel's.
+    /// one of its shapes: the left bar's and the right one's, at x 2 and 13 of row 7, the line's
+    /// only row, and the band's, the line inside the disc, at x 7 of row 5, in the text's color;
+    /// the disc's, at 38% of it, at x 8 of row 9, of row 7, the line's row, where the line stops at
+    /// the disc, and of row 6, the gap between the band and the line, partway from the panel's color
+    /// to the text's, as GTK blends it, and not the text's; and outside the shapes, at x 2 and 13 of
+    /// rows 6 and 8, above and below each bar, at x 8 of row 1, above the disc, and at x 0 of row 0,
+    /// the panel's. So a glyph whose band touches the line, whose line, or either half of it, is 2
+    /// pixels high or whose line runs through the disc fails. Returns how far the disc at row 9 and
+    /// the gap are from the panel's color to the text's.
     private func checkGlyphPixels(
         _ bytes: [UInt8], width: Int, text: GdkRGBA, panel: GdkRGBA, _ scheme: String
-    ) throws {
+    ) throws -> (disc: Double, gap: Double) {
         func value(_ x: Int, _ y: Int) -> Double {
             let pixel = ((y + 4) * width + x + 4) * 4
             return (0..<3).map { Double(bytes[pixel + $0]) }.reduce(0, +) / 3 / 255
         }
         let textValue = Double(text.red + text.green + text.blue) / 3
         let panelValue = Double(panel.red + panel.green + panel.blue) / 3
+        func share(_ found: Double) -> Double { (found - panelValue) / (textValue - panelValue) }
         let isText = { (found: Double) in abs(found - textValue) < 0.1 }
         let isPanel = { (found: Double) in abs(found - panelValue) < 0.1 }
-        let isDisc = { (found: Double) in (found - panelValue) / (textValue - panelValue) > 0.15 }
+        // GTK 4.14, 4.18 and 4.22 blend the disc in sRGB, so it's 38% of the way on both panels. A
+        // GTK that blended in linear light would put it about 60% of the way on the dark panel and
+        // 22% on the light one. The text's color is past 88%.
+        let isDisc = { (found: Double) in (0.15...0.75).contains(share(found)) }
         let wanted: [(x: Int, y: Int, what: String, isRight: (Double) -> Bool)] = [
-            (2, 7, "the left bar", isText), (13, 8, "the right bar", isText), (7, 5, "the band", isText),
-            (8, 9, "the disc", isDisc), (8, 1, "above the disc", isPanel), (0, 0, "the corner", isPanel),
+            (2, 7, "the left bar", isText), (13, 7, "the right bar", isText), (7, 5, "the band", isText),
+            (8, 9, "the disc", isDisc), (8, 7, "the disc in the line's row", isDisc),
+            (8, 6, "the gap between the band and the line", isDisc),
+            (2, 6, "above the left bar", isPanel), (2, 8, "below the left bar", isPanel),
+            (13, 6, "above the right bar", isPanel), (13, 8, "below the right bar", isPanel),
+            (8, 1, "above the disc", isPanel), (0, 0, "the corner", isPanel),
         ]
         for pixel in wanted {
             let found = value(pixel.x, pixel.y)
             try require(
                 pixel.isRight(found),
                 "at 16 pixels, on a \(scheme) panel, \(pixel.what) at (\(pixel.x), \(pixel.y)) is "
-                    + String(format: "%.2f, the text being %.2f and the panel %.2f", found, textValue, panelValue))
+                    + String(
+                        format: "%.2f, %.0f%% of the way from the panel's %.2f to the text's %.2f", found,
+                        share(found) * 100, panelValue, textValue))
         }
+        return (share(value(8, 9)), share(value(8, 6)))
     }
 }
