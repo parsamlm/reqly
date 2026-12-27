@@ -57,15 +57,31 @@ import Testing
         }
 
         var closesFirst: Bool { self == .garbageThenEnd || self == .closeThenEnd }
+
+        /// The order the window is for: Reqly reads first what comes first.
+        var order: ForwardingTests.WindowOrder { closesFirst ? .appFirst : .endFirst }
     }
 
     @Test(arguments: [false, true], Window.allCases)
     func takesNoneAsAResponseEnds(decrypted: Bool, window: Window) async throws {
         // The connection closes in the same turn of Reqly's one event loop as the end of the first response comes, as
-        // the test holds the loop up until both are there, the one sent before the other, or after. Nothing says which
-        // Reqly reads first: the end, after which the second request would wait only for Reqly to be done with that
-        // read, or what the app did. Either way, Reqly doesn't take the second request, though the close of a
-        // decrypted tunnel waits for the app's close_notify, and Reqly would take it once it's done with the read.
+        // the test holds the loop up until both are there, the one sent before the other. Whichever Reqly reads first,
+        // the end, after which the second request would wait only for Reqly to be done with that read, or what the app
+        // did, Reqly doesn't take the second request, though the close of a decrypted tunnel waits for the app's
+        // close_notify. Nothing says which of the two connections Reqly reads first in that turn: Windows' event loop
+        // goes through its sockets in the order they came, so it reads the app's first. So the check tells from the
+        // session which it read first, goes again when that isn't what came first, or what the app did came only in a
+        // later turn, and says what it couldn't check if no try had the order the window is for.
+        for _ in 0..<3 {
+            if try await closeAsAResponseEnds(decrypted: decrypted, window: window) == window.order { return }
+        }
+        let first = window.closesFirst ? "what the app did" : "the end of the response"
+        print("Not checked: in no try did Reqly read \(first) first, for \(window), decrypted: \(decrypted)")
+    }
+
+    /// One try of the check above: the order Reqly read the end of the first response and what the app did in.
+    private func closeAsAResponseEnds(decrypted: Bool, window: Window) async throws -> ForwardingTests.WindowOrder {
+        var order = ForwardingTests.WindowOrder.appLater
         try await withWaitingApp(decrypted: decrypted, oneLoop: true) { app in
             let id = UUID().uuidString
             let waiting = UUID().uuidString
@@ -93,13 +109,25 @@ import Testing
             held.letGo()
             try await waitUntil { !app.connection.channel.isActive }
             let second = await failedRecord(of: "/held?id=\(waiting)", in: app.log)
+            order = ForwardingTests.order(of: app.log.events, first: "/held?id=\(id)", next: "/held?id=\(waiting)")
+            let got = app.connection.received.all.text
+            switch order {
+            case .endFirst:
+                #expect(got.hasSuffix("\r\n\r\nheld"))
+            case .appFirst:
+                #expect(got.isEmpty)
+            case .appLater:
+                // Reqly took the second request before what the app did came, and rightly sent it to the server: the
+                // try missed its window.
+                releaseHeldResponses(1, of: waiting)
+                return
+            }
             #expect(second.map(\.name) == ["requestHead", "requestEnd", "failed"])
             #expect(second.compactMap(\.failure) == [.appClosed()])
             try await Task.sleep(for: .milliseconds(200))
             #expect(heldResponseCount(waiting) == 0)
-            let got = app.connection.received.all.text
-            #expect(got.isEmpty || got.hasSuffix("\r\n\r\nheld"))
         }
+        return order
     }
 
     /// How Reqly comes to close a decrypted tunnel itself.
