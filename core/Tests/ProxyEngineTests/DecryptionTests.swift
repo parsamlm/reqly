@@ -739,6 +739,8 @@ final class OriginConnectionWatcher: ChannelInboundHandler {
 
     private let largestIncrease: SecureOriginServer.Counter
     private let endedForResets: SecureOriginServer.Counter
+    /// What the website does once the app answers a PING, if anything.
+    var whenPingAnswered: (() -> Void)?
 
     init(largestIncrease: SecureOriginServer.Counter, endedForResets: SecureOriginServer.Counter) {
         self.largestIncrease = largestIncrease
@@ -756,6 +758,9 @@ final class OriginConnectionWatcher: ChannelInboundHandler {
         let frame = unwrapInboundIn(data)
         if case .windowUpdate(let increment) = frame.payload, frame.streamID == .rootStream {
             largestIncrease.value.max(increment, ordering: .relaxed)
+        } else if case .ping(_, ack: true) = frame.payload, let answered = whenPingAnswered {
+            whenPingAnswered = nil
+            answered()
         }
         context.fireChannelRead(data)
     }

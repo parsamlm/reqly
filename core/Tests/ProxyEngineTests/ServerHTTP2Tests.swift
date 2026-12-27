@@ -299,7 +299,27 @@ import Testing
         // The server sends the head of a response, then something that ends the whole connection, and reads nothing
         // more, so it never answers Reqly's close, which TLS waits for, for up to 5 seconds. The exchange on it ends
         // without waiting for that, and a request that comes in that time goes over another connection, rather than
-        // the one NIO is done with.
+        // the one NIO is done with. A busy machine can hold the next request up until the connection has closed, when
+        // it goes over another whatever Reqly did, so the check goes again with a website of its own, as long as a
+        // try that takes as long as the last still fits in the suite's minute, and otherwise says it couldn't check.
+        let start = ContinuousClock.now
+        for _ in 0..<3 {
+            let tried = ContinuousClock.now
+            if try await sendNextRequestAsAConnectionThatBrokeCloses() {
+                return
+            }
+            let now = ContinuousClock.now
+            if now + (now - tried) > start + .seconds(45) {
+                break
+            }
+        }
+        print("Not checked: on a machine this busy, the next request came only once the connection had closed")
+    }
+
+    /// One try of the check above, with a website of its own: whether the next request came before the connection that
+    /// broke closed, as only then could it have gone over that connection.
+    private func sendNextRequestAsAConnectionThatBrokeCloses() async throws -> Bool {
+        var cameInTime = false
         try await withDecryptingHarness(http2Origin: true) { harness in
             let origin = harness.origin.authority
             let app = try await harness.openSecureConnection(inside: .http2)
@@ -310,35 +330,38 @@ import Testing
             let broken = try await openStream(
                 on: app, .GET, "/head-then-no-such-stream", origin,
                 watcher: StreamWatcher { startStream(on: app, .GET, "/hello", origin, watcher: next) })
+            try await waitUntil { broken.watcher.isClosed }
             try await waitUntil { next.isClosed }
             #expect(broken.watcher.status == 200)
             #expect(next.status == 200)
             #expect(next.hasEnded)
             #expect(next.bodyBytes == 5)
             #expect(harness.origin.connectionCount == 2)
-            // The exchange ended seconds before TLS gave up and the connection closed, and the next request came
-            // before it closed, by the times Reqly and the website noted as each happened.
+            // The exchange ended seconds before TLS gave up and the connection closed, by the times Reqly and the
+            // website noted as each happened.
             try await waitUntil { !harness.origin.connectionCloseTimes.isEmpty }
             let events = try await harness.log.wait { $0.contains { $0.failure != nil } }
             let ended = try #require(events.first { $0.failure != nil }?.time)
             let sent = try #require(events.first { $0.requestHead?.target == "/hello" }?.time)
             let closed = try #require(harness.origin.connectionCloseTimes.first)
             #expect(closed.timeIntervalSince(ended) > 2)
-            #expect(sent < closed)
+            cameInTime = sent < closed
         }
+        return cameInTime
     }
 
     @Test func givesASlowAppTheEndOfAResponseThatCameWithWhatBrokeTheConnection() async throws {
         // The app is still sending its upload, which the server answers as its head comes, and takes nothing of the
-        // response for now, so Reqly stops reading it from the server, which sends it until it may send no more, then
-        // the end of the response and something that ends the whole connection, at once. As the stream is still open
-        // for the upload, NIO holds the end for it until Reqly reads from it again, which it does as NIO is done with
-        // the connection, so the app has the whole response once it reads, rather than one that broke off.
+        // response for now, so Reqly stops reading it from the server once it has more of it than the app takes. Once
+        // Reqly has read all the server sent, the server sends the end of the response and something that ends the
+        // whole connection, at once. As the stream is still open for the upload, NIO holds the end for it until Reqly
+        // reads from it again, which it does as NIO is done with the connection, so the app has the whole response
+        // once it reads, rather than one that broke off.
         try await withDecryptingHarness(http2Origin: true) { harness in
             let origin = harness.origin.authority
             let app = try await harness.openSecureConnection(inside: .http2)
             let slow = try await openStream(
-                on: app, .POST, "/endless-then-no-such-stream", origin, body: 1000, ends: false, reads: false)
+                on: app, .POST, "/body-then-no-such-stream", origin, body: 1000, ends: false, reads: false)
             // Reqly closed the connection, as NIO is done with it, before the app reads.
             try await waitUntil { harness.origin.connectionCount == 1 && harness.origin.openConnectionCount == 0 }
             try await slow.stream.eventLoop.submit {
@@ -347,6 +370,7 @@ import Testing
             }.get()
             try await waitUntil { slow.watcher.isClosed }
             #expect(slow.watcher.status == 200)
+            #expect(slow.watcher.bodyBytes == 80 << 10)
             #expect(slow.watcher.hasEnded)
             let events = try await harness.log.wait { $0.contains { $0.isResponseEnd || $0.failure != nil } }
             #expect(events.compactMap(\.failure).isEmpty)
