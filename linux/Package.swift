@@ -138,7 +138,8 @@ let package = Package(
                 "AppSetup", "ReqlyBuild",
                 .product(name: "CoreInterface", package: "core-interface"),
                 .product(name: "ReqlyModel", package: "core"),
-            ]
+            ],
+            exclude: ["Crashes"]
         ),
         .testTarget(
             name: "LinuxDesktopTests",

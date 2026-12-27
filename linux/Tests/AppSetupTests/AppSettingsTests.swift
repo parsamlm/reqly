@@ -136,6 +136,30 @@ import Testing
         #expect(AppSettings.load(from: file) == settings)
     }
 
+    /// When Reqly last looked for crash reports: an ISO 8601 time, as Windows keeps it, or the
+    /// seconds JSONEncoder writes by itself.
+    @Test func keepsWhenItLookedForCrashes() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "Settings.json")
+        #expect(AppSettings().crashReportsCheckedAt == nil)
+        var settings = AppSettings()
+        settings.crashReportsCheckedAt = Date(timeIntervalSince1970: 1_798_361_590.5)
+        try settings.save(to: file)
+        let saved = try String(contentsOf: file, encoding: .utf8)
+        #expect(saved.contains(#""crashReportsCheckedAt" : "2026-12-27T08:53:10.500Z""#))
+        let read = AppSettings.load(from: file).crashReportsCheckedAt
+        #expect(abs((read ?? .distantPast).timeIntervalSince(settings.crashReportsCheckedAt!)) < 0.001)
+
+        try Data(#"{"crashReportsCheckedAt": "2026-12-27T08:53:10Z", "proxyPort": 9191}"#.utf8).write(to: file)
+        #expect(AppSettings.load(from: file).crashReportsCheckedAt == Date(timeIntervalSince1970: 1_798_361_590))
+        try Data(#"{"crashReportsCheckedAt": 820053190}"#.utf8).write(to: file)
+        #expect(AppSettings.load(from: file).crashReportsCheckedAt == Date(timeIntervalSinceReferenceDate: 820_053_190))
+        try Data(#"{"crashReportsCheckedAt": "yesterday", "proxyPort": 9191}"#.utf8).write(to: file)
+        settings = AppSettings.load(from: file)
+        #expect(settings.crashReportsCheckedAt == nil && settings.proxyPort == 9191)
+    }
+
     @Test func savesAFileOnlyYouCanRead() throws {
         let folder = try scratchFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
