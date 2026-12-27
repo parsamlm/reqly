@@ -225,14 +225,15 @@ jobs:
   # one. The key is shaped like the real one: a main key that only certifies, and a signing
   # subkey. Its secret half is deleted as soon as its public keyring is exported, so nothing can
   # sign for the keyring the package carries: check-package-apt.sh makes a key of its own. It's
-  # built once, here, for the package's checks and the self-check on the newer systems below,
-  # beside the linux-app job rather than in it, since a job that needs another waits for all of it,
-  # tests and self-check too. The .deb and the debug file are kept with the run for three days. The
-  # .deb is for CI alone, as linux/README.md says: installed elsewhere, it adds a source for
-  # apt.reqly.net that apt can't read, as apt.reqly.net is never signed with its key, unless
-  # /etc/default/reqly says add_repository=no, and over a Reqly from apt it replaces the key that
-  # Reqly's source needs. The licenses list's check runs here, after the build has checked out the
-  # packages it reads.
+  # made as if in 2020, so it's older than any key of Reqly's: postinst copies a keyring only when
+  # it's at least as new as the one it copied before, so a CI package installed over a Reqly from
+  # apt leaves that Reqly's key in place. It's built once, here, for the package's checks and the
+  # self-check on the newer systems below, beside the linux-app job rather than in it, since a job
+  # that needs another waits for all of it, tests and self-check too. The .deb and the debug file
+  # are kept with the run for three days. The .deb is for CI alone, as linux/README.md says:
+  # installed elsewhere, it adds a source for apt.reqly.net that apt can't read, as apt.reqly.net is
+  # never signed with its key, unless /etc/default/reqly says add_repository=no. The licenses list's
+  # check runs here, after the build has checked out the packages it reads.
   linux-app-release:
     name: Linux app's release build (${{ matrix.arch }})
     strategy:
@@ -271,15 +272,24 @@ jobs:
         run: python3 tools/acknowledgements.py --app linux --check --checkouts linux/.build/checkouts
 
       # Only its public keyring is kept: the key's folder goes, and its agent, once that's exported.
+      # As the real key will be once it has moved on to its next subkey: a first subkey, as if on
+      # 2020-01-01, a second a month later, and the first revoked a month after that, so the time
+      # package.sh writes beside it is the revocation's, which the next step checks.
       - name: Make a throwaway key
         shell: bash
         run: |
           export GNUPGHOME=$RUNNER_TEMP/gnupg
           install -d -m 0700 "$GNUPGHOME"
           gpg=(gpg --batch --pinentry-mode loopback --passphrase '')
-          "${gpg[@]}" --quick-gen-key 'Reqly CI throwaway key <ci@reqly.invalid>' ed25519 cert never
+          "${gpg[@]}" --faked-system-time '20200101T000000!' --quick-gen-key \
+            'Reqly CI throwaway key <ci@reqly.invalid>' ed25519 cert never
           main=$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10; exit }')
-          "${gpg[@]}" --quick-add-key "$main" ed25519 sign never
+          "${gpg[@]}" --faked-system-time '20200101T000000!' --quick-add-key "$main" ed25519 sign never
+          "${gpg[@]}" --faked-system-time '20200201T000000!' --quick-add-key "$main" ed25519 sign never
+          printf 'key 1\nrevkey\ny\n0\n\ny\nsave\n' |
+            "${gpg[@]}" --faked-system-time '20200301T000000!' --command-fd 0 --edit-key "$main" > /dev/null 2>&1
+          [[ $(gpg --batch --with-colons --list-keys | awk -F: '$1 == "sub" { print $2 $6 }' | tr '\n' ' ') == \
+            "r$(date -u -d 2020-01-01 +%s) u$(date -u -d 2020-02-01 +%s) " ]]
           install -d linux/.build/package
           gpg --batch --export > linux/.build/package/ci-keyring.pgp
           gpgconf --kill gpg-agent
@@ -299,14 +309,27 @@ jobs:
             linux/.build/release/reqly "$app~~ci${{ github.run_number }}-1" \
             ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }} linux/.build/package/ci-keyring.pgp linux/.build/package
 
+      # Beside the keyring it carries, how new it is: the newest time on any key, subkey or signature
+      # in it, here the revocation's, which is after both subkeys, and the keyring's sum.
+      - name: Check how new it says the keyring is
+        shell: bash
+        run: |
+          said=$(dpkg-deb --fsys-tarfile linux/.build/package/reqly_*.deb |
+            tar -xOf - ./usr/share/reqly/reqly-archive-keyring.time)
+          sum=$(sha256sum < linux/.build/package/ci-keyring.pgp | cut -d ' ' -f 1)
+          [[ $said == "$(date -u -d 2020-03-01 +%s) $sum" ]] ||
+            { echo "::error::The package says its keyring's time and sum are $said"; exit 1; }
+
       # apt trusts every key in the package's keyring for apt.reqly.net, so package.sh takes Reqly's
       # public key alone, shaped as the real one is: never armored text, a secret key, or a keyring
       # with another main key in it, as gpg --export without a key's ID makes; never a main key that
       # can sign, or one that has expired; never one with no subkey that can sign today, as when it
       # has none, or only one for encryption, or one that has expired; and never keys in OpenPGP's
-      # version 5, as gpg 2.4 makes for ed448, which Ubuntu's gpgv and Debian 13's sqv don't read.
-      # The keys are made here, in a folder of the step's own, starting with one shaped like Reqly's,
-      # and the expired ones as if it were 2020.
+      # version 5, as gpg 2.4 makes for ed448, which Ubuntu's gpgv and Debian 13's sqv don't read;
+      # and never one with a signature made in the future, as on a computer whose clock was ahead,
+      # which would keep every later keyring out. The keys are made here, in a folder of the step's
+      # own, starting with one shaped like Reqly's, the expired ones as if it were 2020, and the
+      # future one's second user ID as if it were 2099.
       - name: Check that it refuses other keyrings
         shell: bash
         run: |
@@ -338,11 +361,17 @@ jobs:
           "${gpg[@]}" --quick-gen-key 'Version 5 <five@reqly.invalid>' ed448 cert never
           "${gpg[@]}" --quick-add-key "$(fpr five@reqly.invalid)" ed448 sign never
           gpg --batch --export five@reqly.invalid > "$refused/version-5.pgp"
+          "${gpg[@]}" --quick-gen-key 'Future <future@reqly.invalid>' ed25519 cert never
+          "${gpg[@]}" --quick-add-key "$(fpr future@reqly.invalid)" ed25519 sign never
+          "${gpg[@]}" --faked-system-time 20990101T000000 --quick-add-uid "$(fpr future@reqly.invalid)" \
+            'Future <later@reqly.invalid>'
+          gpg --batch --export future@reqly.invalid > "$refused/future.pgp"
           chown ubuntu: "$refused"/*
           for case in 'armored.asc:armored text' 'secret.pgp:has a secret key' 'two.pgp:has 2 main keys' \
             'no-subkey.pgp:has no subkey that can sign' 'encrypt-only.pgp:has no subkey that can sign' \
             'expired-subkey.pgp:has no subkey that can sign' 'expired-main-key.pgp:main key has expired' \
-            'main-signs.pgp:main key can sign' "version-5.pgp:aren't OpenPGP's version 4"; do
+            'main-signs.pgp:main key can sign' "version-5.pgp:aren't OpenPGP's version 4" \
+            'future.pgp:in the future'; do
             file=${case%%:*} reason=${case#*:}
             if said=$(runuser -u ubuntu -- linux/scripts/package.sh linux/.build/release/reqly 1.0.0~~ci1-1 \
               ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }} "$refused/$file" "$refused/out" 2>&1); then
