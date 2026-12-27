@@ -12,9 +12,11 @@ extension SelfCheck {
         Part(name: "crash", seconds: 300) { try await $0.checkCrashes() }
     ]
 
-    /// The copy's side of crash, which runs only by name: see ``checkCrashOffer()``.
+    /// The copies' sides of crash, which run only by name: see ``checkCrashOffer()`` and
+    /// ``checkCrashOfferAlone()``.
     static let crashOfferParts: [Part] = [
-        Part(name: "crash-offer") { try await $0.checkCrashOffer() }
+        Part(name: "crash-offer") { try await $0.checkCrashOffer() },
+        Part(name: "crash-offer-alone") { try await $0.checkCrashOfferAlone() },
     ]
 
     /// How long Swift's report of a crash may take, from the crash to the program's end: the plan
@@ -28,8 +30,10 @@ extension SelfCheck {
     /// function, within the time the plan expects; and the run's file, with the run's standard
     /// error. Each report's frames are counted, and where its stack ends is noted, to see whether a
     /// system cuts stacks short, and each crash's files are kept with the pictures. Then a copy
-    /// started on the last crash's folder offers to report it: see ``checkCrashOffer()``. Then GLib's
-    /// crash with the journal as the standard error: see ``checkJournal(backtracer:)``. Then the
+    /// started on the last crash's folder offers to report it: see ``checkCrashOffer()``; and one
+    /// with only the first crash's report, newer than when it last looked: see
+    /// ``checkOfferAlone(after:)``. Then GLib's crash with the journal as the standard error: see
+    /// ``checkJournal(backtracer:)``. Then the
     /// launcher: once with `XDG_STATE_HOME` set, where the crash's report must go in the folder
     /// Reqly reads, and once as plain `reqly`, from a folder whose own `swift-backtrace` must not
     /// run.
@@ -38,17 +42,18 @@ extension SelfCheck {
         let beside = URL(filePath: program).deletingLastPathComponent().appending(path: "swift-backtrace").path
         let backtracer = FileManager.default.isExecutableFile(atPath: beside) ? beside : nil
         note("\(program), with \(backtracer ?? "the backtracer Swift's runtime finds by itself")")
-        var last: CrashedRun?
+        var runs: [CrashedRun] = []
         for kind in Options.SmokeCrash.allCases {
             let files = try ChildFiles("crash-\(kind.rawValue)", in: scratch)
             try FileManager.default.createDirectory(at: files.crashes, withIntermediateDirectories: true)
             chmod(files.crashes.path, 0o700)
             let setting = Self.backtraceSetting(folder: files.crashes.path, backtracer: backtracer)
-            last = try await crash(
-                kind, files: files, crashes: files.crashes, environment: ["SWIFT_BACKTRACE": setting])
+            runs.append(
+                try await crash(kind, files: files, crashes: files.crashes, environment: ["SWIFT_BACKTRACE": setting]))
         }
-        if let last {
+        if let first = runs.first, let last = runs.last {
             try await checkOffer(after: last)
+            try await checkOfferAlone(after: first)
         }
         try await checkJournal(backtracer: backtracer)
         try await checkLauncher()
@@ -210,17 +215,67 @@ extension SelfCheck {
         }
     }
 
+    /// A copy started with settings that say Reqly last looked for crashes a minute ago, and only
+    /// the crashed run's report in its Crashes folder, written since, as by a launch that crashed
+    /// before it made its run's file: it offers that report: see ``checkCrashOfferAlone()``.
+    private func checkOfferAlone(after crashed: CrashedRun) async throws {
+        let files = try ChildFiles("crash-alone", in: scratch)
+        try FileManager.default.createDirectory(at: files.crashes, withIntermediateDirectories: true)
+        chmod(files.crashes.path, 0o700)
+        let now = Date()
+        var settings = AppSettings()
+        settings.crashReportsCheckedAt = now - 60
+        let file = files.folder.appending(path: "Settings.json")
+        try settings.save(to: file)
+        // Named as Swift names it, for process 1, which is never Reqly, now.
+        let name = "reqly-1-\(String(format: "%.9f", now.timeIntervalSince1970)).json"
+        try FileManager.default.copyItem(at: crashed.report, to: files.crashes.appending(path: name))
+        let options = ["--crash-reports-folder", files.crashes.path, "--settings-file", file.path]
+        let lines = try await runInCopy(["crash-offer-alone"], options: options, seconds: 60)
+        for line in lines {
+            note("a report alone: \(line.trimmingCharacters(in: .whitespaces))")
+        }
+    }
+
+    /// The offer, in the copy that ``checkOfferAlone(after:)`` starts: of the report Swift wrote
+    /// after the last look, with no run's file, over the live window, with its frames, which names
+    /// the core's crash, from Swift's report, kept. Escape closes it.
+    func checkCrashOfferAlone() async throws {
+        try await until("the offer of the report alone", seconds: 30) { CrashOffer.current != nil }
+        let offer = try present(CrashOffer.current, "the offer closed")
+        let crash = offer.crash
+        try require(
+            gtk_widget_get_mapped(window.window) != 0 && raw(gtk_widget_get_root(offer.alert)) == raw(window.window),
+            "the offer isn't over the live window, which shows")
+        try require(
+            crash.title.hasPrefix("Crash: ") && crash.title.hasSuffix(" in Reqly \(App.version)")
+                && crash.body.contains("smokeCrashInCore") && crash.frames > 0,
+            "the offer is of “\(crash.title)”, with \(crash.frames) frames: \(crash.body.prefix(200))")
+        let kept = crash.file.lastPathComponent
+        try require(
+            kept.hasPrefix("Crash-") && kept.hasSuffix(".json")
+                && FileManager.default.fileExists(atPath: crash.file.path),
+            "the offer's report is \(crash.file.path)")
+        note("“\(crash.title)”, with \(crash.frames) frames, from \(kept)")
+        // libadwaita 1.5 doesn't close a dialog that's still opening.
+        await settle()
+        try FakeInput.press("Escape", in: window.window)
+        try await until("Escape to close the offer", seconds: 10) { CrashOffer.current == nil }
+    }
+
     /// The offer, in the copy that ``checkOffer(after:)`` starts, after a crash in GLib: only once
     /// Welcome, which shows first, has closed, over the live window; its heading and text, its
     /// buttons, in the Mac's and Windows' order, Report on GitHub… the default, with the keyboard's
-    /// focus, and Don't Report what Escape does; what the issue says, from its top, with nothing
-    /// selected, wrapped in its box, which screen readers call Crash details, and which has the
-    /// crash's log lines and the kind's function, and no Reqly note or home folder; its link, under
-    /// 7,500 bytes, strictly encoded. Escape closes it, opening
-    /// nothing. Shown again: Copy Details, which copies it, Show in Files, and then Enter, which is
-    /// Report on GitHub…, both of which a test run only notes, and which closes it. Then the
-    /// crash's files are kept, renamed, without the run's others, and your settings say when Reqly
-    /// looked.
+    /// focus, and Don't Report what Escape does; what the issue says, which you can select, from its
+    /// top, with nothing selected, wrapped in its box, which screen readers call Crash details, and
+    /// which has the crash's log lines and the kind's function, and no Reqly note or home folder;
+    /// its link, under 7,500 bytes, strictly encoded. Escape closes it, opening nothing, with the
+    /// window's focus on a widget that shows. Shown again from no focus, screen readers hear
+    /// Report on GitHub… take it; Copy Details copies it, Show in Files, and then Enter, which is
+    /// Report on GitHub…, both of which a test run only notes, close it, with the focus again on a
+    /// widget that shows. Welcome, shown again from the menu and closed, doesn't offer it again.
+    /// Then the crash's files are kept, renamed, without the run's others, and your settings say
+    /// when Reqly looked.
     func checkCrashOffer() async throws {
         try await until("Welcome, as Reqly first opens", seconds: 30) { WelcomeDialog.current != nil }
         let welcome = try present(WelcomeDialog.current, "Welcome didn't show")
@@ -240,8 +295,13 @@ extension SelfCheck {
         let heading = string(adw_alert_dialog_get_heading(cast(offer.alert))) ?? ""
         let text = string(adw_alert_dialog_get_body(cast(offer.alert))) ?? ""
         try require(heading == "Reqly Quit Unexpectedly", "the offer's heading is “\(heading)”")
-        try require(
-            text == CrashOffer.body(offer.crash.date) && text.hasPrefix("It happened on "), "the offer says “\(text)”")
+        let day = offer.crash.date.formatted(date: .complete, time: .omitted)
+        let time = offer.crash.date.formatted(date: .omitted, time: .shortened)
+        let words =
+            "It happened on \(day) at \(time). You can report it on GitHub, so it gets fixed. Reqly opens a new issue "
+            + "in your browser with the details below. Add what you were doing, and attach the full report if you "
+            + "like, then submit it yourself. Nothing is sent until you do."
+        try require(text == words, "the offer says “\(text)”")
         let alert: UnsafeMutablePointer<AdwAlertDialog> = cast(offer.alert)
         // The buttons in their row, in order, then the responses.
         var labels: [String?] = []
@@ -281,7 +341,8 @@ extension SelfCheck {
         }
         note("its buttons: \(labels.compactMap { $0 }.joined(separator: ", ")); Report on GitHub… has the focus")
         // What the issue says: from its top, with nothing selected, as libadwaita 1.9 gave it the
-        // focus for a moment; wrapped, never wider than its box; named for screen readers.
+        // focus for a moment; selectable; wrapped, never wider than its box; named for screen
+        // readers.
         await settle()
         var selection: (Int32, Int32) = (0, 0)
         let isSelected = gtk_label_get_selection_bounds(cast(offer.details), &selection.0, &selection.1) != 0
@@ -294,6 +355,7 @@ extension SelfCheck {
             gtk_widget_get_ancestor(offer.details, gtk_scrolled_window_get_type()), "the details aren't in a box")
         var policies = (GTK_POLICY_ALWAYS, GTK_POLICY_ALWAYS)
         gtk_scrolled_window_get_policy(cast(scrolled), &policies.0, &policies.1)
+        try require(gtk_label_get_selectable(cast(offer.details)) != 0, "you can't select the details")
         try require(
             gtk_label_get_wrap(cast(offer.details)) != 0
                 && gtk_label_get_wrap_mode(cast(offer.details)) == PANGO_WRAP_WORD_CHAR
@@ -307,7 +369,7 @@ extension SelfCheck {
             CrashOffer.detailsName == detailsName && tree.nodes.contains { $0.name == detailsName },
             "screen readers don't hear “Crash details”: \(tree.nodes.filter { $0.depth > 3 }.prefix(20).map(\.line))")
         note(
-            "the details show from their top, with nothing selected, wrap in their box, "
+            "the details show from their top, with nothing selected, which you can select, wrap in their box, "
                 + "\(gtk_widget_get_width(scrolled)) wide, and screen readers hear “Crash details”")
         let crash = offer.crash
         note("“\(heading)”: “\(text)”")
@@ -335,16 +397,29 @@ extension SelfCheck {
         let body = query.components(separatedBy: "&body=").last?.removingPercentEncoding ?? ""
         try require(body == crash.body, "the issue's link doesn't have its text, or cuts it short")
 
-        // Escape closes it, as Don't Report, opening nothing; then it's shown again.
+        // Escape closes it, as Don't Report, opening nothing, with the focus back where it was.
         let opened = Links.opened
         try FakeInput.press("Escape", in: window.window)
         try await until("Escape to close the offer", seconds: 10) { CrashOffer.current == nil }
         try await Task.sleep(for: .milliseconds(300))
         try require(Links.opened == opened, "Escape opened \(Links.opened.dropFirst(opened.count))")
-        note("Escape closed the offer, and opened nothing")
-        CrashOffer.present(crash, over: window)
+        try await requireFocusBack(after: "Escape")
+        note("Escape closed the offer, and opened nothing, with the focus on a widget that shows")
+
+        // Shown again from no focus: screen readers hear Report on GitHub… take it.
+        gtk_root_set_focus(cast(window.window), nil)
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 60, children: 60)
+        let heard = try await AccessibilityTree.events(["object:state-changed:focused"], seconds: 4) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            CrashOffer.present(crash, over: window)
+            try? await Task.sleep(for: .milliseconds(1500))
+        }
         let again = try present(CrashOffer.current, "the offer didn't show again")
         await settle()
+        let heardFocus = try requireFocusHeard(heard, in: again.alert)
+        try require(heardFocus == CrashOffer.report, "the offer showed again with the focus on “\(heardFocus)”")
 
         // Copy Details, then Show in Files and Report on GitHub…, which are only noted.
         // A button that's activated says it's clicked a moment later, as it shows the press.
@@ -367,7 +442,23 @@ extension SelfCheck {
         try await until("Enter to have Report on GitHub… noted, and the offer to close", seconds: 10) {
             Links.opened.last == link && CrashOffer.current == nil
         }
-        note("Copy Details copied it, Show in Files was noted, Enter had Report on GitHub… noted, and the offer closed")
+        try await requireFocusBack(after: "Enter")
+        note(
+            "shown again, screen readers heard Report on GitHub… take the focus; Copy Details copied it, Show in "
+                + "Files was noted, Enter had Report on GitHub… noted, and the offer closed, with the focus on a "
+                + "widget that shows")
+
+        // Welcome, from the menu, offers nothing once it closes: the crash was offered.
+        activate("welcome")
+        try await until("Welcome to show again", seconds: 10) { WelcomeDialog.current != nil }
+        await settle()
+        try present(WelcomeDialog.current, "Welcome closed").close()
+        try await until("Welcome to close", seconds: 10) { WelcomeDialog.current == nil }
+        await settle()
+        try require(
+            CrashOffer.current == nil && app.foundCrash == nil,
+            "Welcome, shown again and closed, offered the crash again")
+        note("Welcome, shown again from the menu and closed, didn't offer the crash again")
 
         // The crash's files, renamed, and nothing else of its run.
         let folder = model.folders.crashReportsFolder
@@ -392,6 +483,21 @@ extension SelfCheck {
         try require(
             model.settings.crashReportsCheckedAt != nil, "your settings don't say when Reqly looked for crashes")
         note("kept: \(kept.joined(separator: ", ")), and your settings say when Reqly looked")
+    }
+
+    /// Requires the window's focus on a widget that shows, once the offer has closed, as Reqly
+    /// puts it there when libadwaita gives it back to nothing, or to a widget that's hidden.
+    private func requireFocusBack(after what: String) async throws {
+        let focus = { gtk_root_get_focus(cast(self.window.window)) }
+        do {
+            try await until("the focus back on the window, after \(what)", seconds: 5) {
+                focus().map { gtk_widget_get_mapped($0) != 0 } ?? false
+            }
+        } catch {
+            throw Failure(
+                "after \(what), the window's focus is on \(focus().map { typeName(raw($0)) } ?? "nothing"), which "
+                    + "doesn't show")
+        }
     }
 
     /// The text `widget`'s clipboard holds, as Reqly set it.
