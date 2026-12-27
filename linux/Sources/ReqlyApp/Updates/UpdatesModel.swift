@@ -173,6 +173,8 @@ final class UpdatesModel {
     private var running: Task<Void, Never>?
     /// The time, which the self-check may set.
     var now: () -> Date = Date.init
+    /// Writes a note to the log, which the tests may read.
+    var writeLog: (String) -> Void = AppLog.write
     /// Runs after each change.
     var onChange: (@MainActor () -> Void)?
     /// Runs as an automatic check finds a version that hasn't been said, to say it.
@@ -301,7 +303,7 @@ final class UpdatesModel {
             do {
                 try store.changeSettings { $0.lastCheckedForUpdates = nil }
             } catch {
-                AppLog.write("couldn't forget a check for updates saved in the future: \(error.localizedDescription)")
+                writeLog("couldn't forget a check for updates saved in the future: \(error.localizedDescription)")
             }
         }
         let due = UpdateSchedule.due(
@@ -378,7 +380,8 @@ final class UpdatesModel {
     /// says this copy's program was replaced, as it seldom is. dpkg-query runs on a thread of its
     /// own, so the window goes on meanwhile, and this waits for it. When two ask at once, as
     /// Settings opening while a check asks, the answer to the later one stands, whichever comes
-    /// first. When dpkg-query isn't there or fails, there's none newer, and the log says why, once.
+    /// first. When dpkg-query isn't there or fails, which says nothing of what's installed, what
+    /// it said before stands, none at first, and the log says why, once.
     private func showInstalled() async -> Bool {
         asked += 1
         let number = asked
@@ -390,9 +393,10 @@ final class UpdatesModel {
                 newest = version
             case .failure(let failure):
                 if queryFailures.insert(failure).inserted {
-                    AppLog.write(
-                        "couldn't ask dpkg-query which Reqly is installed, so none counts as newer: \(failure)")
+                    writeLog(
+                        "couldn't ask dpkg-query which Reqly is installed, so what it said before stands: \(failure)")
                 }
+                return installed != nil
             }
         }
         guard number > taken else { return installed != nil }
@@ -401,9 +405,9 @@ final class UpdatesModel {
         guard newer != installed else { return newer != nil }
         installed = newer
         if let newer {
-            AppLog.write("Reqly \(newer.appVersion) is installed under this copy, which runs \(setup.version)")
+            writeLog("Reqly \(newer.appVersion) is installed under this copy, which runs \(setup.version)")
         } else {
-            AppLog.write("dpkg no longer has a newer Reqly installed than this copy, which runs \(setup.version)")
+            writeLog("dpkg no longer has a newer Reqly installed than this copy, which runs \(setup.version)")
         }
         reschedule()
         onChange?()
@@ -429,7 +433,7 @@ final class UpdatesModel {
             do {
                 try store.changeSettings { $0.lastCheckedForUpdates = now() }
             } catch {
-                AppLog.write("couldn't save when Reqly checked for updates: \(error.localizedDescription)")
+                writeLog("couldn't save when Reqly checked for updates: \(error.localizedDescription)")
             }
             let list = String(decoding: data, as: UTF8.self)
             let newest = AptPackages.newest(in: list, includesPrereleases: setup.isPrerelease)
@@ -437,12 +441,12 @@ final class UpdatesModel {
             if let newest, setup.running < newest {
                 available = newest
                 status = .available(newest)
-                AppLog.write("checked for updates: Reqly \(newest.appVersion) is out, and apt's source is \(source)")
+                writeLog("checked for updates: Reqly \(newest.appVersion) is out, and apt's source is \(source)")
                 say(newest, automatic: automatic)
             } else {
                 available = nil
                 status = .upToDate
-                AppLog.write("checked for updates: this is the newest Reqly")
+                writeLog("checked for updates: this is the newest Reqly")
             }
         case .failure(let failure):
             lastFailed = now()
@@ -451,7 +455,7 @@ final class UpdatesModel {
             } else {
                 status = .unreachable
             }
-            AppLog.write("couldn't check for updates: \(failure)")
+            writeLog("couldn't check for updates: \(failure)")
         }
         onChange?()
     }
@@ -460,7 +464,7 @@ final class UpdatesModel {
     /// the check changes nothing.
     private var stoppedMeanwhile: Bool {
         guard Task.isCancelled else { return false }
-        AppLog.write("a check for updates ended once Reqly had stopped checking, so it changes nothing")
+        writeLog("a check for updates ended once Reqly had stopped checking, so it changes nothing")
         return true
     }
 
@@ -475,7 +479,7 @@ final class UpdatesModel {
         do {
             try store.changeSettings { $0.notifiedUpdate = version.appVersion }
         } catch {
-            AppLog.write("couldn't save that Reqly said \(version.appVersion) is out: \(error.localizedDescription)")
+            writeLog("couldn't save that Reqly said \(version.appVersion) is out: \(error.localizedDescription)")
         }
         if automatic {
             onNewVersion?(version, source)

@@ -496,6 +496,44 @@ import Testing
         #expect(updates.installed?.appVersion == "1.1.0" && changes == 1, "it found \(updates.words)")
     }
 
+    /// A newer version dpkg-query said is installed, then a dpkg-query that fails, as one that runs
+    /// past its time limit: a failure says nothing of what's installed, so the version stays, with
+    /// no Check Now, and a check by itself that's due, or Check Now's, fetches nothing and says
+    /// nothing. The log says why once, and never that dpkg no longer has it.
+    @Test func keepsWhatDpkgQuerySaidWhenItFails() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("Package: reqly\nVersion: 1.1.0-1\n".utf8).write(to: folder.appending(path: "Packages"))
+        let fails = folder.appending(path: "fails")
+        let tools = try standInDpkgQuery(
+            """
+            if [ -e '\(fails.path)' ]; then echo 'dpkg-query: error: something' >&2; exit 2; fi
+            printf 'installed\\t1.1.0-1\\n'
+            """, in: folder)
+        let (updates, store) = try checker(in: folder, tools: tools)
+        var logged: [String] = []
+        updates.writeLog = { logged.append($0) }
+        var said: [String] = []
+        updates.onNewVersion = { version, _ in said.append(version.appVersion) }
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        updates.now = { clock }
+        updates.start(waits: false)
+        try replaceProgram(of: updates)
+        await updates.refresh()
+        #expect(updates.installed?.appVersion == "1.1.0")
+        try Data().write(to: fails)
+        await updates.refresh()
+        #expect(updates.installed?.appVersion == "1.1.0" && !updates.canCheck, "after a failure: \(updates.words)")
+        #expect(updates.trayWords == "Reqly 1.1.0 Is Installed…")
+        clock += 31
+        #expect(!(await updates.checkIfDue()), "it checked by itself, with 1.1.0 installed")
+        await updates.check()
+        #expect(updates.fetches == 0 && updates.installed?.appVersion == "1.1.0", "it fetched: \(updates.words)")
+        #expect(said.isEmpty && store.settings.notifiedUpdate == nil, "with 1.1.0 installed, it said \(said)")
+        let failures = logged.filter { $0.hasPrefix("couldn't ask dpkg-query") }
+        #expect(failures.count == 1 && !logged.contains { $0.contains("no longer has") }, "the log says \(logged)")
+    }
+
     /// Two checks at once, as Check Now while a check waits for dpkg-query before it fetches: the
     /// second waits for the first, and the list is fetched once.
     @Test func checksOnceAtATime() async throws {
