@@ -56,19 +56,20 @@
 # Release's fields never change: Origin and Label Reqly, Suite and Codename the suite's name,
 # Components main, Architectures amd64 arm64, Description Reqly for Linux, Acquire-By-Hash yes, and
 # no Valid-Until, so nothing has to sign it again on a timer. Only SHA256 sums. --keyring is the
-# repository's public key, as the package carries it: one main key, which only certifies and
-# hasn't expired or been revoked, as package.sh asks, with the signing subkey, --signing-key, whose
-# secret part must be in $GNUPGHOME, which must be set, so a run never signs with what's in your
-# own ~/.gnupg. It signs InRelease and Release.gpg with that subkey alone, with SHA-512. It stops
-# if the subkey has ended or ends within 14 days, or its main key does, since a subkey ends with
-# it, and warns when it ends within a year and the keyring has no subkey that ends later. Once it
-# has signed, it stops $GNUPGHOME's gpg-agent, so nothing can sign with the subkey after the run.
-# --passphrase-file holds the subkey's passphrase, read once. --previous is the tree served now,
-# such as a checkout of the site's branch: the indexes its Release files name are carried forward
-# by hash, as a cache may serve its old InRelease for 10 minutes, and apt then asks for them by
-# hash. When that tree was built within the hour, every index it has by hash goes forward, those
-# it carried too, since the InRelease before it may still be served. Nothing else is kept between
-# runs. build then checks the tree's sums and signatures, with gpgv, and with sqv when it's there.
+# repository's public key, as the package carries it: one main key, which only certifies and hasn't
+# expired or been revoked, and no subkey revoked as superseded or no longer used, as package.sh
+# asks, with the signing subkey, --signing-key, whose secret part must be in $GNUPGHOME, which must
+# be set, so a run never signs with what's in your own ~/.gnupg. It signs InRelease and Release.gpg
+# with that subkey alone, with SHA-512. It stops if the subkey has ended or ends within 14 days, or
+# its main key does, since a subkey ends with it, and warns when it ends within a year and the
+# keyring has no subkey that ends later. Once it has signed, it stops $GNUPGHOME's gpg-agent, so
+# nothing can sign with the subkey after the run. --passphrase-file holds the subkey's passphrase,
+# read once. --previous is the tree served now, such as a checkout of the site's branch: the
+# indexes its Release files name are carried forward by hash, as a cache may serve its old
+# InRelease for 10 minutes, and apt then asks for them by hash. When that tree was built within the
+# hour, every index it has by hash goes forward, those it carried too, since the InRelease before
+# it may still be served. Nothing else is kept between runs. build then checks the tree's sums and
+# signatures, with gpgv, and with sqv when it's there.
 # list prints the releases build would take, newest first: the tag, the Debian version and its
 # suites. It downloads nothing.
 # check is for a container of a system Reqly supports, as root: apt reads the tree through a file:
@@ -321,6 +322,15 @@ keyringProblem() {
             if ($0 !~ /^\tversion 4,/) old++ } END { print keys + 0, old + 0 }' <<<"$packets")
         read -r gone signs < <(keysOf "$file" | awk '$1 == "pub" { if ($5 ~ /^[eri]$/) gone++; if ($3 ~ /s/) signs++ }
             END { print gone + 0, signs + 0 }')
+        # A subkey's revocation, signature class 0x28, with a reason in subpacket 29 other than
+        # compromise (0x02) or none (0x00), as package.sh refuses: Debian 13's sqv still takes a
+        # signature from that subkey that says it was made before the revocation.
+        soft=$(awk '/^:/ { revocation = 0 }
+            /^\tversion [0-9]+, .*sigclass 0x28$/ { revocation = 1 }
+            revocation && /subpkt 29 len [0-9]+ \(revocation reason 0x/ {
+                code = $0; sub(/.*revocation reason 0x/, "", code)
+                if (substr(code, 1, 2) != "00" && substr(code, 1, 2) != "02") soft++ }
+            END { print soft + 0 }' <<<"$packets")
         if ((keys != 1)); then
             echo "$name has $keys main keys, not 1."
         elif ((old != 0)); then
@@ -329,6 +339,9 @@ keyringProblem() {
             echo "$name's main key has expired, or has been revoked."
         elif ((signs != 0)); then
             echo "$name's main key can sign. Reqly's main key only certifies, and its subkey signs."
+        elif ((soft != 0)); then
+            echo "$name revokes a subkey as superseded or no longer used, or for a reason other than compromise," \
+                "so Debian 13's apt still takes a list that subkey signed if the list says it was signed before."
         fi
     fi
 }

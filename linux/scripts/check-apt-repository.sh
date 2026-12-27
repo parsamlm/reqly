@@ -672,6 +672,18 @@ refuses "an armored keyring" "isn't a binary OpenPGP keyring" env GNUPGHOME="$wo
 cat "$work/keyring.pgp" "$work/other.pgp" >"$work/two.pgp"
 refuses "a keyring with two main keys" "has 2 main keys" env GNUPGHOME="$work/gnupg" bash "$script" build \
     --folder "$A" --keyring "$work/two.pgp" --signing-key "$subkey" "$work/out"
+# One that revokes a subkey as no longer used, from which Debian 13's sqv still takes a list that
+# says it was signed before the revocation, as package.sh refuses it too.
+mapfile -t soft < <(newKey "$work/soft" 'Soft <soft@reqly.invalid>' '' never never)
+printf 'key 1\nrevkey\ny\n3\n\ny\nsave\n' | gpg --homedir "$work/soft" --batch --pinentry-mode loopback \
+    --passphrase '' --command-fd 0 --edit-key "${soft[0]}" >/dev/null 2>&1
+gpgconf --homedir "$work/soft" --kill gpg-agent
+gpg --homedir "$work/soft" --batch --export >"$work/soft.pgp"
+[[ $(gpg --homedir "$work/read" --batch --list-packets "$work/soft.pgp" 2>/dev/null) == \
+    *'revocation reason 0x03 '* ]] || bad "gpg didn't revoke the subkey as no longer used."
+refuses "a keyring that revokes a subkey as no longer used" "revokes a subkey as superseded or no longer used" \
+    env GNUPGHOME="$work/soft" bash "$script" build --folder "$A" --keyring "$work/soft.pgp" \
+    --signing-key "${soft[2]}" "$work/out"
 # A main key that can sign, and one that has expired, made as if it were 2020, each with a subkey
 # that signs, as package.sh refuses them too.
 oddKey() {

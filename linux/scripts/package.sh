@@ -20,7 +20,9 @@
 # was, and an older package installed by hand would then bring the older keyring back, which
 # apt-repository.sh stops by refusing two packages whose keyrings have other bytes and the same
 # time. A subkey taken out of the keyring without a revocation doesn't raise it, so to stop apt
-# trusting one, revoke it.
+# trusting one, revoke it, as compromised or with no reason: a keyring that revokes one as
+# superseded, no longer used or for another reason is refused, as Debian 13's apt still takes a
+# list that subkey signed if the list says it was signed before the revocation.
 # <out-dir> gets reqly_<version>_<arch>.deb, and beside it reqly_<version>_<arch>.debug, the
 # program's debug information, which the package leaves out: keep it to read crash reports from
 # this build, which name its build ID.
@@ -135,6 +137,19 @@ gpg --export <fingerprint> > reqly-archive-keyring.pgp"
 ((signs == 0)) || fail "$keyring's main key can sign. Reqly's main key only certifies, and its subkey signs."
 ((signers > 0)) || fail "$keyring has no subkey that can sign: Reqly's main key only certifies, and its" \
     "subkey signs. A subkey for encryption alone, or one that has expired or been revoked, doesn't count."
+# A subkey's revocation, signature class 0x28, says why in subpacket 29. Debian 13's sqv takes a
+# signature made before a revocation that says the subkey was superseded (0x01) or is no longer
+# used (0x03), and whoever signs says when that was. It takes nothing from a subkey revoked as
+# compromised (0x02), or with no reason (0x00, or no subpacket), as gpgv takes nothing from any.
+awk '/^:/ { revocation = 0 }
+    /^\tversion [0-9]+, .*sigclass 0x28$/ { revocation = 1 }
+    revocation && /subpkt 29 len [0-9]+ \(revocation reason 0x/ {
+        code = $0; sub(/.*revocation reason 0x/, "", code)
+        if (substr(code, 1, 2) != "00" && substr(code, 1, 2) != "02") soft++ }
+    END { exit soft > 0 }' <<<"$packets" ||
+    fail "$keyring revokes a subkey as superseded or no longer used, or for a reason other than compromise." \
+        "Debian 13's apt still takes a list that subkey signed if the list says it was signed before the" \
+        "revocation. Revoke it with \"Key has been compromised\", or with no reason."
 # How new it is: the newest time on any key, subkey or signature in it, which gpg says on the line
 # after each key's or signature's packet, revocations and binding signatures among them.
 newest=$(awk '/^:(public (sub )?key|signature) packet:/ {

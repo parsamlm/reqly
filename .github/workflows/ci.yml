@@ -326,10 +326,11 @@ jobs:
       # can sign, or one that has expired; never one with no subkey that can sign today, as when it
       # has none, or only one for encryption, or one that has expired; and never keys in OpenPGP's
       # version 5, as gpg 2.4 makes for ed448, which Ubuntu's gpgv and Debian 13's sqv don't read;
-      # and never one with a signature made in the future, as on a computer whose clock was ahead,
-      # which would keep every later keyring out. The keys are made here, in a folder of the step's
-      # own, starting with one shaped like Reqly's, the expired ones as if it were 2020, and the
-      # future one's second user ID as if it were 2099.
+      # never one with a signature made in the future, as on a computer whose clock was ahead,
+      # which would keep every later keyring out; and never one that revokes a subkey as superseded,
+      # from which Debian 13's sqv still takes a list that says it was signed before the revocation.
+      # The keys are made here, in a folder of the step's own, starting with one shaped like Reqly's,
+      # the expired ones as if it were 2020, and the future one's second user ID as if it were 2099.
       - name: Check that it refuses other keyrings
         shell: bash
         run: |
@@ -366,12 +367,19 @@ jobs:
           "${gpg[@]}" --faked-system-time 20990101T000000 --quick-add-uid "$(fpr future@reqly.invalid)" \
             'Future <later@reqly.invalid>'
           gpg --batch --export future@reqly.invalid > "$refused/future.pgp"
+          "${gpg[@]}" --quick-gen-key 'Superseded <superseded@reqly.invalid>' ed25519 cert never
+          "${gpg[@]}" --quick-add-key "$(fpr superseded@reqly.invalid)" ed25519 sign never
+          "${gpg[@]}" --quick-add-key "$(fpr superseded@reqly.invalid)" ed25519 sign never
+          printf 'key 1\nrevkey\ny\n2\n\ny\nsave\n' |
+            "${gpg[@]}" --command-fd 0 --edit-key "$(fpr superseded@reqly.invalid)" > /dev/null 2>&1
+          gpg --batch --export superseded@reqly.invalid > "$refused/superseded.pgp"
+          [[ $(gpg --batch --list-packets "$refused/superseded.pgp") == *'revocation reason 0x01 '* ]]
           chown ubuntu: "$refused"/*
           for case in 'armored.asc:armored text' 'secret.pgp:has a secret key' 'two.pgp:has 2 main keys' \
             'no-subkey.pgp:has no subkey that can sign' 'encrypt-only.pgp:has no subkey that can sign' \
             'expired-subkey.pgp:has no subkey that can sign' 'expired-main-key.pgp:main key has expired' \
             'main-signs.pgp:main key can sign' "version-5.pgp:aren't OpenPGP's version 4" \
-            'future.pgp:in the future'; do
+            'future.pgp:in the future' 'superseded.pgp:revokes a subkey as superseded'; do
             file=${case%%:*} reason=${case#*:}
             if said=$(runuser -u ubuntu -- linux/scripts/package.sh linux/.build/release/reqly 1.0.0~~ci1-1 \
               ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }} "$refused/$file" "$refused/out" 2>&1); then
