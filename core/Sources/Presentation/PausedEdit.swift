@@ -3,7 +3,7 @@ import Foundation
 import ReqlyModel
 
 /// A request or a response held at a breakpoint, as the editor shows it, and the message to go
-/// on with once you've edited it. The Mac's paused editor and the Windows app's work the same.
+/// on with once you've edited it. The paused editors of all three apps use it.
 public struct PausedEdit: Sendable {
     public struct Header: Hashable, Sendable {
         public var name: String

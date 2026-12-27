@@ -283,7 +283,7 @@ enum RuleActions {
 
     /// Reqly sets these from the body as a message goes on, or keeps the server's for a response
     /// to HEAD or a 304, so the paused editors leave them out. Keep this the same as
-    /// `PausedEdit.framingHeaders` and the Mac's `PausedDraft.framingHeaders`.
+    /// `PausedEdit.framingHeaders`, which the paused editors of all three apps use.
     static let framingHeaders: Set<String> = ["content-length", "transfer-encoding"]
 
     /// The headers without Content-Length and Transfer-Encoding.
