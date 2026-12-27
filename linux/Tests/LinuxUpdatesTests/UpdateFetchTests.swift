@@ -1,0 +1,117 @@
+import Foundation
+import Testing
+
+@testable import LinuxUpdates
+
+/// The update check's fetch, against the stand-in for apt.reqly.net on 127.0.0.1, whose throwaway
+/// authority only these fetches trust: never apt.reqly.net itself.
+@Suite struct UpdateFetchTests {
+    static let list = "Package: reqly\nVersion: 1.1.0-1\nArchitecture: amd64\n"
+
+    /// A folder for the stand-in's authority, which the test deletes.
+    static func folder() -> URL {
+        URL(filePath: NSTemporaryDirectory()).appending(path: "reqly-updates-\(UUID().uuidString)")
+    }
+
+    /// The list, over HTTPS, with Reqly's User-Agent, as the Mac sends it, for the list's path.
+    @Test func fetchesTheListOverHTTPS() async throws {
+        let folder = Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let standIn = try await FeedStandIn.start(answer: .answer(status: 200, body: Self.list), folder: folder)
+        let address = standIn.address(suite: "beta", arch: "arm64")
+        let fetched = await UpdateFetch.fetch(address, userAgent: "Reqly/1.0.0", trust: standIn.authorityFile)
+        await standIn.stop()
+        #expect(try fetched.get() == Data(Self.list.utf8))
+        #expect(
+            standIn.requests == [
+                FeedStandIn.Request(
+                    path: "/dists/beta/main/binary-arm64/Packages", host: "127.0.0.1:\(standIn.port)",
+                    userAgent: "Reqly/1.0.0")
+            ])
+        #expect(!FileManager.default.fileExists(atPath: standIn.authorityFile))
+    }
+
+    /// The system's roots don't trust the stand-in's authority, so without it the handshake fails,
+    /// and the server never hears a request.
+    @Test func checksTheCertificateAgainstTheSystemsRoots() async throws {
+        let folder = Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let standIn = try await FeedStandIn.start(answer: .answer(status: 200, body: Self.list), folder: folder)
+        let fetched = await UpdateFetch.fetch(standIn.address(), userAgent: "Reqly/1.0.0")
+        await standIn.stop()
+        guard case .failure(.unreachable) = fetched else {
+            Issue.record("a server nothing trusts gave \(fetched)")
+            return
+        }
+        #expect(standIn.requests.isEmpty)
+    }
+
+    /// Another status than 200 is the server's answer, which says nothing of the list.
+    @Test func saysWhatTheServerAnswered() async throws {
+        let folder = Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let standIn = try await FeedStandIn.start(answer: .answer(status: 404, body: "Not Found"), folder: folder)
+        var fetched = await UpdateFetch.fetch(standIn.address(), userAgent: "Reqly/1.0.0", trust: standIn.authorityFile)
+        #expect(fetched == .failure(.answered(404)))
+        standIn.answer = .answer(status: 503, body: "")
+        fetched = await UpdateFetch.fetch(standIn.address(), userAgent: "Reqly/1.0.0", trust: standIn.authorityFile)
+        #expect(fetched == .failure(.answered(503)))
+        await standIn.stop()
+    }
+
+    /// Nothing listening, a server that never answers, given a limit of a second here, and an
+    /// answer far larger than a list are each unreachable.
+    @Test func givesUpOnWhatDoesntAnswer() async throws {
+        let folder = Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let standIn = try await FeedStandIn.start(answer: .nothing, folder: folder)
+        let started = ContinuousClock.now
+        var fetched = await UpdateFetch.fetch(
+            standIn.address(), userAgent: "Reqly/1.0.0", trust: standIn.authorityFile, limit: .seconds(1))
+        let waited = ContinuousClock.now - started
+        guard case .failure(.unreachable(let why)) = fetched else {
+            Issue.record("a server that never answers gave \(fetched)")
+            return
+        }
+        #expect(why.contains("no answer within 1 seconds"))
+        #expect(waited >= .milliseconds(900) && waited < .seconds(5), "it gave up after \(waited)")
+
+        standIn.answer = .answer(status: 200, body: String(repeating: "x", count: UpdateFetch.largest + 1))
+        fetched = await UpdateFetch.fetch(standIn.address(), userAgent: "Reqly/1.0.0", trust: standIn.authorityFile)
+        #expect(fetched == .failure(.unreachable("the answer is larger than a list of packages")))
+
+        let address = standIn.address()
+        await standIn.stop()
+        fetched = await UpdateFetch.fetch(address, userAgent: "Reqly/1.0.0", trust: standIn.authorityFile)
+        guard case .failure(.unreachable) = fetched else {
+            Issue.record("a port where nothing listens gave \(fetched)")
+            return
+        }
+    }
+
+    /// A file: address is read as it is, as a test run's feed may be.
+    @Test func readsAFile() async throws {
+        let folder = Self.folder()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "Packages")
+        try Data(Self.list.utf8).write(to: file)
+        #expect(try await UpdateFetch.fetch(file, userAgent: "Reqly/1.0.0").get() == Data(Self.list.utf8))
+        let missing = await UpdateFetch.fetch(folder.appending(path: "Missing"), userAgent: "Reqly/1.0.0")
+        guard case .failure(.unreachable) = missing else {
+            Issue.record("a missing file gave \(missing)")
+            return
+        }
+        let plain = await UpdateFetch.fetch(URL(string: "http://127.0.0.1:1/Packages")!, userAgent: "Reqly/1.0.0")
+        #expect(plain == .failure(.unreachable("http://127.0.0.1:1/Packages isn't an https: address")))
+    }
+
+    @Test func writesPEM() {
+        let pem = FeedStandIn.pem([UInt8](repeating: 0xAB, count: 100))
+        let lines = pem.split(separator: "\n")
+        #expect(lines.first == "-----BEGIN CERTIFICATE-----" && lines.last == "-----END CERTIFICATE-----")
+        let body = lines.dropFirst().dropLast()
+        #expect(body.map(\.count) == [64, 64, 8])
+        #expect(Data(base64Encoded: body.joined()) == Data(repeating: 0xAB, count: 100))
+    }
+}

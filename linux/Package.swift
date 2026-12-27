@@ -28,6 +28,10 @@ import PackageDescription
 //   and whether Chromium's own list, which only you can change, still trusts it.
 // - LinuxApps: which app opened a connection, this computer's addresses and its neighbors'.
 // - LinuxSystem: SystemParts.linux, from the three, and the folders Reqly keeps its files in.
+// - LinuxUpdates: the update check's fetch of apt.reqly.net's list of packages, over HTTPS,
+//   straight there, and a stand-in for it on 127.0.0.1 that the tests and the self-check use. It
+//   names SwiftNIO and swift-nio-ssl itself, at the versions the core resolves, which
+//   Package.resolved pins.
 let package = Package(
     name: "ReqlyLinux",
     platforms: [.macOS(.v26)],
@@ -35,7 +39,12 @@ let package = Package(
         .executable(name: "reqly", targets: ["ReqlyApp"]),
         .library(name: "LinuxSystem", targets: ["LinuxSystem"]),
     ],
-    dependencies: [.package(path: "../core"), .package(path: "../core-interface")],
+    dependencies: [
+        .package(path: "../core"), .package(path: "../core-interface"),
+        // The core's own, as it asks for them, so they resolve to the versions it does.
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.103.0"),
+        .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.37.0"),
+    ],
     targets: [
         .systemLibrary(
             name: "CGio",
@@ -97,6 +106,16 @@ let package = Package(
             ]
         ),
         .target(
+            name: "LinuxUpdates",
+            dependencies: [
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
+                .product(name: "CertificateAuthority", package: "core"),
+            ]
+        ),
+        .target(
             name: "AppSetup",
             dependencies: [
                 "LinuxSystem", "ReqlyBuild",
@@ -143,6 +162,7 @@ let package = Package(
             ],
             exclude: ["DebianVersions.txt"]
         ),
+        .testTarget(name: "LinuxUpdatesTests", dependencies: ["LinuxUpdates"]),
         .testTarget(
             name: "LinuxDesktopTests",
             dependencies: [
