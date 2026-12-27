@@ -132,13 +132,16 @@ let package = Package(
                 .product(name: "ReqlyModel", package: "core"),
             ]
         ),
+        // DebianVersions.txt is dpkg's own order, which linux/scripts/check-debian-versions.sh
+        // writes and checks.
         .testTarget(
             name: "AppSetupTests",
             dependencies: [
                 "AppSetup", "ReqlyBuild",
                 .product(name: "CoreInterface", package: "core-interface"),
                 .product(name: "ReqlyModel", package: "core"),
-            ]
+            ],
+            exclude: ["DebianVersions.txt"]
         ),
         .testTarget(
             name: "LinuxDesktopTests",
