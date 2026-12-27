@@ -7,10 +7,14 @@ enum Loopback {
         var description: String { "\(step) failed: \(String(cString: strerror(errno)))" }
     }
 
-    /// A socket listening on 127.0.0.1, on `port`, or one the kernel picks, and the port.
+    /// A socket listening on 127.0.0.1, on `port`, or one the kernel picks, and the port. It
+    /// reuses the address, as Reqly does, so it can take a port a connection to Reqly closed on a
+    /// moment ago, which the kernel keeps for a while.
     static func listen(port: Int = 0) throws -> (socket: Int32, port: Int) {
         let listener = socket(AF_INET, Int32(SOCK_STREAM.rawValue) | Int32(SOCK_CLOEXEC.rawValue), 0)
         guard listener >= 0 else { throw Failed(step: "socket") }
+        var reuse: Int32 = 1
+        setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
         var address = loopback(port: port)
         let bound = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {

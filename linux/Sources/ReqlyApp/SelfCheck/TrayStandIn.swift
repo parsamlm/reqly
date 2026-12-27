@@ -24,12 +24,24 @@ final class TrayStandIn {
         var parameters: String
     }
 
+    /// How a watcher says a host came or went: with a signal for each, as KDE's does, or by
+    /// changing IsStatusNotifierHostRegistered, which its GDBus skeleton says with
+    /// PropertiesChanged, as Cinnamon's xapp-sn-watcher does, with a signal only as one comes.
+    enum Watcher {
+        case kde, cinnamon
+    }
+
     /// Who registered, in order.
     private(set) var registrations: [Registration] = []
     /// What the items and menus on the bus sent, in order.
     private(set) var heard: [Heard] = []
     /// Whether a host shows icons, as IsStatusNotifierHostRegistered says.
     private(set) var hostRegistered: Bool
+    /// How long the next registration waits for its answer, as GNOME's extension's does until
+    /// GNOME Shell has started, or nil for none.
+    var answersNextLate: Double?
+    /// Whether the next registration is refused.
+    var refusesNext = false
     private let address: String
     private var connection: OpaquePointer?
     private var objects: [UInt32] = []
@@ -105,10 +117,19 @@ final class TrayStandIn {
         self.connection = nil
     }
 
-    /// Says a host has come, or that none shows icons any more, as the watcher does.
-    func setHost(_ registered: Bool) {
+    /// Says a host has come, or that none shows icons any more, as `watcher`'s does.
+    func setHost(_ registered: Bool, as watcher: Watcher = .kde) {
         hostRegistered = registered
         guard let connection else { return }
+        if watcher == .cinnamon {
+            let changed = Self.variant(
+                "('\(StatusNotifierItem.watcherName)', {'IsStatusNotifierHostRegistered': <\(registered)>}, @as [])")
+            busEmit(
+                "PropertiesChanged", of: "org.freedesktop.DBus.Properties", from: StatusNotifierItem.watcherPath,
+                with: changed, on: connection)
+            g_variant_unref(changed)
+            guard registered else { return }
+        }
         busEmit(
             registered ? "StatusNotifierHostRegistered" : "StatusNotifierHostUnregistered",
             of: StatusNotifierItem.watcherName, from: StatusNotifierItem.watcherPath, on: connection)
@@ -172,19 +193,37 @@ final class TrayStandIn {
         let name = variantChild(call.parameters, 0) { variantString($0) } ?? ""
         switch call.method {
         case "RegisterStatusNotifierItem":
-            registrations.append(Registration(service: name, sender: call.sender))
-            call.returns()
-            if let connection {
-                busEmit(
-                    "StatusNotifierItemRegistered", of: StatusNotifierItem.watcherName,
-                    from: StatusNotifierItem.watcherPath, with: variantTuple([g_variant_new_string(name)]),
-                    on: connection)
+            if refusesNext {
+                refusesNext = false
+                call.refuses("The stand-in refuses this one.")
+                return
+            }
+            guard let late = answersNextLate else {
+                register(call, name)
+                return
+            }
+            answersNextLate = nil
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(Int(late * 1000)))
+                self?.register(call, name)
             }
         case "RegisterStatusNotifierHost":
             call.returns()
             setHost(true)
         default:
             call.refuses("The watcher has no \(call.method).")
+        }
+    }
+
+    /// Takes the item `name`, as the watcher does, and says so.
+    private func register(_ call: BusCall, _ name: String) {
+        registrations.append(Registration(service: name, sender: call.sender))
+        call.returns()
+        if let connection {
+            busEmit(
+                "StatusNotifierItemRegistered", of: StatusNotifierItem.watcherName,
+                from: StatusNotifierItem.watcherPath, with: variantTuple([g_variant_new_string(name)]),
+                on: connection)
         }
     }
 
@@ -225,9 +264,13 @@ final class TrayStandIn {
 }
 
 /// The tray part's stand-in for logind, on a D-Bus of its own: your session, at the path that
-/// means the caller's own, and whether it's locked, which it says has changed as logind does.
+/// means the caller's own, and whether it's locked, which it says has changed as logind does,
+/// from the session's own path.
 @MainActor
 final class LogindStandIn {
+    /// The session's own path, as logind names a session "_32" for its ID, 2, escaped.
+    static let ownPath = "/org/freedesktop/login1/session/_32"
+
     private(set) var isLocked = false
     private let connection: OpaquePointer
     private var objects: [UInt32] = []
@@ -257,15 +300,16 @@ final class LogindStandIn {
         g_variant_unref(reply)
     }
 
-    /// Locks or unlocks the session, and says so, as logind's PropertiesChanged does.
-    func setLocked(_ locked: Bool) {
+    /// Locks or unlocks the session, and, if it `says`, says so, as logind's PropertiesChanged
+    /// does, from the session's own path, not the one that means the caller's.
+    func setLocked(_ locked: Bool, says: Bool = true) {
         isLocked = locked
+        guard says else { return }
         let changed = TrayStandIn.variant(
             "('\(SessionLock.sessionInterface)', {'LockedHint': <\(locked)>}, @as [])")
         defer { g_variant_unref(changed) }
         g_dbus_connection_emit_signal(
-            connection, nil, SessionLock.sessionPath, "org.freedesktop.DBus.Properties", "PropertiesChanged", changed,
-            nil)
+            connection, nil, Self.ownPath, "org.freedesktop.DBus.Properties", "PropertiesChanged", changed, nil)
     }
 
     /// Leaves the bus.

@@ -47,7 +47,7 @@ final class SelfCheck {
 
     /// Parts that run only when `--smoke-parts` names them, never in the whole self-check.
     static var partsByName: [Part] {
-        speedParts + notificationProbeParts + toastSlidesParts + standInParts + emulatorsStandInParts
+        speedParts + notificationProbeParts + toastSlidesParts + standInParts + emulatorsStandInParts + trayCopyParts
     }
 
     let app: App

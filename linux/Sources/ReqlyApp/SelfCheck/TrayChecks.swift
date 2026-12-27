@@ -2,13 +2,21 @@ import CGtk
 import Foundation
 import GtkBinding
 import LinuxDesktop
+import ReqlyBuild
 import ReqlyModel
 
 extension SelfCheck {
     /// The notification area's icon and its menu, with a stand-in for a panel on the session bus
     /// while the part runs, and one for logind on a bus of its own.
     static let trayParts: [Part] = [
-        Part(name: "tray", seconds: 90) { try await $0.checkTray() }
+        Part(name: "tray", seconds: 120) { try await $0.checkTray() }
+    ]
+
+    /// The parts the tray part runs in copies of Reqly started with only a file, while its stand-in
+    /// serves a panel.
+    static let trayCopyParts: [Part] = [
+        Part(name: "tray-unseen") { try await $0.checkTrayUnseen() },
+        Part(name: "tray-first-showing") { try await $0.checkTrayFirstShowing() },
     ]
 
     /// An entry of the menu as a panel reads it, from the properties it gives.
@@ -24,12 +32,14 @@ extension SelfCheck {
 
     /// Before a panel, none shows, and Settings says why closing quits; then, with the stand-in
     /// for one, the icon and its menu as GNOME's extension, Plasma and Cinnamon read and click
-    /// them; closing the live window hides it into the panel, which goes on capturing, and the
-    /// watcher going and coming, with the session locked and unlocked, and with no logind; no
-    /// host; the setting off and on; and Start Capturing from the desktop file and Quit Reqly in
-    /// a copy of Reqly. The glyph is drawn as GTK draws symbolic icons, light on dark and dark on
-    /// light. Everything is as it was once it ends, but for the icon, which shows until the
-    /// stand-in goes.
+    /// them, with the traffic and the update entry; closing the live window hides it into the
+    /// panel, which goes on capturing, with a file's window opened and closed meanwhile; a start
+    /// that fails there; the watcher going and coming, slow to answer or refusing once, with the
+    /// session locked and unlocked, and with no logind; no host, as KDE and Cinnamon say it; the
+    /// setting off and on; Start Capturing from the desktop file and Quit Reqly in a copy of
+    /// Reqly; and two copies started with only a file. The glyph is drawn as GTK draws symbolic
+    /// icons, light on dark and dark on light. Everything is as it was once it ends, but for the
+    /// icon, which shows until the stand-in goes.
     func checkTray() async throws {
         let tray = try present(app.tray, "Reqly has no notification area icon")
         _ = try await session()
@@ -128,14 +138,26 @@ extension SelfCheck {
         note(
             "Start Capturing, after the token: capturing on \(port), with "
                 + standIn.heard.map(\.name).joined(separator: ", "))
+        try await checkTrayTraffic(service, port: port, standIn: standIn)
 
-        // 6. As Cinnamon clicks Stop Capturing, by EventGroup, with an id the menu doesn't have.
+        // 6. As Cinnamon clicks Stop Capturing, by EventGroup, with an id the menu doesn't have,
+        // just after the panel last heard: it hears that capturing stopped at once all the same.
+        standIn.forgetHeard()
+        let stopping = monotonicMicroseconds()
         let unknown = try await standIn.call(
             "EventGroup", of: DBusMenu.interface, at: DBusMenu.path, on: service,
             with: "([(\(TrayMenu.capture), 'clicked', <int32 0>, uint32 0), (99, 'clicked', <int32 0>, uint32 0)],)"
         ) { reply in variantChild(reply, 0) { variantChildren($0) { variantInt32($0) ?? 0 } } }.get()
         try require(unknown == [99], "EventGroup gave \(unknown), not [99]")
         try await until("capturing to stop from the menu") { model.capture == .stopped }
+        try await until("the panel to hear Start Capturing again", seconds: 2) {
+            standIn.heard.contains {
+                $0.name == "ItemsPropertiesUpdated" && $0.parameters.contains("'Start Capturing'")
+            }
+        }
+        let toldStop = Double(monotonicMicroseconds() - stopping) / 1000
+        try require(
+            toldStop < 500, String(format: "the panel heard that capturing stopped %.0f ms after the click", toldStop))
         try require(
             !(try DesktopProxyStandIn(file: standInFile).read().pointsAtReqly(port: port)),
             "stopping from the menu left the stand-in pointing at Reqly")
@@ -146,10 +168,20 @@ extension SelfCheck {
         guard case .failure(let refusal) = refused, refusal.description.contains("InvalidArgs") else {
             throw Failure("EventGroup with only unknown ids wasn't refused with InvalidArgs: \(refused)")
         }
-        note("EventGroup: Stop Capturing with id 99 gave ([99],), and only unknown ids, InvalidArgs")
+        note(
+            String(
+                format: "EventGroup: Stop Capturing with id 99 gave ([99],), heard %.0f ms after the click, and only "
+                    + "unknown ids, InvalidArgs", toldStop))
 
-        // 7. Breakpoints, by Event, and its checkmark.
-        try await checkTrayRules(service, standIn: standIn)
+        // 7. Breakpoints and Slow Network, by Event, and their checkmarks; a panel's other events;
+        // the entries that open windows, Breakpoints again with Settings open; the update entry;
+        // and the menu's signals.
+        try await checkTrayRules(.breakpoint, entry: TrayMenu.breakpoints, service, standIn: standIn)
+        try await checkTrayRules(.slowNetwork, entry: TrayMenu.slowNetwork, service, standIn: standIn)
+        try await checkTrayEvents(service, standIn: standIn)
+        try await checkTrayWindows(service, standIn: standIn)
+        try await checkTrayUpdateEntry(service, standIn: standIn, tray: tray)
+        try await checkTraySignals(service, standIn: standIn, tray: tray)
 
         // 8. Closing the live window hides it into the panel, which goes on capturing, with the
         // Rules window open.
@@ -166,9 +198,14 @@ extension SelfCheck {
         let notice = "Reqly is still running. \(TrayWords.goesOn(isCapturing: true))"
         try require(tray.said.count == said + 1 && tray.said.last == notice, "the notice said \(tray.said)")
         try require(model.settings.hasSaidItGoesOn, "Reqly didn't keep that it said so")
+        let noticeSent = Attention(.stillRunning(isCapturing: true))
+        try require(app.notified.last == noticeSent, "the notice isn't among Reqly's notifications: \(app.notified)")
         note("closed: the live window hid, capturing and the Rules window went on, and the notice said “\(notice)”")
+        try await checkFileWindowInPanel()
 
-        // 9. Coming back: Activate, as Cinnamon's left click, then Open Reqly after a token.
+        // 9. Coming back: Activate, as Cinnamon's left click; the notice's click; SecondaryActivate,
+        // as GNOME's and Plasma's middle click, after a token; then Open Reqly after a token.
+        let isX11 = gdk_display_get_default().map { typeName(raw($0)) == "GdkX11Display" } ?? false
         try await standIn.call(
             "Activate", of: StatusNotifierItem.interface, at: StatusNotifierItem.path, on: service, with: "(0, 0)"
         ) { _ in () }.get()
@@ -176,6 +213,26 @@ extension SelfCheck {
         gtk_window_close(cast(window.window))
         try await until("the live window to hide again") { !window.isShowing }
         try require(tray.said.count == said + 1, "the notice came again: \(tray.said)")
+        app.runNotificationAction(noticeSent)
+        try await until("the notice's click to bring the live window back", seconds: 3) { window.isShowing }
+        gtk_window_close(cast(window.window))
+        try await until("the live window to hide after the notice's click") { !window.isShowing }
+        let middleToken = "reqly-self-check-tray-middle_TIME\(xTime(of: rules.window))"
+        try await standIn.call(
+            "ProvideXdgActivationToken", of: StatusNotifierItem.interface, at: StatusNotifierItem.path, on: service,
+            with: "('\(middleToken)',)"
+        ) { _ in () }.get()
+        try await standIn.call(
+            "SecondaryActivate", of: StatusNotifierItem.interface, at: StatusNotifierItem.path, on: service,
+            with: "(0, 0)"
+        ) { _ in () }.get()
+        try await until("SecondaryActivate to bring the live window back", seconds: 3) { window.isShowing }
+        if isX11 {
+            try require(
+                ActivationToken.kept == middleToken, "SecondaryActivate kept \(ActivationToken.kept ?? "no token")")
+        }
+        gtk_window_close(cast(window.window))
+        try await until("the live window to hide after SecondaryActivate") { !window.isShowing }
         let openToken = "reqly-self-check-tray-open_TIME\(xTime(of: rules.window))"
         try await standIn.call(
             "ProvideXdgActivationToken", of: StatusNotifierItem.interface, at: StatusNotifierItem.path, on: service,
@@ -183,27 +240,40 @@ extension SelfCheck {
         ) { _ in () }.get()
         try await click(TrayMenu.openReqly, on: service, standIn: standIn)
         try await until("Open Reqly to bring the live window back", seconds: 3) { window.isShowing }
-        if gdk_display_get_default().map({ typeName(raw($0)) == "GdkX11Display" }) ?? false {
+        if isX11 {
             try require(ActivationToken.kept == openToken, "Open Reqly kept \(ActivationToken.kept ?? "no token")")
         }
-        note("Activate brought the live window back, and Open Reqly did, with the token the panel sent")
+        note(
+            "Activate brought the live window back, and so did the notice's click, SecondaryActivate and Open Reqly, "
+                + "the last two with the token the panel sent")
 
-        // 10. The watcher goes and comes while Reqly hides in the panel, then the lock.
-        gtk_window_close(cast(window.window))
-        try await until("the live window to hide once more") { !window.isShowing }
+        // 9b. Hidden in the panel without capturing: the notice says so; a start from the menu that
+        // fails brings the live window forward; the desktop file's Start Capturing leaves it hidden.
+        try await checkTrayStartFails(service, standIn: standIn, tray: tray, rules: rules)
+
+        // 10. The watcher goes and comes while Reqly hides in the panel, answers late and refuses
+        // once, then the lock.
         try await checkWatcherGoes(standIn, tray: tray, subtitle: subtitle) { try standIn.leave() }
         try await checkWatcherGoes(standIn, tray: tray, subtitle: subtitle) { standIn.vanish() }
         note("the watcher left, then vanished: Reqly stayed in the panel each time, and registered again at once")
+        try await checkWatcherAnswers(standIn, tray: tray)
         try await checkLock(standIn, tray: tray)
+        app.presentLive()
+        try await until("the live window to show after the lock") { window.isShowing }
 
-        // 11. No host: no icon, until one comes.
-        standIn.setHost(false)
-        try await until("Reqly to see no host", seconds: 2) { !tray.showsIcon && model.notificationArea == .none }
-        try require(subtitle() == TrayWords.noNotificationArea, "with no host, the row says “\(subtitle())”")
-        try require(try standIn.hasOwner(service), "with no host, Reqly's item left the bus")
-        standIn.setHost(true)
-        try await until("the icon to show once a host comes", seconds: 2) { tray.showsIcon }
-        note("no host: no icon, and the row said so, until StatusNotifierHostRegistered")
+        // 11. No host: no icon, until one comes, as Cinnamon's watcher says it, by the property
+        // alone, and as KDE's does, with its signals.
+        for watcher in [TrayStandIn.Watcher.cinnamon, .kde] {
+            standIn.setHost(false, as: watcher)
+            try await until("Reqly to see no host, as \(watcher) says it", seconds: 2) {
+                !tray.showsIcon && model.notificationArea == .none
+            }
+            try require(subtitle() == TrayWords.noNotificationArea, "with no host, the row says “\(subtitle())”")
+            try require(try standIn.hasOwner(service), "with no host, Reqly's item left the bus")
+            standIn.setHost(true, as: watcher)
+            try await until("the icon to show once a host comes, as \(watcher) says it", seconds: 2) { tray.showsIcon }
+        }
+        note("no host, as Cinnamon and KDE say it: no icon, and the row said so, until one came")
 
         // 12. The setting off and on, with a file's window open, so closing the live window
         // doesn't quit.
@@ -211,6 +281,16 @@ extension SelfCheck {
 
         // 13. Start Capturing from the desktop file, and Quit Reqly, in a copy of Reqly.
         try await checkTrayCopy(standIn)
+
+        // 14. Copies started with only a file, whose live window never showed, or went into the
+        // panel as it first showed.
+        for (part, options) in [("tray-unseen", []), ("tray-first-showing", ["--starts-capturing", "yes"])] {
+            let lines = try await runInCopy([part], options: [try Self.macSession().path] + options)
+            try require(lines.contains { $0.hasPrefix("PASS \(part) ") }, "the copy's \(part): \(lines)")
+            for line in lines where line.hasPrefix(" ") {
+                note("\(part): \(line.trimmingCharacters(in: .whitespaces))")
+            }
+        }
 
         // As it was, for the parts that follow: the setting off, so the icon's going holds nothing,
         // then on again.
@@ -243,8 +323,10 @@ extension SelfCheck {
         let properties = try await trayProperties(service, standIn: standIn)
         let appID = string(g_application_get_application_id(cast(app.application))) ?? App.id
         let folder = try present(Icons.folder(environment: ProcessInfo.processInfo.environment), "no icons' folder")
+        // A development build's title says so.
         let wanted = [
-            "Category": "ApplicationStatus", "Id": appID, "Title": "Reqly", "Status": "Active", "WindowId": "0",
+            "Category": "ApplicationStatus", "Id": appID, "Title": Build.current.name, "Status": "Active",
+            "WindowId": "0",
             "IconName": Icons.glyphName, "IconThemePath": folder.path, "ItemIsMenu": "true", "Menu": DBusMenu.path,
         ]
         for (name, value) in wanted.sorted(by: { $0.key < $1.key }) {
@@ -252,7 +334,8 @@ extension SelfCheck {
         }
         let tooltip = properties["ToolTip"] ?? ""
         try require(
-            tooltip.hasPrefix("('', ") && tooltip.hasSuffix("'Reqly', 'Not capturing')"), "the tooltip is \(tooltip)")
+            tooltip.hasPrefix("('', ") && tooltip.hasSuffix("'\(Build.current.name)', 'Not capturing')"),
+            "the tooltip is \(tooltip)")
         for file in [
             folder.appending(path: "\(Icons.glyphName).svg"),
             folder.appending(path: "hicolor/symbolic/apps/\(Icons.glyphName).svg"),
@@ -395,25 +478,257 @@ extension SelfCheck {
         return Newer.lookup("gdk_x11_get_server_time", as: Time.self).map { $0(surface) } ?? 0
     }
 
+    // MARK: - The traffic
+
+    /// One request through Reqly, while it captures: the panel hears the traffic line count it.
+    private func checkTrayTraffic(_ service: String, port: Int, standIn: TrayStandIn) async throws {
+        let session = try await session()
+        let before = await session.trafficSummary().total
+        let server = try TestServer()
+        defer { server.stop() }
+        let answer = try await ProxyClient(proxyPort: port).send(server.url(.ok, "tray"))
+        try require(answer.status == 200, "the request through Reqly got \(answer.status)")
+        let words = ListTitle.requests(before + 1)
+        try await until("the panel to hear the traffic line say \(words)", seconds: 3) {
+            standIn.heard.contains {
+                $0.name == "ItemsPropertiesUpdated" && $0.parameters.contains("'\(DBusMenuEntry.label(words)) · ")
+            }
+        }
+        let line = try await menuEntries(service, ids: [TrayMenu.traffic], names: ["label"], standIn: standIn).first?
+            .label
+        note("a request through Reqly: the traffic line says “\(line ?? "nothing")”")
+    }
+
     // MARK: - Rules
 
-    /// Breakpoints, by Event: the rule kind switches, and its checkmark follows, then back.
-    private func checkTrayRules(_ service: String, standIn: TrayStandIn) async throws {
+    /// The rule kind `kind`, by Event on its `entry`: it switches, and its checkmark follows, then
+    /// back.
+    private func checkTrayRules(
+        _ kind: RuleKind, entry: Int32, _ service: String, standIn: TrayStandIn
+    ) async throws {
         try await until("the rules to load") { model.rules != nil }
+        let isOn = { self.model.rules?.set.kindsOn.contains(kind) == true }
+        let before = isOn()
+        let name = kind == .breakpoint ? "Breakpoints" : "Slow Network"
+        func checkmark() async throws -> Int32? {
+            try await menuEntries(service, ids: [entry], names: ["toggle-state"], standIn: standIn).first?.toggleState
+        }
+        try require(try await checkmark() == (before ? 1 : 0), "\(name)' checkmark isn't the rule kind's")
+        try await click(entry, on: service, standIn: standIn)
+        try await until("\(name) to switch from the menu") { isOn() != before }
+        try require(try await checkmark() == (before ? 0 : 1), "\(name)' checkmark didn't follow")
+        try await click(entry, on: service, standIn: standIn)
+        try await until("\(name) to switch back") { isOn() == before }
+        try require(try await checkmark() == (before ? 1 : 0), "\(name)' checkmark didn't follow back")
+        note("\(name): switched \(before ? "off" : "on") and back from the menu, with its checkmark")
+    }
+
+    /// A panel's events that aren't clicks, "hovered", "opened" and "closed", on Quit Reqly, Start
+    /// Capturing and Settings…, change nothing; and GetGroupProperties gives only the names asked
+    /// for.
+    private func checkTrayEvents(_ service: String, standIn: TrayStandIn) async throws {
+        let capture = model.capture
+        for (entry, event) in [(TrayMenu.quit, "hovered"), (TrayMenu.capture, "opened"), (TrayMenu.settings, "closed")]
+        {
+            try await standIn.call(
+                "Event", of: DBusMenu.interface, at: DBusMenu.path, on: service,
+                with: "(\(entry), '\(event)', <int32 0>, uint32 0)"
+            ) { _ in () }.get()
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        try require(
+            !app.isQuitting && model.capture == capture && !(window.settings?.isShowing ?? false),
+            "a panel's hovered, opened or closed did what a click does")
+        let labelOnly = try present(
+            try await menuEntries(service, ids: [TrayMenu.breakpoints], names: ["label"], standIn: standIn).first,
+            "GetGroupProperties gave nothing for Breakpoints")
+        try require(
+            labelOnly.label == "Breakpoints" && labelOnly.toggleType == nil && labelOnly.toggleState == nil,
+            "GetGroupProperties for the label alone gave \(labelOnly)")
+        note("hovered, opened and closed changed nothing; GetGroupProperties for the label gave it alone")
+    }
+
+    /// Decrypt HTTPS… opens Settings on its HTTPS page, Settings… on General, whatever it showed
+    /// last, and Devices… the Devices window. Breakpoints switches with Settings open, as dialogs
+    /// hold up only the keyboard's shortcuts.
+    private func checkTrayWindows(_ service: String, standIn: TrayStandIn) async throws {
+        try await click(TrayMenu.decryptHTTPS, on: service, standIn: standIn)
+        try await until("Decrypt HTTPS… to open Settings", seconds: 3) { window.settings?.isShowing == true }
+        let settings = try present(window.settings, "Settings didn't open")
+        let page = { string(adw_preferences_dialog_get_visible_page_name(cast(settings.dialog))) ?? "" }
+        try require(page() == "https", "Decrypt HTTPS… opened Settings on \(page()), not HTTPS")
+        await settle()
+        adw_dialog_close(cast(settings.dialog))
+        try await until("Settings to close", seconds: 5) { !settings.isShowing }
+        await settle()
+        try await click(TrayMenu.settings, on: service, standIn: standIn)
+        try await until("Settings… to open Settings", seconds: 3) { settings.isShowing }
+        try require(page() == "general", "Settings… opened Settings on \(page()), not General")
+        await settle()
+
+        // Where GTK takes the live window as the one in front, as the self-check's X screen does.
+        let dialogShows = app.dialogShows
         let isOn = { self.model.rules?.set.kindsOn.contains(.breakpoint) == true }
         let before = isOn()
-        func checkmark() async throws -> Int32? {
-            try await menuEntries(service, ids: [TrayMenu.breakpoints], names: ["toggle-state"], standIn: standIn)
-                .first?.toggleState
+        try await click(TrayMenu.breakpoints, on: service, standIn: standIn)
+        try await until("Breakpoints to switch from the menu with Settings open", seconds: 3) { isOn() != before }
+        try await click(TrayMenu.breakpoints, on: service, standIn: standIn)
+        try await until("Breakpoints to switch back with Settings open", seconds: 3) { isOn() == before }
+        adw_dialog_close(cast(settings.dialog))
+        try await until("Settings to close", seconds: 5) { !settings.isShowing }
+        await settle()
+
+        try await click(TrayMenu.devices, on: service, standIn: standIn)
+        try await until("Devices… to open the Devices window", seconds: 3) {
+            app.devicesWindow.map { gtk_widget_get_mapped($0.window) != 0 } ?? false
         }
-        try require(try await checkmark() == (before ? 1 : 0), "Breakpoints' checkmark isn't the rule kind's")
-        try await click(TrayMenu.breakpoints, on: service, standIn: standIn)
-        try await until("Breakpoints to switch from the menu") { isOn() != before }
-        try require(try await checkmark() == (before ? 0 : 1), "Breakpoints' checkmark didn't follow")
-        try await click(TrayMenu.breakpoints, on: service, standIn: standIn)
-        try await until("Breakpoints to switch back") { isOn() == before }
-        try require(try await checkmark() == (before ? 1 : 0), "Breakpoints' checkmark didn't follow back")
-        note("Breakpoints: switched \(before ? "off" : "on") and back from the menu, with its checkmark")
+        try await closeDevicesWindow()
+        note(
+            "Decrypt HTTPS… opened Settings on HTTPS, Settings… then on General, Breakpoints switched with it open "
+                + "(a dialog showing: \(dialogShows)), and Devices… opened the Devices window")
+    }
+
+    /// The update entry, as part D's: it comes with LayoutUpdated, as Quit Reqly's neighbour, and
+    /// runs as it's chosen, then goes with LayoutUpdated again.
+    private func checkTrayUpdateEntry(_ service: String, standIn: TrayStandIn, tray: Tray) async throws {
+        var chosen = 0
+        let words = "Reqly 9.9.9 Is Available…"
+        standIn.forgetHeard()
+        tray.update = (words, { chosen += 1 })
+        try await until("LayoutUpdated with the update entry", seconds: 2) {
+            standIn.heard.contains { $0.name == "LayoutUpdated" }
+        }
+        let ids = try await menuIDs(service, standIn: standIn)
+        try require(
+            Array(ids.suffix(3)) == [TrayMenu.update, 14, TrayMenu.quit], "with the update entry, the menu is \(ids)")
+        let label = try await menuEntries(service, ids: [TrayMenu.update], names: ["label"], standIn: standIn).first
+        try require(label?.label == words, "the update entry says \(label?.label ?? "nothing")")
+        try await click(TrayMenu.update, on: service, standIn: standIn)
+        try await until("the update entry to run", seconds: 2) { chosen == 1 }
+        standIn.forgetHeard()
+        tray.update = nil
+        try await until("LayoutUpdated without the update entry", seconds: 2) {
+            standIn.heard.contains { $0.name == "LayoutUpdated" }
+        }
+        let after = try await menuIDs(service, standIn: standIn)
+        try require(!after.contains(TrayMenu.update), "without the update entry, the menu is \(after)")
+        note("the update entry came and went with LayoutUpdated, and ran as it was chosen")
+    }
+
+    /// The menu's signals: changes to the traffic alone, three in a moment, go as two
+    /// ItemsPropertiesUpdated, the first at once and the last a second later, without the second;
+    /// and AboutToShow reads the traffic again.
+    private func checkTraySignals(_ service: String, standIn: TrayStandIn, tray: Tray) async throws {
+        let item = try present(tray.item, "the tray has no item")
+        let original = item.menu.layout
+        let traffic = try present(
+            original.entries.firstIndex { $0.id == TrayMenu.traffic }, "the menu has no traffic line")
+        // A second after the last signal, so the first goes at once.
+        try await Task.sleep(for: .milliseconds(1100))
+        standIn.forgetHeard()
+        for count in 1...3 {
+            var changed = original
+            changed.entries[traffic].label = "self-check \(count)"
+            item.menu.update(changed)
+        }
+        try await Task.sleep(for: .milliseconds(1500))
+        let updates = standIn.heard.filter { $0.name == "ItemsPropertiesUpdated" }.map(\.parameters)
+        try require(
+            updates.count == 2 && updates[0].contains("'self-check 1'")
+                && !updates.contains { $0.contains("'self-check 2'") },
+            "three changes to the traffic in a moment went as \(updates)")
+        item.menu.update(original)
+
+        let reads = tray.trafficReads
+        let shown = try await standIn.call(
+            "AboutToShow", of: DBusMenu.interface, at: DBusMenu.path, on: service, with: "(0,)"
+        ) { variantChild($0, 0) { variantBool($0) } }.get()
+        try require(shown == false, "AboutToShow(0) asks for the layout again")
+        try await until("AboutToShow to read the traffic", seconds: 2) { tray.trafficReads > reads }
+        note("three changes to the traffic in a moment went as two ItemsPropertiesUpdated; AboutToShow read it again")
+    }
+
+    /// The menu's IDs, as GetLayout gives them.
+    private func menuIDs(_ service: String, standIn: TrayStandIn) async throws -> [Int32] {
+        try await standIn.call(
+            "GetLayout", of: DBusMenu.interface, at: DBusMenu.path, on: service, with: "(0, -1, ['type'])"
+        ) { reply in
+            variantChild(reply, 1) { root in
+                variantChild(root, 2) { children in
+                    variantChildren(children) { boxed -> Int32 in
+                        let node = g_variant_get_variant(boxed)!
+                        defer { g_variant_unref(node) }
+                        return variantChild(node, 0) { variantInt32($0) } ?? -1
+                    }
+                }
+            }
+        }.get()
+    }
+
+    // MARK: - In the panel
+
+    /// A file's window, opened and closed while Reqly hides in the panel: Reqly runs on, still
+    /// capturing, and the live window stays hidden.
+    private func checkFileWindowInPanel() async throws {
+        let files = app.fileWindows.count
+        app.open([try Self.macSession()])
+        try await until("Mac 1.0.reqly's window, while Reqly hides in the panel") {
+            self.app.fileWindows.count > files && self.app.fileWindows.last?.list.total ?? 0 > 0
+        }
+        let file = try present(app.fileWindows.last, "Mac 1.0.reqly's window didn't open")
+        app.closeWindow(file)
+        try await until("the file's window to close") { self.app.fileWindows.count == files }
+        try await Task.sleep(for: .milliseconds(300))
+        try require(
+            !app.isQuitting && model.isCapturing && !window.isShowing,
+            "closing a file's window while Reqly hid in the panel quit Reqly, stopped capturing or showed the live window"
+        )
+        note("a file's window, opened and closed while Reqly hid in the panel: Reqly ran on, capturing")
+    }
+
+    /// Hidden in the panel without capturing: the notice leaves out that Reqly goes on capturing;
+    /// Start Capturing from the menu on a port another app has fails, and brings the live window
+    /// forward with the click's token, the menu saying why; and the desktop file's Start Capturing,
+    /// with the icon, captures and leaves the live window hidden.
+    private func checkTrayStartFails(
+        _ service: String, standIn: TrayStandIn, tray: Tray, rules: RulesWindow
+    ) async throws {
+        try await click(TrayMenu.capture, on: service, standIn: standIn)
+        try await until("capturing to stop from the menu") { model.capture == .stopped }
+        try model.changeSettings { $0.hasSaidItGoesOn = false }
+        gtk_window_close(cast(window.window))
+        try await until("the live window to hide without capturing") { !window.isShowing }
+        let quiet = "Reqly is still running. \(TrayWords.goesOn(isCapturing: false))"
+        try require(tray.said.last == quiet, "without capturing, the notice said \(tray.said.last ?? "nothing")")
+
+        let taken = try Loopback.listen(port: model.port)
+        let failToken = "reqly-self-check-tray-fails_TIME\(xTime(of: rules.window))"
+        try await standIn.call(
+            "ProvideXdgActivationToken", of: StatusNotifierItem.interface, at: StatusNotifierItem.path, on: service,
+            with: "('\(failToken)',)"
+        ) { _ in () }.get()
+        try await click(TrayMenu.capture, on: service, standIn: standIn)
+        try await until("the start to fail and bring the live window forward", seconds: 5) {
+            model.problem != nil && model.capture == .stopped && window.isShowing
+        }
+        close(taken.socket)
+        let status = try await menuEntries(service, ids: [TrayMenu.status], names: ["label"], standIn: standIn)
+        try require(status.first?.label == "Couldn't Start Capturing", "the status line says \(status)")
+        if gdk_display_get_default().map({ typeName(raw($0)) == "GdkX11Display" }) ?? false {
+            try require(
+                ActivationToken.kept == failToken, "the failed start kept \(ActivationToken.kept ?? "no token")")
+        }
+
+        gtk_window_close(cast(window.window))
+        try await until("the live window to hide once more") { !window.isShowing }
+        app.startCapturingFromDesktop()
+        try await until("the desktop file's Start Capturing to capture") { model.isCapturing }
+        try await Task.sleep(for: .milliseconds(300))
+        try require(!window.isShowing, "the desktop file's Start Capturing showed the live window, with the icon there")
+        note(
+            "hidden without capturing: the notice said “\(quiet)”; a start on a port in use brought the live window "
+                + "forward, the menu saying “Couldn't Start Capturing”; the desktop file's Start Capturing left it hidden"
+        )
     }
 
     // MARK: - The watcher and the lock
@@ -437,10 +752,40 @@ extension SelfCheck {
         try require(tray.absence.due == nil && !window.isShowing, "the icon came back, but the 10 seconds go on")
     }
 
+    /// The watcher comes back slow to answer, as GNOME's extension is until GNOME Shell has
+    /// started: Reqly waits for its answer, past GDBus's usual 5 seconds; then it comes back and
+    /// refuses once: Reqly asks again a few seconds later. The live window stays hidden.
+    private func checkWatcherAnswers(_ standIn: TrayStandIn, tray: Tray) async throws {
+        try standIn.leave()
+        try await until("Reqly to see the watcher go", seconds: 2) { model.notificationArea == .none }
+        standIn.answersNextLate = 6
+        let back = monotonicMicroseconds()
+        try standIn.comeBack()
+        try await until("the icon to show once the watcher answers, 6 s late", seconds: 9) { tray.showsIcon }
+        let late = Double(monotonicMicroseconds() - back) / 1_000_000
+        try require(late < 7.5, String(format: "the icon showed %.1f s after the watcher came back", late))
+
+        try standIn.leave()
+        try await until("Reqly to see the watcher go again", seconds: 2) { model.notificationArea == .none }
+        standIn.refusesNext = true
+        let refused = monotonicMicroseconds()
+        try standIn.comeBack()
+        try await until("the icon to show once Reqly asks the watcher again", seconds: 6) { tray.showsIcon }
+        let again = Double(monotonicMicroseconds() - refused) / 1_000_000
+        try require(
+            again >= StatusNotifierItem.retrySeconds - 0.5 && !window.isShowing && model.isCapturing,
+            String(format: "the icon showed %.1f s after a refusal, or the live window came back", again))
+        note(
+            String(
+                format: "the watcher answered 6 s late: the icon showed after %.1f s; it refused once: Reqly asked "
+                    + "again, and the icon showed after %.1f s", late, again))
+    }
+
     /// With the stand-in for logind: the watcher goes as the session locks, and Reqly stays in the
     /// panel while it's locked; once it's unlocked, the live window shows after 10 seconds with no
-    /// watcher, and Reqly registers once one comes. With no logind, the session counts as
-    /// unlocked.
+    /// watcher, and Reqly registers once one comes. logind says so from the session's own path,
+    /// not the one Reqly reads. A lock that comes without a word, Reqly reads as the icon goes.
+    /// With no logind, the session counts as unlocked.
     private func checkLock(_ standIn: TrayStandIn, tray: Tray) async throws {
         let bus = try await ChildServer.bus(in: try scratchFolder("logind"), activatable: [])
         defer { bus.kill() }
@@ -466,6 +811,19 @@ extension SelfCheck {
         try standIn.comeBack()
         try await until("the icon to show once the watcher comes", seconds: 2) { tray.showsIcon && tray.isHolding }
 
+        // Locked without a word, as Reqly hides in the panel: it asks logind as the icon goes.
+        gtk_window_close(cast(window.window))
+        try await until("the live window to hide again") { !window.isShowing }
+        logind.setLocked(true, says: false)
+        try standIn.leave()
+        try await until("Reqly to see the watcher go") { model.notificationArea == .none }
+        try await until("Reqly to ask logind as the icon went", seconds: 2) { tray.lock.isLocked }
+        try require(tray.absence.due == nil, "with the session locked as the icon went, the 10 seconds started")
+        logind.setLocked(false)
+        try await until("Reqly to hear the unlock again", seconds: 2) { !tray.lock.isLocked }
+        try standIn.comeBack()
+        try await until("the icon to show after the unlock", seconds: 2) { tray.showsIcon && tray.absence.due == nil }
+
         // No logind: the session counts as unlocked.
         let none = SessionLock(address: "unix:path=\(scratch.path)/no-logind")
         defer { none.close() }
@@ -476,8 +834,9 @@ extension SelfCheck {
         tray.followLock(at: app.options.logindBus)
         note(
             String(
-                format: "the lock: hidden while locked, the live window back %.1f s after the unlock; no logind, "
-                    + "unlocked", waited))
+                format:
+                    "the lock, said from \(LogindStandIn.ownPath): hidden while locked, the live window back %.1f s "
+                    + "after the unlock; a lock without a word, read as the icon went; no logind, unlocked", waited))
     }
 
     // MARK: - The setting
@@ -494,6 +853,15 @@ extension SelfCheck {
             self.app.fileWindows.count > files && self.app.fileWindows.last?.list.total ?? 0 > 0
         }
         let file = try present(app.fileWindows.last, "Mac 1.0.reqly's window didn't open")
+        // Changed elsewhere, the row follows.
+        try model.changeSettings { $0.showsNotificationIcon = false }
+        try await until("the row's switch to follow the setting off", seconds: 2) {
+            adw_switch_row_get_active(cast(row)) == 0 && tray.item == nil
+        }
+        try model.changeSettings { $0.showsNotificationIcon = true }
+        try await until("the row's switch to follow the setting on", seconds: 2) {
+            adw_switch_row_get_active(cast(row)) != 0 && tray.showsIcon
+        }
         adw_switch_row_set_active(cast(row), 0)
         try await until("Reqly's name to leave the bus", seconds: 2) {
             tray.item == nil && (try? standIn.hasOwner(service)) == false
@@ -520,7 +888,9 @@ extension SelfCheck {
         try await until("Reqly to register again with the setting on", seconds: 2) {
             standIn.registrations.count > registered && tray.showsIcon
         }
-        note("the setting: off, Reqly's name left the bus and closing stopped capturing; on, it registered again")
+        note(
+            "the setting: the row followed it off and on; off, Reqly's name left the bus and closing stopped "
+                + "capturing; on, it registered again")
     }
 
     // MARK: - A copy of Reqly
@@ -529,14 +899,16 @@ extension SelfCheck {
     /// the desktop file's Start Capturing starts it: it captures, and registers its own icon.
     /// Stop Capturing from its menu stops it; another launch with `--start-capturing` hands it to
     /// the copy, which captures again, and quits with status 0, with no session of its own; and
-    /// Quit Reqly from the copy's menu ends it with status 0, with the stand-in's settings back.
+    /// Quit Reqly from the copy's menu ends it with status 0, with the stand-in's settings back,
+    /// its icon gone from the bus as it starts quitting, rather than once its slow close has ended.
     private func checkTrayCopy(_ standIn: TrayStandIn) async throws {
         let id = "net.reqly.SelfCheck.Tray\(getpid())"
         let files = try ChildFiles("tray", in: scratch)
         try JSONEncoder().encode(Self.yourProxySettings).write(to: files.standIn)
         let registered = standIn.registrations.count
         let copy = try ChildRun(
-            files.arguments() + ["--app-id", id, "--port", "0", "--start-capturing"], environment: ["GTK_A11Y": "none"])
+            files.arguments() + ["--app-id", id, "--port", "0", "--start-capturing", "--close-delay", "2000"],
+            environment: ["GTK_A11Y": "none"])
         defer { copy.stop() }
         try await until("the copy to register its icon", seconds: 30) { standIn.registrations.count > registered }
         let service = standIn.registrations[registered].service
@@ -580,8 +952,16 @@ extension SelfCheck {
         }
         note("a launch with --start-capturing, \(two.identifier), handed it over, and quit with status 0")
 
+        let quitting = monotonicMicroseconds()
         try await click(TrayMenu.quit, on: service, standIn: standIn)
+        try await until("the copy's item to leave the bus as it quits", seconds: 2) {
+            (try? standIn.hasOwner(service)) == false
+        }
+        let left = Double(monotonicMicroseconds() - quitting) / 1_000_000
         let status = await copy.wait()
+        let ended = Double(monotonicMicroseconds() - quitting) / 1_000_000
+        try require(
+            ended - left >= 1.5, String(format: "the copy's item left the bus %.1f s after Quit, as it ended", left))
         noteCrash(status, of: files, as: "the copy")
         try require(status == 0, "Quit Reqly ended the copy with \(status.map(String.init) ?? "a signal")")
         try require(
@@ -595,14 +975,78 @@ extension SelfCheck {
             $0.contains("-CRITICAL **") || $0.contains("-WARNING **")
         }
         try require(complaints.isEmpty, "the copy's log has \(complaints.joined(separator: " | "))")
-        note("Quit Reqly, while it captured, ended the copy with status 0, and put its stand-in's settings back")
+        note(
+            String(
+                format: "Quit Reqly, while it captured, took its icon away after %.1f s, ended the copy with status 0 "
+                    + "after %.1f s, and put its stand-in's settings back", left, ended))
+    }
+
+    // MARK: - Copies started with only a file
+
+    /// In a copy of Reqly started with only a file, while the tray part's stand-in serves a panel:
+    /// Start Capturing from its menu does the live window's first showing's work, which opens the
+    /// connections, without showing it; closing the file's window, its only window, leaves it
+    /// running in the panel, capturing, as the icon holds it; and once it doesn't capture, closing
+    /// a file's window again quits it, as its live window never showed.
+    func checkTrayUnseen() async throws {
+        let tray = try present(app.tray, "Reqly has no notification area icon")
+        let file = try present(app.fileWindows.first, "there's no file window")
+        try require(app.liveWindow == nil, "the live window showed, in a Reqly started with a file")
+        try await until("the icon to show", seconds: 10) { tray.showsIcon }
+        try await until("the session to open", seconds: 10) { model.session != nil && !model.isOpening }
+        try require(model.connections == nil, "the connections opened before the live window showed")
+        tray.startCapturing(token: nil)
+        try await until("capturing to start from the menu") { model.isCapturing || model.problem != nil }
+        try require(model.isCapturing, model.problem ?? "capturing didn't start")
+        try require(model.connections != nil, "capturing started from the menu without the connections")
+        try require(app.liveWindow == nil, "Start Capturing from the menu showed the live window")
+        app.closeWindow(file)
+        try await Task.sleep(for: .milliseconds(500))
+        try require(
+            !app.isQuitting && model.isCapturing && app.fileWindows.isEmpty,
+            "closing its only window, while it captured from the menu, quit Reqly or stopped capturing")
+        note("captured from the menu, with the connections open, and ran on in the panel once its only window closed")
+
+        app.open([try Self.macSession()])
+        try await until("Mac 1.0.reqly's window again") { self.app.fileWindows.first?.list.total ?? 0 > 0 }
+        let again = try present(app.fileWindows.first, "Mac 1.0.reqly's window didn't open again")
+        await model.setCapturing(false)
+        try require(model.capture == .stopped, "capturing didn't stop")
+        app.closeWindow(again)
+        try require(
+            app.isQuitting, "not capturing, with its live window never shown, closing its last window didn't quit")
+        note("not capturing, it quit as its file's window closed")
+    }
+
+    /// In a copy of Reqly started with only a file, with `--starts-capturing yes`, while the tray
+    /// part's stand-in serves a panel: the live window shown, then closed into the panel at once,
+    /// before its first showing's work has run, still starts capturing, as you asked for that as
+    /// Reqly opens.
+    func checkTrayFirstShowing() async throws {
+        let tray = try present(app.tray, "Reqly has no notification area icon")
+        try require(app.liveWindow == nil && model.options.startsCapturing == true, "the copy isn't as it should be")
+        try await until("the icon to show", seconds: 10) { tray.showsIcon }
+        try await until("the session to open", seconds: 10) { model.session != nil && !model.isOpening }
+        // In one go, so the work, which waits for the certificate first, hasn't run yet.
+        let live = try present(app.presentLive(), "the live window didn't show")
+        app.closeWindow(live)
+        try require(!live.isShowing && model.liveWindowIsInPanel, "the live window didn't go into the panel")
+        try await until("capturing to start, with the live window in the panel", seconds: 10) {
+            model.isCapturing || model.problem != nil
+        }
+        try require(model.isCapturing && !live.isShowing, model.problem ?? "the live window came back")
+        note("the live window went into the panel as it first showed, and capturing started all the same")
+        await model.setCapturing(false)
     }
 
     // MARK: - The glyph
 
     /// The glyph as GTK finds it by name and draws a symbolic icon, in a panel's text color: light
-    /// on a dark panel and dark on a light one, at 16, 22 and 24 pixels. A mask or a clip path would
-    /// leave it black on the dark panel.
+    /// on a dark panel and dark on a light one, at 16, 22 and 24 pixels, which catches a glyph GTK
+    /// doesn't recolor. At 16 pixels, on the grid it's drawn on, a few pixels are where they should
+    /// be: the bars' and the band's in the text's color, the disc's below the band between it and
+    /// the panel's, and the corner's the panel's, which catches a glyph drawn wrong. The text check
+    /// in ``checkTrayItem(_:standIn:)`` keeps masks and clip paths out.
     private func checkGlyph() throws {
         guard let display = gdk_display_get_default(), let theme = gtk_icon_theme_get_for_display(display),
             let native = gtk_widget_get_native(window.window), let renderer = gtk_native_get_renderer(native)
@@ -671,9 +1115,42 @@ extension SelfCheck {
                     "at \(size) pixels, on a \(scheme.name) panel, the glyph has \(glyphPixels) "
                         + "\(wantsLight ? "light" : "dark") pixels")
                 found.append("\(size) px \(scheme.name): \(glyphPixels)")
+                if size == 16 {
+                    try checkGlyphPixels(bytes, width: width, text: scheme.text, panel: scheme.panel, scheme.name)
+                }
             }
         }
         let from = paths.sorted().joined(separator: ", ")
         note("the glyph, from \(from), drawn light and dark: \(found.joined(separator: ", "))")
+    }
+
+    /// Pixels of the glyph drawn at 16 pixels, 4 in from the picture's corner, each wholly inside
+    /// one of its shapes: the left bar's and the right one's, at x 2 and 13 of rows 7 and 8, and
+    /// the band's, across the disc's top, at x 7 of row 5, in the text's color; the disc's, at 38%
+    /// of it, at x 8 of row 9, toward the text's color from the panel's, however GTK blends it; and
+    /// outside it, at x 8 of row 1 and x 0 of row 0, the panel's.
+    private func checkGlyphPixels(
+        _ bytes: [UInt8], width: Int, text: GdkRGBA, panel: GdkRGBA, _ scheme: String
+    ) throws {
+        func value(_ x: Int, _ y: Int) -> Double {
+            let pixel = ((y + 4) * width + x + 4) * 4
+            return (0..<3).map { Double(bytes[pixel + $0]) }.reduce(0, +) / 3 / 255
+        }
+        let textValue = Double(text.red + text.green + text.blue) / 3
+        let panelValue = Double(panel.red + panel.green + panel.blue) / 3
+        let isText = { (found: Double) in abs(found - textValue) < 0.1 }
+        let isPanel = { (found: Double) in abs(found - panelValue) < 0.1 }
+        let isDisc = { (found: Double) in (found - panelValue) / (textValue - panelValue) > 0.15 }
+        let wanted: [(x: Int, y: Int, what: String, isRight: (Double) -> Bool)] = [
+            (2, 7, "the left bar", isText), (13, 8, "the right bar", isText), (7, 5, "the band", isText),
+            (8, 9, "the disc", isDisc), (8, 1, "above the disc", isPanel), (0, 0, "the corner", isPanel),
+        ]
+        for pixel in wanted {
+            let found = value(pixel.x, pixel.y)
+            try require(
+                pixel.isRight(found),
+                "at 16 pixels, on a \(scheme) panel, \(pixel.what) at (\(pixel.x), \(pixel.y)) is "
+                    + String(format: "%.2f, the text being %.2f and the panel %.2f", found, textValue, panelValue))
+        }
     }
 }
