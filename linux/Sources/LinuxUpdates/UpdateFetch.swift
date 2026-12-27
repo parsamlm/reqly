@@ -3,13 +3,17 @@ import NIOCore
 import NIOHTTP1
 import NIOPosix
 import NIOSSL
+import NIOTLS
 
 /// The update check's one request: a GET of apt.reqly.net's list of packages, such as
 /// `https://apt.reqly.net/dists/stable/main/binary-amd64/Packages`, over HTTPS, as the Mac's check
 /// asks GitHub. Always straight to the server, never through a proxy: while Reqly captures, your
 /// desktop's proxy is Reqly itself. The server's certificate is checked against the system's
-/// roots, in `/etc/ssl/certs`, for its name. It follows no redirects, and gives up after 20
-/// seconds, as the Mac's does.
+/// roots, in `/etc/ssl/certs`, and must name the server by its name, among its DNS names: one
+/// that names only the address it answered at, as a public authority may issue for its owner's
+/// own address, doesn't do, so an answer for apt.reqly.net from somewhere else can't pass for it.
+/// Unlike the Mac's, which follows redirects and waits 20 seconds at most between parts of the
+/// answer, it follows no redirects, and gives the whole request 20 seconds.
 public enum UpdateFetch {
     /// Why there's no list.
     public enum Failure: Error, Equatable, Sendable, CustomStringConvertible {
@@ -27,7 +31,7 @@ public enum UpdateFetch {
         }
     }
 
-    /// How long the request may take, from the start to the answer's end, as on the Mac.
+    /// How long the request may take, from the start to the answer's end.
     public static let limit = TimeAmount.seconds(20)
     /// The largest answer Reqly takes, far more than the list's few KB.
     public static let largest = 4 << 20
@@ -82,7 +86,9 @@ public enum UpdateFetch {
                     let pipeline = channel.pipeline.syncOperations
                     try pipeline.addHandler(NIOSSLClientHandler(context: context, serverHostname: serverHostname))
                     try pipeline.addHTTPClientHandlers()
-                    try pipeline.addHandler(Exchange(head: head, answer: answer, deadline: deadline, limit: limit))
+                    try pipeline.addHandler(
+                        Exchange(
+                            head: head, answer: answer, deadline: deadline, limit: limit, name: serverHostname))
                 }
             }
             .connect(host: host, port: port)
@@ -117,10 +123,39 @@ public enum UpdateFetch {
         var v6 = in6_addr()
         return inet_pton(AF_INET, host, &v4) == 1 || inet_pton(AF_INET6, host, &v6) == 1
     }
+
+    /// Whether a certificate's DNS names, `names`, name `host`: one is the host, in any case, or
+    /// a wildcard for its first label, such as `*.reqly.net` for apt.reqly.net, but not one for a
+    /// whole top-level domain, such as `*.net`.
+    static func names(_ host: String, among names: [String]) -> Bool {
+        var host = host.lowercased()
+        if host.hasSuffix(".") {
+            host.removeLast()
+        }
+        let parent = host.split(separator: ".", maxSplits: 1).dropFirst().first.map(String.init)
+        return names.contains { name in
+            let name = name.lowercased()
+            if name == host {
+                return true
+            }
+            guard name.hasPrefix("*."), let parent else { return false }
+            let rest = name.dropFirst(2)
+            return rest == parent && rest.contains(".")
+        }
+    }
+
+    /// The DNS names a certificate names its server by, from its subject alternative names.
+    static func dnsNames(of certificate: NIOSSLCertificate) -> [String] {
+        certificate._subjectAlternativeNames().compactMap { name in
+            name.nameType == .dnsName ? String(decoding: name.contents, as: UTF8.self) : nil
+        }
+    }
 }
 
-/// The request and its answer, on the connection's event loop: it sends the request once the
-/// connection opens, which TLS holds until its handshake is done, and gathers the answer.
+/// The request and its answer, on the connection's event loop: it sends the request once TLS's
+/// handshake is done and the server's certificate names `name`, the host, among its DNS names,
+/// and gathers the answer. swift-nio-ssl's own check also takes a certificate that names only the
+/// address the connection reached, which says nothing of the name.
 private final class Exchange: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = HTTPClientResponsePart
     typealias OutboundOut = HTTPClientRequestPart
@@ -129,16 +164,21 @@ private final class Exchange: ChannelInboundHandler, RemovableChannelHandler {
     private let answer: EventLoopPromise<Data>
     private let deadline: NIODeadline
     private let limit: TimeAmount
+    /// The host's name, or nil for an address, which swift-nio-ssl checks alone.
+    private let name: String?
     private var status: HTTPResponseStatus?
     private var body = ByteBuffer()
     private var giveUp: Scheduled<Void>?
     private var isDone = false
 
-    init(head: HTTPRequestHead, answer: EventLoopPromise<Data>, deadline: NIODeadline, limit: TimeAmount) {
+    init(
+        head: HTTPRequestHead, answer: EventLoopPromise<Data>, deadline: NIODeadline, limit: TimeAmount, name: String?
+    ) {
         self.head = head
         self.answer = answer
         self.deadline = deadline
         self.limit = limit
+        self.name = name
     }
 
     func handlerAdded(context: ChannelHandlerContext) {
@@ -149,10 +189,26 @@ private final class Exchange: ChannelInboundHandler, RemovableChannelHandler {
         }
     }
 
-    func channelActive(context: ChannelHandlerContext) {
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if let event = event as? TLSUserEvent, case .handshakeCompleted = event {
+            send(context: context)
+        }
+        context.fireUserInboundEventTriggered(event)
+    }
+
+    private func send(context: ChannelHandlerContext) {
+        if let name {
+            let certificate = try? context.pipeline.syncOperations.nioSSL_peerCertificate()
+            let names = certificate.map { UpdateFetch.dnsNames(of: $0) } ?? []
+            guard UpdateFetch.names(name, among: names) else {
+                let named = names.isEmpty ? "no name" : names.joined(separator: ", ")
+                finish(.failure(.unreachable("the server's certificate names \(named), not \(name)")))
+                context.close(promise: nil)
+                return
+            }
+        }
         context.write(wrapOutboundOut(.head(head)), promise: nil)
         context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
-        context.fireChannelActive()
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {

@@ -8,9 +8,10 @@ import Synchronization
 
 /// A stand-in for apt.reqly.net, for the tests and the self-check: an HTTPS server on 127.0.0.1,
 /// on a port of its own, that answers every request with the same answer, which can change, and
-/// keeps what each asked. Its certificate, for 127.0.0.1, comes from a throwaway authority made as
-/// it starts, which nothing trusts but a fetch given ``authorityFile``, as a test run's
-/// `--updates-trust` names it. It never listens beyond this computer.
+/// keeps what each asked. Its certificate, for 127.0.0.1, or a name a test gives, comes from a
+/// throwaway authority made as it starts, which nothing trusts but a fetch given
+/// ``authorityFile``, as a test run's `--updates-trust` names it. It never listens beyond this
+/// computer.
 public final class FeedStandIn: Sendable {
     /// What it answers with: a status and a body, or nothing at all, as a server that has hung.
     public enum Answer: Sendable, Equatable {
@@ -47,10 +48,12 @@ public final class FeedStandIn: Sendable {
     /// The requests it was sent, in order.
     public var requests: [Request] { state.state.withLock { $0.requests } }
 
-    /// Starts one that answers with `answer`, keeping its authority's certificate in `folder`.
-    public static func start(answer: Answer, folder: URL) async throws -> FeedStandIn {
+    /// Starts one that answers with `answer`, keeping its authority's certificate in `folder`,
+    /// with a certificate that names `name`: an address, as its only IP address, or a name, as its
+    /// only DNS name.
+    public static func start(answer: Answer, folder: URL, name: String = "127.0.0.1") async throws -> FeedStandIn {
         let authority = try CertificateAuthority(root: try RootIdentity.create())
-        let identity = try authority.identity(for: "127.0.0.1")
+        let identity = try authority.identity(for: name)
         let configuration = TLSConfiguration.makeServerConfiguration(
             certificateChain: try identity.certificateChain.map {
                 .certificate(try NIOSSLCertificate(bytes: $0, format: .der))

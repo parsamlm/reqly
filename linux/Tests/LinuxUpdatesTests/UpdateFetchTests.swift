@@ -46,6 +46,41 @@ import Testing
         #expect(standIn.requests.isEmpty)
     }
 
+    /// The certificate must name the server's host among its DNS names. One for the address the
+    /// connection reached alone, which swift-nio-ssl takes for any name, as a public authority may
+    /// issue one for its owner's address, says nothing of the name: the request never goes.
+    @Test func checksTheCertificateNamesTheHost() async throws {
+        let folder = Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let byAddress = try await FeedStandIn.start(answer: .answer(status: 200, body: Self.list), folder: folder)
+        let named = URL(string: "https://localhost:\(byAddress.port)/dists/stable/main/binary-amd64/Packages")!
+        var fetched = await UpdateFetch.fetch(named, userAgent: "Reqly/1.0.0", trust: byAddress.authorityFile)
+        await byAddress.stop()
+        #expect(fetched == .failure(.unreachable("the server's certificate names no name, not localhost")))
+        #expect(byAddress.requests.isEmpty, "a certificate for 127.0.0.1 alone passed for localhost")
+
+        // A certificate that names localhost does.
+        let byName = try await FeedStandIn.start(
+            answer: .answer(status: 200, body: Self.list), folder: folder, name: "localhost")
+        let address = URL(string: "https://localhost:\(byName.port)/dists/stable/main/binary-amd64/Packages")!
+        fetched = await UpdateFetch.fetch(address, userAgent: "Reqly/1.0.0", trust: byName.authorityFile)
+        await byName.stop()
+        #expect(try fetched.get() == Data(Self.list.utf8))
+        #expect(byName.requests.map(\.host) == ["localhost:\(byName.port)"])
+    }
+
+    /// A host by the certificate's names: itself, in any case, or a wildcard for its first label.
+    @Test func matchesNames() {
+        #expect(UpdateFetch.names("apt.reqly.net", among: ["apt.reqly.net"]))
+        #expect(UpdateFetch.names("APT.reqly.net.", among: ["www.example.com", "Apt.Reqly.Net"]))
+        #expect(UpdateFetch.names("apt.reqly.net", among: ["*.reqly.net"]))
+        #expect(!UpdateFetch.names("apt.reqly.net", among: []))
+        #expect(!UpdateFetch.names("apt.reqly.net", among: ["reqly.net", "apt.reqly.net.example.com"]))
+        #expect(!UpdateFetch.names("a.apt.reqly.net", among: ["*.reqly.net"]))
+        #expect(!UpdateFetch.names("reqly.net", among: ["*.net", "*.reqly.net"]))
+        #expect(!UpdateFetch.names("apt.reqly.net", among: ["a*.reqly.net", "*"]))
+    }
+
     /// Another status than 200 is the server's answer, which says nothing of the list.
     @Test func saysWhatTheServerAnswered() async throws {
         let folder = Self.folder()
