@@ -1,0 +1,414 @@
+import AppSetup
+import Foundation
+import LinuxUpdates
+import Testing
+
+@testable import ReqlyApp
+
+/// When the update check runs, and what it reads and says, without fetching anything.
+@MainActor
+@Suite struct UpdatesTests {
+    func setup(
+        _ arguments: [String] = [], version: String = "1.0.0", isDevelopmentBuild: Bool = false
+    ) throws -> UpdatesSetup {
+        UpdatesSetup(options: try Options(arguments), version: version, isDevelopmentBuild: isDevelopmentBuild)
+    }
+
+    /// apt.reqly.net's list for the suite and the architecture: stable for a release, beta for a
+    /// beta, or the feed a test run names.
+    @Test func readsTheListForItsSuite() throws {
+        let arch = UpdatesSetup.arch
+        #expect(["amd64", "arm64"].contains(arch))
+        #expect(
+            try setup().feed.absoluteString == "https://apt.reqly.net/dists/stable/main/binary-\(arch)/Packages")
+        #expect(
+            try setup(version: "1.1.0-beta.1").feed.absoluteString
+                == "https://apt.reqly.net/dists/beta/main/binary-\(arch)/Packages")
+        #expect(try setup(version: "1.1.0-beta.1").isPrerelease && !setup().isPrerelease)
+        #expect(try setup().running.description == "1.0.0-1")
+        #expect(try setup(version: "1.1.0-beta.1").running.description == "1.1.0~beta.1-1")
+        let named = try setup(["--updates-feed", "/srv/repo/Packages"])
+        #expect(named.feed == URL(filePath: "/srv/repo/Packages") && named.namesFeed)
+        let address = "https://127.0.0.1:8443/Packages"
+        #expect(try setup(["--updates-feed", address]).feed.absoluteString == address)
+        let standIns = try setup(["--apt-sources-stand-in", "/t/apt", "--dpkg-status-stand-in", "/t/status"])
+        #expect(standIns.sourcesFolder == "/t/apt" && standIns.statusFile == "/t/status")
+        #expect(try setup().sourcesFolder == "/etc/apt" && setup().statusFile == "/var/lib/dpkg/status")
+        #expect(try setup().programLink == "/proc/self/exe")
+    }
+
+    /// Never by itself in a test run, with --checks-for-updates no, the switch off, a development
+    /// build or a -dev version; Check Now works with the switch off, but never in a development
+    /// build, nor in a test run without a feed, which would reach apt.reqly.net.
+    @Test func checksOnlyWhereItMay() throws {
+        let release = try setup()
+        #expect(release.refusal == nil)
+        #expect(release.checksAutomatically(settingIsOn: true))
+        #expect(!release.checksAutomatically(settingIsOn: false))
+        #expect(!(try setup(["--checks-for-updates", "no"]).checksAutomatically(settingIsOn: true)))
+        #expect(try setup(["--checks-for-updates", "yes"]).checksAutomatically(settingIsOn: false))
+        let dev = try setup(version: "1.0.0-dev")
+        #expect(dev.refusal == nil && !dev.checksAutomatically(settingIsOn: true))
+        let development = try setup(isDevelopmentBuild: true)
+        #expect(development.refusal == .developmentBuild && !development.checksAutomatically(settingIsOn: true))
+        let developmentWithFeed = try setup(["--updates-feed", "/t/Packages"], isDevelopmentBuild: true)
+        #expect(developmentWithFeed.refusal == .developmentBuild)
+        let testRun = try setup(["--settings-file", "/t/Settings.json"])
+        #expect(testRun.refusal == .testRun && !testRun.checksAutomatically(settingIsOn: true))
+        let testRunWithFeed = try setup(["--settings-file", "/t/Settings.json", "--updates-feed", "/t/Packages"])
+        #expect(testRunWithFeed.refusal == nil && !testRunWithFeed.checksAutomatically(settingIsOn: true))
+        let yes = try setup(["--settings-file", "/t/S.json", "--updates-feed", "/t/P", "--checks-for-updates", "yes"])
+        #expect(!yes.checksAutomatically(settingIsOn: true))
+        // A feed alone, as for a test repository, is a real run's, which checks by itself.
+        #expect(try setup(["--updates-feed", "/t/Packages"]).checksAutomatically(settingIsOn: true))
+        // A test run's feed that doesn't read, which Options refuses, names none, so it's refused
+        // rather than reading apt.reqly.net's.
+        for unread in ["https://127.0.0.1:abc/Packages", "https://[::1/Packages"] {
+            var options = try Options(["--settings-file", "/t/S.json"])
+            options.updatesFeed = unread
+            let named = UpdatesSetup(options: options, version: "1.0.0", isDevelopmentBuild: false)
+            #expect(!named.namesFeed && named.refusal == .testRun, "\(unread)")
+        }
+    }
+
+    /// 30 seconds after opening, a day after the last check that reached the list, an hour after
+    /// one that failed, and a time in the future as no check.
+    @Test func schedulesAsWindowsDoes() {
+        let opened = Date(timeIntervalSince1970: 1_800_000_000)
+        func due(lastChecked: TimeInterval? = nil, lastFailed: TimeInterval? = nil, now: TimeInterval) -> TimeInterval {
+            UpdateSchedule.due(
+                openedAt: opened, lastChecked: lastChecked.map { opened + $0 },
+                lastFailed: lastFailed.map { opened + $0 },
+                now: opened + now
+            ).timeIntervalSince(opened)
+        }
+        #expect(due(now: 0) == 30)
+        #expect(due(lastChecked: -90_000, now: 0) == 30)
+        #expect(due(lastChecked: -3_600, now: 0) == 82_800)
+        #expect(due(lastChecked: 31, now: 31) == 86_431)
+        #expect(due(lastChecked: 31, lastFailed: 90_000, now: 90_000) == 93_600)
+        #expect(due(lastFailed: 31, now: 31) == 3_631)
+        // The clock put back: a check "tomorrow", or a failure, counts as none.
+        #expect(due(lastChecked: 500_000, now: 100) == 30)
+        #expect(due(lastFailed: 500_000, now: 100) == 30)
+        #expect(UpdateSchedule.wait(until: opened + 30, now: opened) == 30)
+        #expect(UpdateSchedule.wait(until: opened + 86_400, now: opened) == 3_600)
+        #expect(UpdateSchedule.wait(until: opened, now: opened + 10) == 0)
+    }
+
+    /// The app's loop, which waits an hour at most and looks again, with the last check saved as
+    /// the clock was ahead and put back since, by an hour, days or a year: the first check comes
+    /// 30 seconds after opening, never once the clock has caught up.
+    @Test func checksSoonAfterTheClockWasPutBack() {
+        let opened = Date(timeIntervalSince1970: 1_800_000_000)
+        for ahead: TimeInterval in [3_600, 2 * 86_400, 30 * 86_400, 365 * 86_400] {
+            var now = opened
+            var checkedAt: TimeInterval?
+            while checkedAt == nil, now < opened + 400 * 86_400 {
+                let due = UpdateSchedule.due(
+                    openedAt: opened, lastChecked: opened + ahead, lastFailed: nil, now: now)
+                let wait = UpdateSchedule.wait(until: due, now: now)
+                if wait == 0 {
+                    checkedAt = now.timeIntervalSince(opened)
+                }
+                now += wait
+            }
+            #expect(checkedAt == 30, "with the last check \(ahead) seconds ahead")
+        }
+    }
+
+    /// A checker of a package's build of 1.0.0 that checks by itself, at times the test sets, of a
+    /// list in a file, or at `feed`, with stand-ins in `folder` for apt's sources, dpkg's record
+    /// and the link that says whether the program was replaced, which starts as the program's own.
+    func checker(in folder: URL, feed: FeedStandIn? = nil) throws -> (UpdatesModel, UpdatesStandInSettings) {
+        let given =
+            feed.map { ["--updates-feed", $0.address().absoluteString, "--updates-trust", $0.authorityFile] }
+            ?? ["--updates-feed", folder.appending(path: "Packages").path]
+        var setup = try self.setup(given)
+        // A package's build's, which --updates-trust would make a test run's.
+        setup.isTestRun = false
+        setup.sourcesFolder = folder.appending(path: "apt").path
+        setup.statusFile = folder.appending(path: "status").path
+        setup.programLink = folder.appending(path: "exe").path
+        try FileManager.default.createSymbolicLink(
+            atPath: setup.programLink, withDestinationPath: "/usr/lib/reqly/reqly")
+        let store = UpdatesStandInSettings()
+        return (UpdatesModel(setup: setup, store: store), store)
+    }
+
+    func scratchFolder() throws -> URL {
+        let folder = URL(filePath: NSTemporaryDirectory()).appending(path: "reqly-updates-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// Waits until `condition` holds, for 10 seconds at most.
+    func until(_ what: String, _ condition: () -> Bool) async throws {
+        for _ in 0..<1_000 where !condition() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(condition(), "waited 10 seconds for \(what)")
+    }
+
+    /// A check by itself under way, which a slow server holds up, as Reqly quits, which stops it,
+    /// or as the switch turns checking by itself off: once the answer comes, with a newer version,
+    /// it sends no notification, nor notes the version as said, so a later check by itself says
+    /// it. A check stopped meanwhile changes nothing at all, as Reqly is quitting.
+    @Test func saysNothingOnceStoppedDuringACheck() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let feed = try await FeedStandIn.start(
+            answer: .answer(status: 200, body: "Package: reqly\nVersion: 1.1.0-1\n"), folder: folder)
+        for stops in [true, false] {
+            let place = folder.appending(path: stops ? "stopped" : "switched")
+            try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+            let (updates, store) = try checker(in: place, feed: feed)
+            var said: [String] = []
+            updates.onNewVersion = { version, _ in said.append(version.appVersion) }
+            var clock = Date(timeIntervalSince1970: 1_800_000_000)
+            updates.now = { clock }
+            updates.start(waits: false)
+            clock += 31
+            feed.holds = true
+            let requests = feed.requests.count
+            let checking = Task { await updates.checkIfDue() }
+            try await until("the check's request") { feed.requests.count > requests }
+            if stops {
+                updates.stop()
+            } else {
+                try store.changeSettings { $0.checksForUpdates = false }
+                updates.reschedule()
+            }
+            feed.holds = false
+            #expect(await checking.value)
+            let way = stops ? "stopped" : "switched off"
+            #expect(said.isEmpty, "\(way) during the check, it said \(said)")
+            #expect(store.settings.notifiedUpdate == nil, "\(way) during the check, it noted the version as said")
+            if stops {
+                #expect(
+                    store.settings.lastCheckedForUpdates == nil && updates.available == nil,
+                    "stopped during the check, it found \(updates.available?.description ?? "nothing") and saved it")
+            } else {
+                #expect(updates.available?.appVersion == "1.1.0", "switched off during the check, it found nothing")
+                try store.changeSettings { $0.checksForUpdates = true }
+                clock += 86_401
+                #expect(await updates.checkIfDue())
+                #expect(said == ["1.1.0"] && store.settings.notifiedUpdate == "1.1.0", "switched on, it said \(said)")
+            }
+        }
+        await feed.stop()
+    }
+
+    /// A check that fails, as with no network, waits an hour before the next, rather than trying
+    /// again at once, as it would against a server that's down; one that reaches the list waits a
+    /// day.
+    @Test func waitsAnHourAfterAFailedCheck() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (updates, store) = try checker(in: folder)
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        updates.now = { clock }
+        updates.start(waits: false)
+        clock += 31
+        #expect(await updates.checkIfDue())
+        #expect(updates.fetches == 1 && updates.status == .unreachable)
+        clock += 1
+        #expect(!(await updates.checkIfDue()), "checked again a second after a failure")
+        clock += 3_598
+        #expect(!(await updates.checkIfDue()), "checked again within the hour")
+        #expect(updates.fetches == 1)
+        clock += 2
+        #expect(await updates.checkIfDue(), "didn't check again an hour after a failure")
+        #expect(updates.fetches == 2 && store.settings.lastCheckedForUpdates == nil)
+
+        try Data("Package: reqly\nVersion: 1.0.0-1\n".utf8).write(to: folder.appending(path: "Packages"))
+        clock += 3_601
+        #expect(await updates.checkIfDue())
+        #expect(updates.status == .upToDate && store.settings.lastCheckedForUpdates == clock)
+        clock += 3_601
+        #expect(!(await updates.checkIfDue()), "checked again within the day of a check that reached the list")
+        clock += 86_400
+        #expect(await updates.checkIfDue() && updates.fetches == 4)
+    }
+
+    /// The app's loop, which waits an hour at most and looks again, in a Reqly that opened with
+    /// the clock ahead, by hours, days or a year, which is put back while Reqly runs, before its
+    /// first check or after it: the first check after that comes 30 seconds after Reqly sees it,
+    /// within the hour, never once the clock has caught up with the opening or the check saved
+    /// then.
+    @Test func checksSoonAfterTheClockIsPutBackWhileItRuns() async throws {
+        for ahead: TimeInterval in [12_600, 2 * 86_400, 30 * 86_400, 365 * 86_400] {
+            for putBack: TimeInterval in [10, 60] {
+                let folder = try scratchFolder()
+                defer { try? FileManager.default.removeItem(at: folder) }
+                try Data("Package: reqly\nVersion: 1.0.0-1\n".utf8).write(to: folder.appending(path: "Packages"))
+                let (updates, store) = try checker(in: folder)
+                // The time the loop has waited, and the clock, ahead until it's put back.
+                var waited: TimeInterval = 0
+                let real = Date(timeIntervalSince1970: 1_800_000_000)
+                updates.now = { real + waited + (waited < putBack ? ahead : 0) }
+                updates.start(waits: false)
+                var checks: [TimeInterval] = []
+                while waited < 400 * 86_400, checks.last.map({ $0 < putBack }) ?? true {
+                    let wait = try #require(updates.dueIn())
+                    if wait > 0 {
+                        waited += wait
+                    } else {
+                        #expect(await updates.checkIfDue())
+                        checks.append(waited)
+                    }
+                }
+                let after = checks.last.map { $0 - putBack }
+                #expect(
+                    after.map { $0 >= 0 && $0 <= 3_630 } == true,
+                    "\(ahead / 86_400) days ahead, put back at \(putBack) s: checks at \(checks)")
+                #expect(store.settings.lastCheckedForUpdates == real + waited)
+            }
+        }
+    }
+
+    /// A newer version apt installs under this copy while a check waits for its answer: dpkg's
+    /// record is read again once the answer comes, so the version is never said, by a notification
+    /// or as available, nor offered with an apt upgrade that would do nothing: it's installed.
+    @Test func readsTheRecordAgainOnceTheAnswerComes() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let feed = try await FeedStandIn.start(
+            answer: .answer(status: 200, body: "Package: reqly\nVersion: 1.1.0-1\n"), folder: folder)
+        let (updates, store) = try checker(in: folder, feed: feed)
+        var said: [String] = []
+        updates.onNewVersion = { version, _ in said.append(version.appVersion) }
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        updates.now = { clock }
+        updates.start(waits: false)
+        clock += 31
+        feed.holds = true
+        let checking = Task { await updates.checkIfDue() }
+        try await until("the check's request") { !feed.requests.isEmpty }
+        let record = Data("Package: reqly\nStatus: install ok installed\nVersion: 1.1.0-1\n".utf8)
+        try record.write(to: folder.appending(path: "status"))
+        try FileManager.default.removeItem(atPath: updates.setup.programLink)
+        try FileManager.default.createSymbolicLink(
+            atPath: updates.setup.programLink, withDestinationPath: "/usr/lib/reqly/reqly (deleted)")
+        feed.holds = false
+        #expect(await checking.value)
+        await feed.stop()
+        #expect(said.isEmpty && store.settings.notifiedUpdate == nil, "with 1.1.0 installed meanwhile, it said \(said)")
+        #expect(updates.installed?.appVersion == "1.1.0" && updates.available == nil)
+        #expect(updates.words == "Reqly 1.1.0 is installed. Quit Reqly and open it again to use it.")
+        #expect(updates.trayWords == "Reqly 1.1.0 Is Installed…")
+    }
+
+    /// What a check found stays until a later one that reaches the list says otherwise: one that
+    /// fails, as apt.reqly.net answers 503 or can't be reached, keeps the version found, and says
+    /// it before the failure, so Settings' rows under it, which say what installs it, still name
+    /// it, and the panel's entry stays; one that finds no newer version takes both away.
+    @Test func keepsWhatItFoundUntilTheListSaysOtherwise() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let newer = FeedStandIn.Answer.answer(status: 200, body: "Package: reqly\nVersion: 1.1.0-1\n")
+        let feed = try await FeedStandIn.start(answer: newer, folder: folder)
+        let (updates, store) = try checker(in: folder, feed: feed)
+        await updates.check()
+        #expect(updates.words == "Reqly 1.1.0 is available." && updates.trayWords == "Reqly 1.1.0 Is Available…")
+        feed.answer = .answer(status: 503, body: "")
+        await updates.check()
+        #expect(updates.status == .answered(503) && updates.available?.appVersion == "1.1.0")
+        #expect(updates.words == "Reqly 1.1.0 is available. apt.reqly.net answered with 503. Try again later.")
+        #expect(updates.trayWords == "Reqly 1.1.0 Is Available…")
+        feed.answer = .answer(status: 200, body: "Package: reqly\nVersion: 1.0.0-1\n")
+        await updates.check()
+        #expect(updates.status == .upToDate && updates.words == UpdateWords.upToDate)
+        #expect(updates.available == nil && updates.trayWords == nil, "up to date, it kept \(updates.trayWords ?? "")")
+
+        feed.answer = newer
+        await updates.check()
+        await feed.stop()
+        await updates.check()
+        #expect(updates.status == .unreachable && updates.trayWords == "Reqly 1.1.0 Is Available…")
+        #expect(updates.words == "Reqly 1.1.0 is available. \(UpdateWords.unreachable)")
+        #expect(store.settings.notifiedUpdate == "1.1.0", "Check Now didn't note 1.1.0 as said")
+    }
+
+    /// A newer version installed under this copy, as dpkg's record says once the program has been
+    /// replaced, and gone again, as after a removal or a downgrade under the same copy: the record
+    /// is read each time, and checking by itself stops and comes back with it.
+    @Test func followsTheVersionInstalledUnderThisCopy() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (updates, store) = try checker(in: folder)
+        let record = folder.appending(path: "status")
+        func install(_ status: String, _ version: String) throws {
+            try Data("Package: reqly\nStatus: \(status)\nVersion: \(version)\n".utf8).write(to: record)
+        }
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        updates.now = { clock }
+        try store.changeSettings { $0.lastCheckedForUpdates = clock - 3_600 }
+        #expect(updates.words == UpdateWords.lastChecked(clock - 3_600))
+        // Waits by itself, for most of a day, which the test never lets pass.
+        updates.start()
+        defer { updates.stop() }
+        #expect(updates.isScheduled)
+
+        try install("install ok installed", "1.1.0-1")
+        updates.refresh()
+        #expect(updates.installed == nil, "found 1.1.0 with the program still there")
+        try FileManager.default.removeItem(atPath: updates.setup.programLink)
+        try FileManager.default.createSymbolicLink(
+            atPath: updates.setup.programLink, withDestinationPath: "/usr/lib/reqly/reqly (deleted)")
+        updates.refresh()
+        #expect(updates.installed?.appVersion == "1.1.0" && !updates.canCheck)
+        #expect(updates.words == "Reqly 1.1.0 is installed. Quit Reqly and open it again to use it.")
+        #expect(updates.trayWords == "Reqly 1.1.0 Is Installed…")
+        #expect(!updates.isScheduled, "it still waits to check, with 1.1.0 installed")
+
+        // Removed, its settings kept.
+        try install("deinstall ok config-files", "1.1.0-1")
+        updates.refresh()
+        #expect(updates.installed == nil && updates.canCheck && updates.trayWords == nil)
+        #expect(updates.words == UpdateWords.lastChecked(clock - 3_600))
+        #expect(updates.isScheduled, "it doesn't wait to check again, with 1.1.0 gone")
+
+        // Installed again, then a newer one, then put back to this copy's own version.
+        try install("install ok installed", "1.1.0-1")
+        updates.refresh()
+        #expect(updates.installed?.appVersion == "1.1.0")
+        try install("install ok installed", "1.2.0-1")
+        updates.refresh()
+        #expect(updates.installed?.appVersion == "1.2.0")
+        try install("install ok installed", "1.0.0-1")
+        updates.refresh()
+        #expect(updates.installed == nil && updates.isScheduled)
+        updates.stop()
+        #expect(!updates.isScheduled)
+    }
+
+    /// The words, as the plan has them, and the notification's.
+    @Test func saysWhatItFound() throws {
+        let version = try #require(DebianVersion("1.1.0-1"))
+        let beta = try #require(DebianVersion("1.2.0~beta.1-1"))
+        #expect(UpdateWords.available(version) == "Reqly 1.1.0 is available.")
+        #expect(UpdateWords.available(beta) == "Reqly 1.2.0-beta.1 is available.")
+        #expect(
+            UpdateWords.installed(version) == "Reqly 1.1.0 is installed. Quit Reqly and open it again to use it.")
+        #expect(UpdateWords.trayAvailable(version) == "Reqly 1.1.0 Is Available…")
+        #expect(UpdateWords.trayInstalled(version) == "Reqly 1.1.0 Is Installed…")
+        #expect(UpdateWords.download(version) == "Download Reqly 1.1.0")
+        #expect(UpdateWords.releasePage(beta) == "https://github.com/parsamlm/reqly/releases/tag/linux-v1.2.0-beta.1")
+        #expect(UpdateWords.answered(503) == "apt.reqly.net answered with 503. Try again later.")
+        let utc = try #require(TimeZone(identifier: "UTC"))
+        let checked = UpdateWords.lastChecked(
+            Date(timeIntervalSince1970: 1_792_143_660), locale: Locale(identifier: "en_US"), timeZone: utc)
+        #expect(checked == "Last checked Oct 16, 2026 at 9:41\u{202F}AM.")
+
+        let on = Attention(.updateOut(version: "1.1.0", sourceIsOn: true))
+        #expect(on.title == "Reqly 1.1.0 is out" && on.body == "Your system's updates install it.")
+        #expect(on.id == "update" && on.action == "show-updates" && on.actionTarget() == nil)
+        #expect(on.notificationTimeout == -1)
+        let off = Attention(.updateOut(version: "1.1.0", sourceIsOn: false))
+        #expect(
+            off.body == "Reqly's updates through apt are off on this computer. Download it from Settings › General.")
+        // One ID for every version, so a newer one's takes the place of the one before.
+        #expect(Attention(.updateOut(version: "1.2.0", sourceIsOn: true)).id == on.id)
+    }
+}

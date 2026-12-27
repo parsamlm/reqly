@@ -259,10 +259,12 @@ jobs:
           libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libsecret-1-dev
           chrpath python3
 
+      # With only the versions linux/Package.resolved pins, which the licenses list's check below
+      # says are the core's, so the update check's SwiftNIO and swift-nio-ssl are the core's own.
       - name: Build the release program
         run: >
           linux/scripts/app.sh build -c release --product reqly --static-swift-stdlib
-          -Xswiftc -DREQLY_PACKAGE --disable-local-rpath
+          -Xswiftc -DREQLY_PACKAGE --disable-local-rpath --force-resolved-versions
 
       # Before the list's own check: how it tells a file with a license of its own in a package's sources.
       - name: Test the licenses list's checks
@@ -507,9 +509,11 @@ jobs:
   # does. On Ubuntu 24.04 x64, the build's own system, lintian checks the package, failing on any
   # error or warning its overrides don't explain, and dpkg-shlibdeps says what the programs need,
   # each of which Depends must name or bring: a library counts when apt-cache depends, following
-  # only Depends, reaches it from the package. Then the apt repository's script is checked, and
-  # what the package does to apt, through a repository built from it, mostly without
-  # add_repository=no.
+  # only Depends, reaches it from the package. Installed with Recommends, the program's update
+  # check runs, its self-check's updates part, as an ordinary account, against the part's own
+  # stand-in for apt.reqly.net, never apt.reqly.net itself. Then the apt repository's script is
+  # checked, and what the package does to apt, through a repository built from it, mostly without
+  # add_repository=no. Each system's dpkg also checks the answers DebianVersion's tests expect.
   linux-package:
     name: Linux package on ${{ matrix.system.name }} (${{ matrix.arch }})
     needs: linux-app-release
@@ -529,7 +533,7 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.system.image }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       DEBIAN_FRONTEND: noninteractive
     steps:
@@ -540,6 +544,12 @@ jobs:
         with:
           name: reqly-linux-package-${{ matrix.arch }}
           path: package
+
+      # The update check orders versions as dpkg does, as Debian Policy 5.6.12 says, and its tests
+      # expect the answers in this file: dpkg --compare-versions' own, for every pair of a few dozen
+      # versions, with tildes, epochs and Reqly's own, such as 1.0.0~~ci42-1 and 1.1.0~beta.1-1.
+      - name: Check that dpkg orders versions as DebianVersion's tests expect
+        run: sh linux/scripts/check-debian-versions.sh linux/Tests/AppSetupTests/DebianVersions.txt
 
       - name: Install it without Recommends
         run: |
@@ -632,6 +642,16 @@ jobs:
             [[ $(dpkg-query -W -f='${db:Status-Abbrev}' "$recommended") == ii* ]]
           done
           runuser -u tester -- env -i HOME=/home/tester PATH=/usr/bin:/bin reqly --version
+
+      # The installed program's update check, with what the self-check runs on headless, as
+      # linux-app-elsewhere has it, but for the pictures' tools and fonts, which this part doesn't
+      # use. pyatspi hears what screen readers hear once Check Now's check is done. Its stand-in
+      # for apt.reqly.net is a server on 127.0.0.1 in the container.
+      - name: Run its update check's self-check
+        run: |
+          apt-get install -y --no-install-recommends tzdata libgl1-mesa-dri libegl1 fonts-dejavu-core \
+            adwaita-icon-theme libgtk-4-bin xvfb xauth dbus at-spi2-core python3-pyatspi libglib2.0-bin x11-utils
+          runuser -u tester -- linux/scripts/self-check.sh /usr/lib/reqly/reqly --smoke-parts updates
 
       # apt-repository.sh, which builds apt.reqly.net's tree, on stand-in packages and throwaway
       # keys, with apt reading what it builds through a file: source.

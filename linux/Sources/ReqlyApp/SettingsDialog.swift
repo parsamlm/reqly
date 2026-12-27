@@ -18,6 +18,8 @@ final class SettingsDialog {
     /// Settings › Connections and Protobuf.
     private(set) var connectionsPage: ConnectionsPage?
     private(set) var protobufPage: ProtobufPage?
+    /// Settings › General's Updates.
+    var updatesGroup: UpdatesGroup?
     /// The pages' titles, in order.
     private(set) var pageTitles: [String] = []
     /// Whether it's open, over the window.

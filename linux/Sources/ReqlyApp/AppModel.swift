@@ -48,6 +48,13 @@ final class AppModel {
     private(set) lazy var https = HTTPSModel(app: self)
     /// Your desktop's proxy setting, as capturing changes it.
     private(set) lazy var desktopProxy = DesktopProxy(options: options, folders: folders)
+    /// Reqly's updates, from apt.reqly.net, checked for as the command line and your settings
+    /// say, once the app starts it.
+    private(set) lazy var updates: UpdatesModel = {
+        let updates = UpdatesModel(setup: UpdatesSetup(options: options), store: self)
+        updates.onChange = { [weak self] in self?.changed() }
+        return updates
+    }()
     var capture = Capture.stopped {
         didSet { changed() }
     }

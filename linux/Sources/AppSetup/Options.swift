@@ -61,7 +61,7 @@ public struct Options: Sendable, Equatable {
     public var trustHelper: String?
 
     // With Windows' names: the rules, connections, protobuf and devices files, the secrets, the
-    // network devices choice and Welcome's. The crash reports and the update check come in Step 6;
+    // network devices choice, the update check and Welcome's. The crash reports come in Step 6;
     // they're taken now, so test runs have Windows' command lines.
     public var rulesFile: String?
     public var connectionsFile: String?
@@ -73,8 +73,23 @@ public struct Options: Sendable, Equatable {
     public var crashReportsFolder: String?
     /// Whether devices on the network may connect, in place of the choice in your settings.
     public var allowsNetworkDevices: Bool?
-    /// Whether Reqly checks for a newer version, in place of the choice in your settings.
+    /// Whether Reqly checks for a newer version once a day, in place of the choice in your
+    /// settings. A test run never does.
     public var checksForUpdates: Bool?
+    /// A list of packages to check for a newer version in, in place of apt.reqly.net's: a file's
+    /// full path, a `file:` address or an `https:` one, such as a test repository's. It doesn't
+    /// make a run a test run, which checks only with it, and only with Check Now.
+    public var updatesFeed: String?
+    /// A file of certificates, in PEM, that are the only roots trusted for `updatesFeed` in place
+    /// of the system's, as a test's throwaway authority's. Only for a feed on this computer, at
+    /// 127.0.0.1, ::1 or localhost, so it can't weaken the check of any other server, and giving
+    /// one makes the run a test run.
+    public var updatesTrust: String?
+    /// A folder that stands in for `/etc/apt`, whose sources say whether apt has Reqly's
+    /// repository, and a file for dpkg's record, `/var/lib/dpkg/status`, which says which version
+    /// is installed. Giving either makes the run a test run.
+    public var aptSourcesStandIn: String?
+    public var dpkgStatusStandIn: String?
     /// Whether Welcome to Reqly counts as seen, in place of your settings: yes keeps it from
     /// showing by itself, and no shows it as the live window first shows, whatever they say.
     public var hasSeenWelcome: Bool?
@@ -163,6 +178,15 @@ public struct Options: Sendable, Equatable {
                 trustHelper = path
             case "--allows-network-devices": allowsNetworkDevices = try yesOrNo()
             case "--checks-for-updates": checksForUpdates = try yesOrNo()
+            case "--updates-feed":
+                let feed = try value()
+                guard Self.updatesFeedAddress(feed) != nil else {
+                    throw UsageError("--updates-feed takes a file's full path, or an https: address, not \(feed).")
+                }
+                updatesFeed = feed
+            case "--updates-trust": updatesTrust = try value()
+            case "--apt-sources-stand-in": aptSourcesStandIn = try value()
+            case "--dpkg-status-stand-in": dpkgStatusStandIn = try value()
             case "--has-seen-welcome": hasSeenWelcome = try yesOrNo()
             case "--adb-stand-in":
                 // A bare name would be looked up in PATH, which may have a real adb.
@@ -206,13 +230,39 @@ public struct Options: Sendable, Equatable {
         if startCapturing, !files.isEmpty {
             throw UsageError("--start-capturing takes no files. Open them with reqly <file>.")
         }
+        if updatesTrust != nil {
+            let feed = updatesFeed.flatMap { URLComponents(string: $0) }
+            guard feed?.scheme?.lowercased() == "https", let host = feed?.host?.lowercased(),
+                ["127.0.0.1", "::1", "[::1]", "localhost"].contains(host)
+            else {
+                throw UsageError(
+                    "--updates-trust takes only an --updates-feed on this computer, such as "
+                        + "https://127.0.0.1:8443/Packages.")
+            }
+        }
+    }
+
+    /// The list `--updates-feed` names, as the update check reads it: a file's full path, a
+    /// `file:` address, or an `https:` address with a host. Nil for anything else, such as an
+    /// address whose port isn't a number, which Reqly couldn't read.
+    public static func updatesFeedAddress(_ feed: String) -> URL? {
+        if feed.hasPrefix("/") {
+            return URL(filePath: feed)
+        }
+        guard let address = URL(string: feed), let scheme = address.scheme?.lowercased() else { return nil }
+        if scheme == "file" {
+            return address.isFileURL && address.path.hasPrefix("/") ? address : nil
+        }
+        guard scheme == "https", let host = address.host, !host.isEmpty else { return nil }
+        return address
     }
 
     /// Whether this is a test run: one given a stand-in, its own settings file, its own
-    /// application ID, a session limit, `--smoke` or `--smoke-session`.
+    /// application ID, a session limit, `--updates-trust`, `--smoke` or `--smoke-session`.
     public var isTestRun: Bool {
         proxySettingsStandIn != nil || rootStandIn != nil || secretsStandIn != nil || settingsFile != nil
             || smokeReport != nil || appID != nil || sessionLimit != nil || smokeSession != nil || adbStandIn != nil
+            || updatesTrust != nil || aptSourcesStandIn != nil || dpkgStatusStandIn != nil
     }
 
     /// Whether capturing points your desktop's proxy at Reqly, or the stand-in's: as
@@ -262,15 +312,17 @@ public struct Options: Sendable, Equatable {
           --protobuf-file <file>            --devices-file <file>
           --secrets-stand-in <file>         --allows-network-devices yes|no
           --adb-stand-in <full path>        --has-seen-welcome yes|no
-          --logind-bus <address>
+          --logind-bus <address>            --checks-for-updates yes|no
+          --updates-feed <file or address>  --updates-trust <file>
+          --apt-sources-stand-in <folder>   --dpkg-status-stand-in <file>
 
         Taken for the same command lines as Windows', and used once Reqly for Linux has crash
-        reports and updates:
-          --crash-reports-folder <folder>   --checks-for-updates yes|no
+        reports:
+          --crash-reports-folder <folder>
 
-        A run with a stand-in, its own settings file, --app-id, --session-limit or a --smoke
-        option is a test run: it runs beside the Reqly that's open, as the only run under its
-        --app-id if it has one, and changes your desktop's own proxy only when given
+        A run with a stand-in, its own settings file, --app-id, --session-limit, --updates-trust
+        or a --smoke option is a test run: it runs beside the Reqly that's open, as the only run
+        under its --app-id if it has one, and changes your desktop's own proxy only when given
         --sets-system-proxy yes and no --proxy-settings-stand-in. It never uses your
         certificate: it decrypts only with --root-stand-in. A stand-in for the proxy keeps its
         restore file beside it, unless --proxy-restore-file names one. Connections are yours,
@@ -279,6 +331,9 @@ public struct Options: Sendable, Equatable {
         one for them.
         --smoke-session opens a saved session in place of a new one, and --session-limit keeps
         that many requests at most, in place of 100,000.
+        A test run never checks for updates by itself. With --updates-feed, a list of packages
+        to check in place of apt.reqly.net's, Check Now checks it; --updates-trust names the
+        only certificates trusted for a feed on this computer, in place of the system's.
 
         """
 }

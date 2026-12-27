@@ -12,6 +12,10 @@ back. While it captures, it sets your desktop's proxy, and always puts it back.
 .PP
 Each file, a session or a HAR file, opens in a window of its own, in the Reqly that's running.
 Without files, Reqly opens its window, or brings back the one that's open.
+.PP
+Once a day, Reqly asks apt.reqly.net for its newest version, and says when there's a new one. It
+never installs anything itself: your system's updates install it, through apt. The General page of
+Reqly's Settings turns the check off.
 .SH OPTIONS
 .TP
 .B \-\-remove\-certificate
