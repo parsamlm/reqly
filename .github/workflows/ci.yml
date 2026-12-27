@@ -661,10 +661,10 @@ jobs:
 
       # The package's program crashes on purpose, in each of its six places and through the
       # launcher, and each crash's report must come within 3 seconds, name its function, and be
-      # offered at the next launch. Its log says how many frames each report has, and where its
-      # stack ends, so a system whose stacks are cut short shows there. With /run/systemd/journal
-      # for its stand-in for the journal, as in linux-app. About 13 seconds, after the packages the
-      # self-check runs on.
+      # offered at the next launch, and at a launch that finds only Swift's report. Its log says
+      # how many frames each report has, and where its stack ends, so a system whose stacks are
+      # cut short shows there. With /run/systemd/journal for its stand-in for the journal, as in
+      # linux-app. About 20 seconds, after the packages the self-check runs on.
       - name: Run the self-check's crash part
         if: matrix.system.image == 'ubuntu:24.04'
         run: |
