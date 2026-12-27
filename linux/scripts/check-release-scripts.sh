@@ -20,7 +20,9 @@
 #   subkey and its passphrase are gone once it has signed or stopped; deploy, twice, to a local bare
 #   repository, as one commit each time, and with a stand-in for ssh, to GitHub's address, with the
 #   deploy key's file and GitHub's host key; that no secret is printed; and that clean leaves
-#   nothing, with no gpg-agent running. Then the whole of a release's run, step after step.
+#   nothing, with no gpg-agent running. Then the whole of a release's run, step after step;
+# - and in both workflows, that each action is pinned to its commit, linux-release.yml's build image
+#   to its digest, and that GitHub's token goes to the steps that use it, never to a whole job.
 # Run it in a throwaway container of a system Reqly supports, as CI does, with jq, gpg, gpg-agent,
 # gpgv, git, apt-utils and xz-utils installed:
 #   linux/scripts/check-release-scripts.sh
@@ -72,6 +74,30 @@ passes() {
     said=$("$@" 2>"$work/told") || bad "$what: it failed: $(cat "$work/told")"
     told=$(<"$work/told")
 }
+
+# --- The workflows' actions, image and token -------------------------------------------------------
+
+# What linux-release.yml's build makes is what linux-apt.yml signs, once GitHub's attestation says
+# that workflow built it, so neither runs an action by a tag that can be moved, nor the build in an
+# image by its tag, and no action gets GitHub's token through a job's env.
+for workflow in linux-release linux-apt; do
+    file=$source/.github/workflows/$workflow.yml
+    [[ -f $file ]] || bad "There's no $file."
+    used=0
+    while IFS= read -r line; do
+        [[ $line =~ ^\ +(-\ )?uses:\ actions/[a-z-]+@[0-9a-f]{40}\ \#\ v[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+            bad "$workflow.yml uses an action that isn't pinned to its commit, with its version beside it: $line"
+        used=$((used + 1))
+    done < <(grep -E '^ +(- )?uses:' "$file")
+    ((used > 0)) || bad "$workflow.yml uses no action."
+    ! grep -nE '^ {2,6}(GH|GITHUB)_TOKEN:' "$file" ||
+        bad "$workflow.yml gives GitHub's token to a whole job, or to every job."
+done
+images=$(grep -E '^ +container: swift' "$source/.github/workflows/linux-release.yml")
+[[ $images =~ ^\ +container:\ swift:6\.4\.1-noble@sha256:[0-9a-f]{64}$ ]] ||
+    bad "linux-release.yml's build image isn't swift:6.4.1-noble pinned to its digest: $images"
+ok "the release workflows' actions are pinned to their commits, the build's image to its digest, and GitHub's" \
+    "token goes only to steps"
 
 # --- Keys ---------------------------------------------------------------------------------------
 
