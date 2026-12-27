@@ -30,6 +30,7 @@ import Testing
             try await app.connection.send(
                 app.request("GET", "/held?id=\(id)") + app.request("POST", "/held?id=\(waiting)", body: "waited"))
             try await waitUntil { heldResponseCount(id) == 1 }
+            try await Task.sleep(for: .milliseconds(500))
             try await app.close(close)
             let first = await failedRecord(of: "/held?id=\(id)", in: app.log)
             #expect(first.compactMap(\.failure) == [.appClosed()])
@@ -38,6 +39,11 @@ import Testing
             #expect(second.first?.requestHead?.method == "POST")
             #expect(Data(second.compactMap(\.requestData).joined()) == Data("waited".utf8))
             #expect(second.compactMap(\.failure) == [.appClosed()])
+            // Its head and end have the times Reqly read them, which the app sent them at, long before it closed.
+            let times = second.compactMap(\.time)
+            if let failed = times.last {
+                #expect(times.dropLast().allSatisfy { failed.timeIntervalSince($0) > 0.3 })
+            }
             try await Task.sleep(for: .milliseconds(200))
             #expect(heldResponseCount(waiting) == 0)
             #expect(!app.connection.received.all.text.contains("400 Bad Request"))

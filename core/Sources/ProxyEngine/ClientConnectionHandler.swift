@@ -206,9 +206,9 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
     private var state = State.idle
     private var server: ServerConnection?
     /// Requests the app sent before the current response finished (HTTP pipelining), and what it sends once Reqly is
-    /// done with the connection, which is closing. Once the connection ends, Reqly takes none of them, and records
-    /// each as an exchange that failed.
-    private var queued = CircularBuffer<HTTPServerRequestPart>()
+    /// done with the connection, which is closing, each part with the time Reqly read it. Once the connection ends,
+    /// Reqly takes none of them, and records each as an exchange that failed.
+    private var queued = CircularBuffer<(part: HTTPServerRequestPart, at: Date)>()
     /// Set once the connection ends: the failure the requests Reqly didn't take fail with, and the exchange of the one
     /// whose end hasn't come yet.
     private var ending: (failure: ExchangeFailure, unfinished: ExchangeID?)?
@@ -276,17 +276,17 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
         if case .closed = state {
             let isHead = if case .head = part { true } else { false }
             guard isHead || !queued.isEmpty || ending?.unfinished != nil else { return }
-            queued.append(part)
+            queued.append((part, Date()))
             recordWaiting()
             return
         }
         // What comes after the requests that wait goes after them too.
         if !queued.isEmpty {
-            queued.append(part)
+            queued.append((part, Date()))
             return
         }
         if case .forwarding(let forwarding) = state, forwarding.requestEnded {
-            queued.append(part)
+            queued.append((part, Date()))
             return
         }
         handle(part, context: context)
@@ -346,8 +346,9 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
     }
 
     /// Once the connection has ended, records each request that waits as an exchange that failed: its head, as
-    /// `begin(_:context:)` records one, and the body and end the app sent for it, with nothing from a server, as none
-    /// reached one. One whose end hasn't come fails once the connection has closed, as more of it may come until then.
+    /// `begin(_:context:)` records one, and the body and end the app sent for it, at the times Reqly read them, with
+    /// nothing from a server, as none reached one. It fails now, or, if its end hasn't come, once the connection has
+    /// closed, as more of it may come until then.
     ///
     /// A request for the setup page isn't recorded, as `begin(_:context:)` doesn't record one. Nor is a `CONNECT`,
     /// left out on purpose: Reqly records one to a host it doesn't decrypt, or one that would reach Reqly itself, as an
@@ -355,18 +356,23 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
     private func recordWaiting() {
         guard var ending else { return }
         while !queued.isEmpty {
-            switch queued.removeFirst() {
+            let (part, time) = queued.removeFirst()
+            switch part {
             case .head(let head):
                 let head = received(head)
                 ending.unfinished =
-                    if case .server(let target) = asked(head) { record(head, to: target).exchange } else { nil }
+                    if case .server(let target) = asked(head) {
+                        record(head, to: target, at: time).exchange
+                    } else {
+                        nil
+                    }
             case .body(let buffer):
                 if let exchange = ending.unfinished {
                     engine.emit(.requestBody(exchange, Data(buffer.readableBytesView)))
                 }
             case .end:
                 if let exchange = ending.unfinished {
-                    engine.emit(.requestEnd(exchange, at: Date()))
+                    engine.emit(.requestEnd(exchange, at: time))
                     engine.emit(.failed(exchange, ending.failure, at: Date()))
                 }
                 ending.unfinished = nil
@@ -524,12 +530,13 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
         }
     }
 
-    /// Records the head of a request to `target`, as the app sent it, as a new exchange's.
-    private func record(_ head: HTTPRequestHead, to target: ProxyTarget) -> (exchange: ExchangeID, request: RequestHead)
-    {
+    /// Records the head of a request to `target`, as the app sent it, as a new exchange's, read at `time`.
+    private func record(
+        _ head: HTTPRequestHead, to target: ProxyTarget, at time: Date = Date()
+    ) -> (exchange: ExchangeID, request: RequestHead) {
         let exchange = engine.makeExchangeID()
         let request = RequestHead(head, scheme: scheme, authority: target.authority, target: target.originForm)
-        engine.emit(.requestHead(exchange, id, request, at: Date()))
+        engine.emit(.requestHead(exchange, id, request, at: time))
         if case .reverse(let route) = mode {
             engine.emit(.reverseProxy(exchange, route.localAddress))
         }
@@ -852,7 +859,7 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
     /// isn't taken stays: when one of them closes the connection, as a Block rule may, it waits still, and is
     /// recorded as the connection ends.
     private func drainQueue(context: ChannelHandlerContext) {
-        while let part = queued.first {
+        while let part = queued.first?.part {
             switch state {
             case .forwarding(let forwarding) where forwarding.requestEnded:
                 return
