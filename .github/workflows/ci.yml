@@ -467,12 +467,13 @@ jobs:
   # file and the AppStream metainfo it installs are checked, the app's icon at its 8 sizes, the
   # notification area's glyph, and the launcher's Crashes folder: only its account can open it.
   # Those installs write add_repository=no and check every source first, as linux-app-elsewhere
-  # does. On Ubuntu 24.04 x64, the build's own system, lintian checks the package, failing on any
-  # error or warning its overrides don't explain, and dpkg-shlibdeps says what the programs need,
-  # each of which Depends must name or bring: a library counts when apt-cache depends, following
-  # only Depends, reaches it from the package. Then the apt repository's script is checked, and
-  # what the package does to apt, through a repository built from it, mostly without
-  # add_repository=no.
+  # does. On Ubuntu 24.04, which linux-app-elsewhere leaves out, the self-check's crash part runs on
+  # the package as installed, as the whole self-check does there. On Ubuntu 24.04 x64, the build's
+  # own system, lintian checks the package, failing on any error or warning its overrides don't
+  # explain, and dpkg-shlibdeps says what the programs need, each of which Depends must name or
+  # bring: a library counts when apt-cache depends, following only Depends, reaches it from the
+  # package. Then the apt repository's script is checked, and what the package does to apt,
+  # through a repository built from it, mostly without add_repository=no.
   linux-package:
     name: Linux package on ${{ matrix.system.name }} (${{ matrix.arch }})
     needs: linux-app-release
@@ -595,6 +596,19 @@ jobs:
             [[ $(dpkg-query -W -f='${db:Status-Abbrev}' "$recommended") == ii* ]]
           done
           runuser -u tester -- env -i HOME=/home/tester PATH=/usr/bin:/bin reqly --version
+
+      # The package's program crashes on purpose, in each of its six places and through the
+      # launcher, and each crash's report must come within 3 seconds, name its function, and be
+      # offered at the next launch. Its log says how many frames each report has, and where its
+      # stack ends, so a system whose stacks are cut short shows there. About 10 seconds, after
+      # the packages the self-check runs on.
+      - name: Run the self-check's crash part
+        if: matrix.system.image == 'ubuntu:24.04'
+        run: |
+          apt-get install -y --no-install-recommends libgl1-mesa-dri libegl1 \
+            fonts-cantarell fonts-dejavu-core adwaita-icon-theme \
+            libgtk-4-bin xvfb xauth dbus at-spi2-core python3-pyatspi libglib2.0-bin x11-utils imagemagick
+          runuser -u tester -- linux/scripts/self-check.sh /usr/lib/reqly/reqly --smoke-parts crash
 
       # apt-repository.sh, which builds apt.reqly.net's tree, on stand-in packages and throwaway
       # keys, with apt reading what it builds through a file: source.
