@@ -341,7 +341,7 @@ import Testing
         func install(_ status: String, _ version: String) throws {
             try Data("Package: reqly\nStatus: \(status)\nVersion: \(version)\n".utf8).write(to: record)
         }
-        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = Date(timeIntervalSince1970: 1_800_000_000)
         updates.now = { clock }
         try store.changeSettings { $0.lastCheckedForUpdates = clock - 3_600 }
         #expect(updates.words == UpdateWords.lastChecked(clock - 3_600))
