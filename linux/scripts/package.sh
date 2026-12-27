@@ -187,6 +187,18 @@ for pair in "Swift $swift" "ICU $icu"; do
         fail "The toolchain carries $name $carried, but the licenses list has $name $(listed "$name")." \
             "Update LINUX_RUNTIMES in tools/acknowledgements.py, and the texts it asks for."
 done
+# The package carries no library, so every one the program and the backtracer need is your
+# system's, and the list's From your system names it, with its license.
+unnamed=$({ readelf -d "$program" && readelf -d "$backtracer"; } | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' |
+    LC_ALL=C sort -u | perl -MJSON::PP -e '
+        open(my $file, "<", $ARGV[0]) or die "$ARGV[0]: $!\n";
+        my $list = decode_json(do { local $/; <$file> });
+        my %named = map { map { ($_ => 1) } @{$_->{files}} } @{$list->{system}{libraries} // []};
+        while (my $name = <STDIN>) { chomp $name; print "$name\n" unless $named{$name}; }' \
+        "$packaging/acknowledgements.json") || fail "Couldn't read the libraries the program needs."
+[[ -z $unnamed ]] || fail "The program or the backtracer needs libraries the licenses list's From your" \
+    "system doesn't name: $(paste -sd ' ' <<<"$unnamed"). Add each to LINUX_SYSTEM in" \
+    "tools/acknowledgements.py, with its license, and run it again."
 built=$(grep -a -o -m1 'Swift version [0-9][0-9.]*' "$program" | head -n1 | sed 's/Swift version //' || true)
 [[ $built == "$swift" ]] ||
     fail "$program was built with Swift ${built:-of no version it names}, not this toolchain's $swift."

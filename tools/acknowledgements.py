@@ -103,13 +103,20 @@ APACHE_RLE = "Apache License 2.0 with Runtime Library Exception"
 APACHE_LLVM = "Apache License 2.0 with LLVM Exceptions"
 MIT = "MIT License"
 BSD = "BSD 3-Clause License"
+BSD_2 = "BSD 2-Clause License"
 UNICODE_V3 = "Unicode License V3"
 GLADMAN = "Brian Gladman 3-Clause License"
 CC0 = "CC0 1.0 Universal"
+# The licenses of parts of ICU: its own before Unicode's, IPADIC's dictionary, and the time zones'.
+ICU_LICENSE = "ICU License"
+NAIST = "NAIST 2003 License"
+PUBLIC_DOMAIN = "Public domain"
 
 # Code that a package copied from another project, under that project's license. The notice is
 # the whole file, or the lines from the one matching `start` to the next one matching `end`. Its
-# license is only for Linux's copyright file.
+# license is only for Linux's copyright file. `apps` are the apps whose builds have the code, all
+# three unless it says.
+APPS = ("mac", "windows", "linux")
 LLHTTP = {"title": "llhttp", "file": "Sources/CNIOLLHTTP/LICENSE", "license": MIT}
 MUSL = {
     "title": "Time calculations from musl",
@@ -150,6 +157,8 @@ NGHTTP2 = {
 }
 # swift-crypto's copy of XKCP, the Keccak team's SHA-3, in Sources/CXKCP: every file's notice is the
 # same waiver, but brg_endian.h's, which is Brian Gladman's. check_xkcp() checks that's still so.
+# swift-crypto's Crypto builds it only where Apple's CryptoKit isn't, as its Package.swift says, so
+# Reqly.app hasn't it.
 XKCP_FOLDER = "Sources/CXKCP"
 XKCP = {
     "title": "XKCP, in Sources/CXKCP",
@@ -157,6 +166,7 @@ XKCP = {
     "file": f"{XKCP_FOLDER}/FIPS202-opt64/KeccakHash.c",
     "start": r"^The eXtended Keccak Code Package \(XKCP\)$",
     "end": r"creativecommons\.org/publicdomain/zero/1\.0/$",
+    "apps": ("windows", "linux"),
 }
 BRG_ENDIAN = {
     "title": "brg_endian.h from XKCP",
@@ -164,6 +174,7 @@ BRG_ENDIAN = {
     "file": f"{XKCP_FOLDER}/FIPS202-opt64/brg_endian.h",
     "start": r"^Copyright \(c\) 1998-2008, Brian Gladman",
     "end": r"fitness for purpose\.$",
+    "apps": ("windows", "linux"),
 }
 
 # Every package in Package.resolved: its license, the files that hold its license and notices, and
@@ -173,8 +184,8 @@ BRG_ENDIAN = {
 # they have none, from `holders`, as its files say. For Linux's list, check_grants() stops at a file
 # in a linked package's `sources` folders, Sources unless it says, that has a license of its own, or
 # a copyright statement of anyone but the authors of Apple's Swift projects and the package's own
-# `authors`, unless it's one of its parts, or the file a `missing` text `covers`; in its BoringSSL or
-# XKCP, which have checks of their own; in an `unlinked` folder, whose code Reqly for Linux's program
+# `authors`, unless it's one of its copied parts, or the file a `missing` text `covers`; in its BoringSSL
+# or XKCP, which have checks of their own; in an `unlinked` folder, whose code Reqly for Linux's program
 # doesn't have, as package.sh checks; or one of its `checked` files, which a person has read and
 # found only mention a license, with why.
 PACKAGES = {
@@ -197,12 +208,11 @@ PACKAGES = {
         "files": ["LICENSE.txt"],
         "holders": ["Apple Inc. and the Swift project authors"],
     },
-    # Only Linux's list has XKCP for now: the Mac's and Windows' will, in a change of their own.
     "swift-crypto": {
         "license": APACHE,
         "files": ["LICENSE.txt", "NOTICE.txt"],
         "boringssl": "Sources/CCryptoBoringSSL",
-        "linux_copied": [XKCP, BRG_ENDIAN],
+        "copied": [XKCP, BRG_ENDIAN],
     },
     "swift-nio": {
         "license": APACHE,
@@ -223,12 +233,11 @@ PACKAGES = {
             }
         ],
     },
-    # Only Linux's list has nghttp2's notice for now: the Mac's and Windows' will, in a change of their own.
     # Its connection manager comes from gRPC Swift's NIO transport, under the Apache License 2.0, as NOTICE.txt says.
     "swift-nio-http2": {
         "license": APACHE,
         "files": ["LICENSE.txt", "NOTICE.txt"],
-        "linux_copied": [NGHTTP2],
+        "copied": [NGHTTP2],
         "authors": ["gRPC Authors"],
     },
     "swift-nio-ssl": {
@@ -300,9 +309,80 @@ LINUX_SWIFT = "6.4.1"
 ICU = "76.1"
 
 
-def swift_runtime(version, about, texts=()):
+LLVM_EXCEPTIONS = "LLVM's exceptions to the Apache License 2.0"
+# The parts of a text that holds other projects' licenses, as swift-foundation's NOTICE.txt and ICU's
+# LICENSE do, for Linux's copyright file, which names each license they're under. A part starts after a
+# line of dashes, and is the one `part` matches. Its licenses, or None for one whose code isn't in the
+# runtime Reqly carries, with `left_out` naming that code; and with `text`, where in it a
+# license's own text starts and ends, for that license's paragraph. A part no spec matches stops the
+# script, so that a person checks what it covers, and so does one without its licenses' words.
+FOUNDATION_NOTICE_PARTS = [
+    {"part": r"derivation of Fabian Fett's 'Base64\.swift'", "licenses": [APACHE]},
+    {
+        "part": r"derivation of Daniel Lemire's 'chromiumbase64'",
+        "licenses": [BSD_2],
+        "text": (BSD_2, r"^Redistribution and use in source and binary forms", r"SUCH DAMAGE\.$"),
+    },
+    {"part": r"derivation of Nick Galbreath's 'base64'", "licenses": [MIT]},
+]
+# swift-foundation-icu carries ICU4C's library, with its data and the word break dictionaries, but not
+# nlohmann/json, which ICU4C uses only outside its library, or its build's files, as Swift's
+# lib_FoundationICU.a shows.
+ICU_LICENSE_PARTS = [
+    {"part": r"^UNICODE LICENSE V3$", "licenses": [UNICODE_V3]},
+    {"part": r"^Third-Party Software Licenses$", "licenses": []},
+    {
+        "part": r"^ICU License - ICU 1\.8\.1 to ICU 57\.1$",
+        "licenses": [ICU_LICENSE],
+        "text": (ICU_LICENSE, r"^Permission is hereby granted", r"^of the copyright holder\.$"),
+    },
+    {
+        "part": r"^Chinese/Japanese Word Break Dictionary Data \(cjdict\.txt\)$",
+        "licenses": [BSD, NAIST],
+        "text": (
+            NAIST,
+            r"Use, reproduction, and distribution of this software",
+            r"as far as the program is concerned\.$",
+        ),
+    },
+    {"part": r"^Lao Word Break Dictionary Data \(laodict\.txt\)$", "licenses": [BSD_2]},
+    {"part": r"^Burmese Word Break Dictionary Data \(burmesedict\.txt\)$", "licenses": [BSD]},
+    {
+        "part": r"^Time Zone Database$",
+        "licenses": [PUBLIC_DOMAIN],
+        "text": (PUBLIC_DOMAIN, r"^ICU uses the public domain data", r"Database section 7\.$"),
+    },
+    {"part": r"^Google double-conversion$", "licenses": [BSD]},
+    {
+        "part": r"^JSON parsing library \(nlohmann/json\)$",
+        "licenses": None,
+        "left_out": "nlohmann/json",
+    },
+    {
+        "part": r"^File: aclocal\.m4 \(only for ICU4C\)$",
+        "licenses": None,
+        "left_out": "aclocal.m4",
+    },
+    {
+        "part": r"^File: config\.guess \(only for ICU4C\)$",
+        "licenses": None,
+        "left_out": "config.guess",
+    },
+    {
+        "part": r"^File: install-sh \(only for ICU4C\)$",
+        "licenses": None,
+        "left_out": "install-sh",
+    },
+]
+
+
+def swift_runtime(version, about):
     """Swift's runtime at `version`, with what an app says it carries, and the texts of the code in it that
-    has a license of its own."""
+    has a license of its own: uuid.c, in swift-corelibs-foundation, and the copy of it in swift-foundation,
+    with the same notice, which asks for its notice to go with the program; and the code from LLVM in its
+    standard library, LLVMSupport, and in Linux's backtracer, under the Apache License 2.0 with LLVM's
+    exceptions, which ask for no notice in a program it's compiled into, but which the list names all the
+    same. The Mac's list has none, as macOS has Swift's runtime."""
     return {
         "name": "Swift",
         "version": version,
@@ -320,8 +400,23 @@ def swift_runtime(version, about, texts=()):
                 "title": "swift-foundation's NOTICE.txt",
                 "file": f"swift-foundation-{version}-NOTICE.txt",
                 "source": f"https://github.com/swiftlang/swift-foundation/blob/swift-{version}-RELEASE/NOTICE.txt",
+                "parts": FOUNDATION_NOTICE_PARTS,
             },
-            *texts,
+            {
+                "title": "uuid.c, in swift-corelibs-foundation and swift-foundation",
+                "file": f"swift-corelibs-foundation-{version}-uuid.txt",
+                "source": "the notice at the top of https://github.com/swiftlang/swift-corelibs-foundation/blob/"
+                f"swift-{version}-RELEASE/Sources/CoreFoundation/uuid.c, uncommented, without its"
+                " %Begin-Header% and %End-Header% lines",
+                "license": BSD,
+            },
+            {
+                "title": LLVM_EXCEPTIONS,
+                "file": f"llvm-project-{version}-LLVM-exceptions.txt",
+                "source": "the LLVM Exceptions part of https://github.com/swiftlang/llvm-project/blob/"
+                f"swift-{version}-RELEASE/LICENSE.TXT",
+                "license": APACHE_LLVM,
+            },
         ],
     }
 
@@ -336,6 +431,7 @@ ICU_RUNTIME = {
             "title": "LICENSE",
             "file": f"icu-{ICU}-LICENSE.txt",
             "source": f"https://github.com/unicode-org/icu/blob/release-{ICU.replace('.', '-')}/LICENSE",
+            "parts": ICU_LICENSE_PARTS,
         }
     ],
 }
@@ -361,17 +457,14 @@ RUNTIMES = [
         "Reqly for Windows carries Swift's runtime, from the Swift project: the standard library, from"
         " swift and swift-experimental-string-processing, Dispatch, from swift-corelibs-libdispatch, and"
         " Foundation, from swift-corelibs-foundation, swift-foundation and swift-foundation-icu. Each is"
-        " under the license in LICENSE.txt. Foundation also carries ICU, which this list has on its own.",
+        " under the license in LICENSE.txt, but for code that came from elsewhere: swift-foundation's"
+        " NOTICE.txt names the code it took from other projects, with their licenses; uuid.c, in"
+        " swift-corelibs-foundation and swift-foundation, has a license of its own; and the standard library"
+        " has code from the LLVM project, under the Apache License 2.0 with LLVM's exceptions to it, below."
+        " Foundation also carries ICU, which this list has on its own.",
     ),
     ICU_RUNTIME,
 ]
-# Linux's Swift runtime also carries uuid.c, in swift-corelibs-foundation, and the copy of it in
-# swift-foundation, with the same notice, which has a license of its own that asks for its notice to
-# go with the program. Its standard library, and the backtracer, also have code from LLVM, such as
-# the standard library's LLVMSupport, under the Apache License 2.0 with LLVM's exceptions, which ask
-# for no notice in a program it's compiled into, but which the list names all the same. Windows'
-# runtime has the same code, which a change of its own will add.
-LLVM_EXCEPTIONS = "LLVM's exceptions to the Apache License 2.0"
 LINUX_RUNTIMES = [
     swift_runtime(
         LINUX_SWIFT,
@@ -386,23 +479,6 @@ LINUX_RUNTIMES = [
         " license of its own; and the standard library and the backtracer have code from the LLVM project,"
         " under the Apache License 2.0 with LLVM's exceptions to it, below. Foundation also carries ICU,"
         " which this list has on its own.",
-        [
-            {
-                "title": "uuid.c, in swift-corelibs-foundation and swift-foundation",
-                "file": f"swift-corelibs-foundation-{LINUX_SWIFT}-uuid.txt",
-                "source": "the notice at the top of https://github.com/swiftlang/swift-corelibs-foundation/blob/"
-                f"swift-{LINUX_SWIFT}-RELEASE/Sources/CoreFoundation/uuid.c, uncommented, without its"
-                " %Begin-Header% and %End-Header% lines",
-                "license": BSD,
-            },
-            {
-                "title": LLVM_EXCEPTIONS,
-                "file": f"llvm-project-{LINUX_SWIFT}-LLVM-exceptions.txt",
-                "source": "the LLVM Exceptions part of https://github.com/swiftlang/llvm-project/blob/"
-                f"swift-{LINUX_SWIFT}-RELEASE/LICENSE.TXT",
-                "license": APACHE_LLVM,
-            },
-        ],
     ),
     ICU_RUNTIME,
 ]
@@ -465,27 +541,61 @@ def copied(folder, part):
     return {"title": part["title"], "text": cut(read(path), part["start"], part["end"], path)}
 
 
-def check_license(name, license, text):
+def has_license(license, text):
+    """Whether `text` has the words of `license`."""
     # Some copies space their words differently.
     flat = " ".join(text.split())
     apache = "Apache License" in text and "Version 2.0, January 2004" in text
     exception = "Runtime Library Exception" in text
-    mit = "Permission is hereby granted, free of charge" in flat
-    bsd = "Redistribution and use in source and binary forms, with or without modification" in flat and (
-        "endorse or promote products derived from this software" in flat
-    )
-    unicode = "UNICODE LICENSE V3" in text
+    redistribution = "Redistribution and use in source and binary forms, with or without modification" in flat
+    endorse = "endorse or promote products derived from this software" in flat
     expected = {
         APACHE: apache and not exception,
         APACHE_RLE: apache and exception,
         # LLVM's exceptions alone, which follow the Apache License 2.0 in LLVM's LICENSE.TXT.
         APACHE_LLVM: "LLVM Exceptions to the Apache 2.0 License" in text,
-        MIT: mit,
-        BSD: bsd,
-        UNICODE_V3: unicode,
+        MIT: "Permission is hereby granted, free of charge" in flat,
+        BSD: redistribution and endorse,
+        BSD_2: redistribution and not endorse and "Redistributions in binary form must reproduce" in flat,
+        UNICODE_V3: "UNICODE LICENSE V3" in text,
+        ICU_LICENSE: "COPYRIGHT AND PERMISSION NOTICE" in text and "Permission is hereby granted" in flat,
+        NAIST: "Nara Institute of Science and Technology" in flat
+        and "Use, reproduction, and distribution of this software is permitted" in flat,
+        PUBLIC_DOMAIN: "public domain" in flat,
     }
-    if not expected[license]:
+    return expected[license]
+
+
+def check_license(name, license, text):
+    if not has_license(license, text):
         raise Problem(f"{name}'s license is no longer the {license}. Check it, then update PACKAGES.")
+
+
+def license_parts(text, parts, origin):
+    """The parts of `text`, a text that holds other projects' licenses, each with its spec from `parts`: see
+    FOUNDATION_NOTICE_PARTS. Stops at a part no spec matches, or more than one does, at one without the
+    words of a license its spec gives it, and at a spec no part matches."""
+    found = []
+    for piece in re.split(r"^-{3,}$", text, flags=re.MULTILINE):
+        if not piece.strip():
+            continue
+        specs = [spec for spec in parts if re.search(spec["part"], piece, re.MULTILINE)]
+        if len(specs) != 1:
+            first = tidy(piece).split("\n")[0]
+            raise Problem(
+                f"{origin} has a part this script doesn't know, which starts {first!r}. Check what it covers,"
+                " then add it to its parts in tools/acknowledgements.py."
+            )
+        # Its words without the comment markers that some of them quote them in.
+        words = "\n".join(re.sub(r"^(\s*(/\*+|\*/|\*|//+|#))+", "", line) for line in piece.split("\n"))
+        for license in specs[0]["licenses"] or []:
+            if not has_license(license, words):
+                raise Problem(f"{origin}'s part {specs[0]['part']!r} is no longer under the {license}. Check it.")
+        found.append((piece, specs[0]))
+    for spec in parts:
+        if [part for _, part in found].count(spec) != 1:
+            raise Problem(f"{origin} has no part {spec['part']!r}, or more than one. Check it, then update its parts.")
+    return found
 
 
 def extra_text(name, missing, warnings, required=False):
@@ -704,11 +814,11 @@ def check_grants(name, folder, spec):
     PACKAGES has it: as one of its copied parts, or a missing text's `covers`, in its BoringSSL or XKCP, which
     have checks of their own, in a folder it doesn't link, or among its `checked` files, which a person has
     read and found only mention a license or a holder."""
-    known = {part["file"] for part in spec.get("copied", []) + spec.get("linux_copied", [])}
+    known = {part["file"] for part in copied_parts(spec, "linux")}
     known |= {part["covers"] for part in spec.get("missing", []) if "covers" in part}
     known |= set(spec.get("checked", {}))
     skipped = spec.get("unlinked", []) + ([spec["boringssl"]] if "boringssl" in spec else [])
-    if XKCP in spec.get("linux_copied", []):
+    if XKCP in copied_parts(spec, "linux"):
         skipped.append(XKCP_FOLDER)
     for sources in spec.get("sources", ["Sources"]):
         for directory, subdirectories, files in os.walk(os.path.join(folder, sources)):
@@ -732,7 +842,14 @@ def check_grants(name, folder, spec):
                     )
 
 
-def package(identity, pin, checkouts, warnings, linux=False):
+def copied_parts(spec, app):
+    """The parts a package copied from other projects that `app`'s build has."""
+    return [part for part in spec.get("copied", []) if app in part.get("apps", APPS)]
+
+
+def package(identity, pin, checkouts, warnings, app):
+    """A package of Package.resolved's, as `app`'s list has it: mac, windows or linux."""
+    linux = app == "linux"
     if identity not in PACKAGES:
         raise Problem(
             f"Package.resolved has {identity}, which this script doesn't know. Check its license and"
@@ -752,13 +869,11 @@ def package(identity, pin, checkouts, warnings, linux=False):
 
     notices = [{"title": filename, "text": tidy(read(os.path.join(folder, filename)))} for filename in spec["files"]]
     check_license(name, spec["license"], notices[0]["text"])
-    notices += [copied(folder, part) for part in spec.get("copied", [])]
+    notices += [copied(folder, part) for part in copied_parts(spec, app)]
     if linux and spec.get("linked", True):
         check_grants(name, folder, spec)
-    if linux and XKCP in spec.get("linux_copied", []):
+    if XKCP in copied_parts(spec, app):
         check_xkcp(name, folder)
-    if linux:
-        notices += [copied(folder, part) for part in spec.get("linux_copied", [])]
     # Linux's list stops at a text missing from tools/licenses, as each is on the web, rather than leave it out.
     if "boringssl" in spec:
         notices += boringssl(name, os.path.join(folder, spec["boringssl"]), warnings, required=linux)
@@ -984,6 +1099,8 @@ def runtimes(specs, warnings, required=False):
         for text, found in zip(spec["texts"], texts):
             if found and "license" in text:
                 check_license(f"{spec['name']}'s {text['title']}", text["license"], found["text"])
+            if found and "parts" in text:
+                license_parts(found["text"], text["parts"], f"{spec['name']}'s {text['title']}")
         notices += [text for text in texts if text]
         listed.append(
             {
@@ -1004,10 +1121,10 @@ def mac_list(arguments, warnings):
     app_resolved = pins(APP_RESOLVED)
     if any(app_resolved.get(key, {}).get("state") != pin["state"] for key, pin in resolved.items()):
         raise Problem("ReqlyKit and the Xcode project resolve different packages. Resolve both again.")
-    packages = [
-        package(identity, pin, arguments.checkouts if identity in resolved else arguments.app_checkouts, warnings)
-        for identity, pin in app_resolved.items()
-    ]
+    packages = []
+    for identity, pin in app_resolved.items():
+        checkouts = arguments.checkouts if identity in resolved else arguments.app_checkouts
+        packages.append(package(identity, pin, checkouts, warnings, "mac"))
     packages.append(quickjs())
     return packages
 
@@ -1022,7 +1139,9 @@ def windows_list(arguments, warnings):
         raise Problem("ReqlyKit and windows/ReqlyCore resolve different packages. Resolve both again.")
     if {key: pin["state"] for key, pin in pins(CORE_INTERFACE_RESOLVED).items()} != states:
         raise Problem("ReqlyKit and core-interface resolve different packages. Resolve both again.")
-    packages = [package(identity, pin, arguments.checkouts, warnings) for identity, pin in windows_resolved.items()]
+    packages = [
+        package(identity, pin, arguments.checkouts, warnings, "windows") for identity, pin in windows_resolved.items()
+    ]
     windows_boringssl(next(package for package in packages if package["name"] == "swift-nio-ssl"))
     windows_patches(packages)
     packages += [quickjs(), zlib(), brotli(), sqlite()]
@@ -1039,12 +1158,57 @@ def linux_list(arguments, warnings):
     if {key: pin["state"] for key, pin in linux_resolved.items()} != states:
         raise Problem("ReqlyKit and linux/ resolve different packages. Resolve both again.")
     packages = [
-        package(identity, pin, arguments.checkouts, warnings, linux=True) for identity, pin in linux_resolved.items()
+        package(identity, pin, arguments.checkouts, warnings, "linux") for identity, pin in linux_resolved.items()
     ]
     packages += [quickjs(), brotli()]
     # Every text of Linux's runtimes is on GitHub, as the packages' are on the web, so none may be missing.
     packages += runtimes(LINUX_RUNTIMES, warnings, required=True)
     return packages
+
+
+# The libraries Reqly for Linux's program, and its backtracer, use from your system, which the package
+# doesn't carry but depends on: each with its license by name, as its project gives it, and the files the
+# programs need, as readelf says, which linux/scripts/package.sh checks this names. Your system's packages
+# have their licenses' texts, so the list and About name them in a section of their own, without them.
+LGPL_2_1 = "GNU Lesser General Public License 2.1 or later"
+LINUX_SYSTEM = {
+    "title": "From your system",
+    "about": "Reqly also uses these libraries from your system, which it doesn't carry. Each is under the"
+    " license it names here, and your system's package for it has its license's text, in /usr/share/doc.",
+    "libraries": [
+        {
+            "name": "cairo",
+            "license": "GNU Lesser General Public License 2.1 or Mozilla Public License 1.1",
+            "files": ["libcairo.so.2", "libcairo-gobject.so.2"],
+        },
+        {
+            "name": "GCC's runtime libraries, libstdc++ and libgcc_s",
+            "license": "GNU General Public License 3 or later, with the GCC Runtime Library Exception 3.1",
+            "files": ["libstdc++.so.6", "libgcc_s.so.1"],
+        },
+        {"name": "GdkPixbuf", "license": LGPL_2_1, "files": ["libgdk_pixbuf-2.0.so.0"]},
+        {
+            "name": "GLib, with GObject and GIO",
+            "license": LGPL_2_1,
+            "files": ["libglib-2.0.so.0", "libgobject-2.0.so.0", "libgio-2.0.so.0"],
+        },
+        {
+            "name": "The GNU C Library",
+            "license": LGPL_2_1,
+            "files": ["libc.so.6", "libm.so.6", "ld-linux-aarch64.so.1", "ld-linux-x86-64.so.2"],
+        },
+        {"name": "Graphene", "license": MIT, "files": ["libgraphene-1.0.so.0"]},
+        {"name": "GTK 4", "license": LGPL_2_1, "files": ["libgtk-4.so.1"]},
+        {"name": "GtkSourceView 5", "license": LGPL_2_1, "files": ["libgtksourceview-5.so.0"]},
+        {"name": "HarfBuzz", "license": MIT, "files": ["libharfbuzz.so.0"]},
+        {"name": "libadwaita", "license": LGPL_2_1, "files": ["libadwaita-1.so.0"]},
+        {"name": "libsecret", "license": LGPL_2_1, "files": ["libsecret-1.so.0"]},
+        {"name": "Pango", "license": LGPL_2_1, "files": ["libpango-1.0.so.0", "libpangocairo-1.0.so.0"]},
+        {"name": "SQLite", "license": PUBLIC_DOMAIN, "files": ["libsqlite3.so.0"]},
+        {"name": "The Vulkan loader", "license": APACHE, "files": ["libvulkan.so.1"]},
+        {"name": "zlib", "license": "zlib License", "files": ["libz.so.1"]},
+    ],
+}
 
 
 # Debian's short names for the licenses, as its machine-readable copyright format has them, or SPDX's
@@ -1055,9 +1219,13 @@ DEP5_NAMES = {
     APACHE_RLE: "Apache-2.0 with Swift exception",
     APACHE_LLVM: "Apache-2.0 with LLVM exception",
     BSD: "BSD-3-clause",
+    BSD_2: "BSD-2-clause",
     GLADMAN: "Brian-Gladman-3-Clause",
     CC0: "CC0-1.0",
     UNICODE_V3: "Unicode-3.0",
+    ICU_LICENSE: "ICU",
+    NAIST: "NAIST-2003",
+    PUBLIC_DOMAIN: "public-domain",
     # The licenses of BoringSSL's files.
     "isc": "ISC",
     "openssl": "OpenSSL",
@@ -1103,11 +1271,15 @@ DEP5_LICENSE_ORDER = [
     "Apache-2.0",
     DEP5_NAMES[APACHE_RLE],
     DEP5_NAMES[APACHE_LLVM],
+    "BSD-2-clause",
     "BSD-3-clause",
     "Brian-Gladman-3-Clause",
     "CC0-1.0",
+    "ICU",
     "ISC",
+    "NAIST-2003",
     "OpenSSL",
+    "public-domain",
     "Unicode-3.0",
     TRADEMARK,
 ]
@@ -1141,13 +1313,29 @@ def license_file(spec):
     return "LICENSE"
 
 
+def notice_parts(spec, notice):
+    """The parts of a runtime's notice that holds other projects' licenses, with their specs, or None for a
+    notice that isn't one."""
+    text = next((text for text in spec.get("texts", []) if text["title"] == notice["title"]), {})
+    if "parts" not in text:
+        return None
+    return license_parts(notice["text"], text["parts"], f"{spec['name']}'s {notice['title']}")
+
+
 def license_of_notice(package, spec, notice):
-    """The Debian names of the licenses a notice gives, or [] for one that gives none, such as a NOTICE."""
+    """The Debian names of the licenses a notice gives, or [] for one that gives none, such as a NOTICE. A
+    notice that holds other projects' licenses gives those of its parts the runtime carries."""
     title, text = notice["title"], notice["text"]
+    parts = notice_parts(spec, notice)
+    if parts is not None:
+        names = []
+        for _, part in parts:
+            names += [DEP5_NAMES[license] for license in part["licenses"] or [] if DEP5_NAMES[license] not in names]
+        return names
     if title == license_file(spec):
         return [DEP5_NAMES[package["license"]]]
     texts = [text for text in spec.get("texts", []) if "license" in text]
-    parts = spec.get("copied", []) + spec.get("linux_copied", []) + spec.get("missing", []) + texts
+    parts = spec.get("copied", []) + spec.get("missing", []) + texts
     part = next((part for part in parts if part["title"] == title), None)
     if part:
         return [DEP5_NAMES[part["license"]]]
@@ -1194,9 +1382,11 @@ def copyright_file(packages):
                         " package's own files' as they install. This file covers only what the package is built"
                         " from and installs: the repository's other folders, such as windows/third-party and"
                         " core/Sources/CZlibBundled, which Reqly for Linux doesn't build from, have licenses of"
-                        " their own. usr/share/reqly/acknowledgements.json has the same licenses and notices."
-                        " This file is written by tools/acknowledgements.py, and linux/scripts/package.sh checks"
-                        " the license it gives each file the package installs."
+                        " their own. usr/share/reqly/acknowledgements.json has the same licenses and notices,"
+                        " and names the libraries Reqly uses from your system, which the package depends on but"
+                        " doesn't carry, each with its own copyright file. This file is written by"
+                        " tools/acknowledgements.py, and linux/scripts/package.sh checks the license it gives"
+                        " each file the package installs."
                     ),
                 ),
             ]
@@ -1231,14 +1421,27 @@ def copyright_file(packages):
         names = [DEP5_NAMES[package["license"]]]
         holders = list(spec.get("holders", []))
         comments = []
+        left_out = []
         for notice in package["notices"]:
+            parts = notice_parts(spec, notice)
             for name in license_of_notice(package, spec, notice):
                 if name not in names:
                     names.append(name)
-                if name in DEP5_LICENSE_CUTS and notice["title"] != license_file(spec):
+                if name in DEP5_LICENSE_CUTS and notice["title"] != license_file(spec) and parts is None:
                     origin = f"{package['name']}'s {notice['title']}"
                     licenses.setdefault(name, []).append(cut(notice["text"], *DEP5_LICENSE_CUTS[name], origin))
-            holders += [line for line in copyright_lines(notice["text"]) if line not in holders]
+            # Only the holders of the parts it carries, and a license's own text where a part has it.
+            held = [piece for piece, part in parts if part["licenses"] is not None] if parts else [notice["text"]]
+            for text in held:
+                holders += [line for line in copyright_lines(text) if line not in holders]
+            for piece, part in parts or []:
+                if "text" in part:
+                    license, start, end = part["text"]
+                    origin = f"{package['name']}'s {notice['title']}"
+                    text = textwrap.dedent(cut(piece, start, end, origin))
+                    licenses.setdefault(DEP5_NAMES[license], []).append(text)
+                if part["licenses"] is None:
+                    left_out.append(part["left_out"])
             kept = DEP5_LICENSE_NOTICES.get(notice["title"])
             if kept:
                 licenses.setdefault(kept, []).append(notice["text"])
@@ -1264,6 +1467,12 @@ def copyright_file(packages):
         else:
             carried = "resolved with SwiftNIO, but not linked into usr/lib/reqly/reqly"
         about = prose(f"{package['name']} {package['version']}, from {package['url']}, {carried}.")
+        if left_out:
+            code = ", ".join(left_out[:-1]) + " and " + left_out[-1] if len(left_out) > 1 else left_out[0]
+            about += "\n\n" + prose(
+                f"Its texts below also have the licenses of code that isn't in {package['name']} as Reqly carries"
+                f" it: {code}."
+            )
         paragraphs.append(
             "\n".join(
                 [
@@ -1317,9 +1526,13 @@ def write_text(path, output, checking, what):
 
 
 def write(path, packages, checking):
-    """Writes the list, or with `checking`, says whether the file already has it. True if it's up to date."""
+    """Writes the list, or with `checking`, says whether the file already has it. True if it's up to date.
+    Linux's list also has the libraries it uses from your system."""
     packages.sort(key=lambda package: package["name"].lower())
-    output = json.dumps({"packages": packages}, indent=2, ensure_ascii=False) + "\n"
+    contents = {"packages": packages}
+    if path == LINUX_OUTPUT:
+        contents["system"] = LINUX_SYSTEM
+    output = json.dumps(contents, indent=2, ensure_ascii=False) + "\n"
     ok = write_text(path, output, checking, f"{len(packages)} packages")
     if path == LINUX_OUTPUT:
         ok = write_text(LINUX_COPYRIGHT, copyright_file(packages), checking, "the same packages") and ok

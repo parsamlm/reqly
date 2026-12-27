@@ -1,5 +1,7 @@
-"""Tests of tools/acknowledgements.py's check of a package's sources for Linux's list, check_grants(), which
-stops at a file with a license of its own or someone else's copyright, unless the list has it:
+"""Tests of tools/acknowledgements.py: its check of a package's sources for Linux's list, check_grants(), which
+stops at a file with a license of its own or someone else's copyright, unless the list has it; how it finds
+the licenses of the parts of Swift's and ICU's texts for Linux's copyright file; which app has which copied
+code; and the libraries Linux's list names from your system:
 
     python3 tools/test_acknowledgements.py
 """
@@ -129,6 +131,111 @@ class CheckGrantsTests(unittest.TestCase):
         self.check()
         with self.assertRaises(acknowledgements.Problem):
             self.check({"license": acknowledgements.MIT, "sources": ["GRDB", "Sources"]})
+
+
+def runtime_text(runtime, title):
+    """The text of one of a runtime's notices, as Linux's list has it."""
+    spec = next(spec for spec in acknowledgements.LINUX_RUNTIMES if spec["name"] == runtime)
+    text = next(text for text in spec["texts"] if text["title"] == title)
+    return spec, text, acknowledgements.extra_text(runtime, dict(text, why=""), [], True)["text"]
+
+
+class LicensePartsTests(unittest.TestCase):
+    def names(self, runtime):
+        """The Debian names of the licenses a runtime's notices give, in order, once each."""
+        listed = acknowledgements.runtimes(acknowledgements.LINUX_RUNTIMES, [], True)
+        package = next(spec for spec in listed if spec["name"] == runtime)
+        spec = next(spec for spec in acknowledgements.LINUX_RUNTIMES if spec["name"] == runtime)
+        names = []
+        for notice in package["notices"]:
+            names += [name for name in acknowledgements.license_of_notice(package, spec, notice) if name not in names]
+        return names
+
+    def test_names_every_license_of_swifts_and_icus_texts(self):
+        """Each license in swift-foundation's NOTICE.txt and ICU's LICENSE, but those of code ICU's library
+        hasn't."""
+        self.assertEqual(
+            self.names("Swift"),
+            [
+                "Apache-2.0 with Swift exception",
+                "Apache-2.0",
+                "BSD-2-clause",
+                "Expat",
+                "BSD-3-clause",
+                "Apache-2.0 with LLVM exception",
+            ],
+        )
+        self.assertEqual(
+            self.names("ICU"), ["Unicode-3.0", "ICU", "BSD-3-clause", "NAIST-2003", "BSD-2-clause", "public-domain"]
+        )
+
+    def test_stops_at_a_part_it_doesnt_know(self):
+        """A part no spec matches, such as one a new ICU adds, stops the script, as does one two match."""
+        spec, text, words = runtime_text("ICU", "LICENSE")
+        added = words + "\n" + "-" * 70 + "\n\nA New Library\n\nCopyright (c) 2026 Someone Else\n"
+        with self.assertRaises(acknowledgements.Problem):
+            acknowledgements.license_parts(added, text["parts"], "ICU's LICENSE")
+        twice = text["parts"] + [{"part": r"^Google double-conversion$", "licenses": []}]
+        with self.assertRaises(acknowledgements.Problem):
+            acknowledgements.license_parts(words, twice, "ICU's LICENSE")
+
+    def test_stops_at_a_part_without_its_licenses_words(self):
+        """A part whose words are no longer those of a license its spec gives it."""
+        spec, text, words = runtime_text("ICU", "LICENSE")
+        acknowledgements.license_parts(words, text["parts"], "ICU's LICENSE")
+        lao = words.index("Lao Word Break Dictionary Data")
+        changed = words[:lao] + words[lao:].replace("Redistribution and use", "Use", 1)
+        with self.assertRaises(acknowledgements.Problem):
+            acknowledgements.license_parts(changed, text["parts"], "ICU's LICENSE")
+        spec, text, words = runtime_text("Swift", "swift-foundation's NOTICE.txt")
+        acknowledgements.license_parts(words, text["parts"], "swift-foundation's NOTICE.txt")
+        with self.assertRaises(acknowledgements.Problem):
+            acknowledgements.license_parts(
+                words.replace("Permission is hereby granted", "Permission is given"), text["parts"], "NOTICE.txt"
+            )
+
+    def test_stops_at_a_part_thats_gone(self):
+        """A spec no part matches, such as the time zones' once a new ICU drops them."""
+        spec, text, words = runtime_text("ICU", "LICENSE")
+        start = words.index("Time Zone Database")
+        end = words.index("Google double-conversion")
+        with self.assertRaises(acknowledgements.Problem):
+            acknowledgements.license_parts(words[:start] + words[end:], text["parts"], "ICU's LICENSE")
+
+
+class AppsTests(unittest.TestCase):
+    def test_xkcp_is_only_where_cryptokit_isnt(self):
+        """swift-crypto's XKCP is in Windows' and Linux's lists, and nghttp2's table in all three."""
+        crypto = acknowledgements.PACKAGES["swift-crypto"]
+        http2 = acknowledgements.PACKAGES["swift-nio-http2"]
+        self.assertNotIn(acknowledgements.XKCP, acknowledgements.copied_parts(crypto, "mac"))
+        for app in ("windows", "linux"):
+            self.assertEqual(
+                acknowledgements.copied_parts(crypto, app), [acknowledgements.XKCP, acknowledgements.BRG_ENDIAN]
+            )
+        for app in acknowledgements.APPS:
+            self.assertEqual(acknowledgements.copied_parts(http2, app), [acknowledgements.NGHTTP2])
+
+    def test_windows_swift_has_the_same_texts_as_linuxs(self):
+        """Windows' Swift runtime carries uuid.c and LLVM's code as Linux's does, each at its own version."""
+        windows = next(spec for spec in acknowledgements.RUNTIMES if spec["name"] == "Swift")
+        linux = next(spec for spec in acknowledgements.LINUX_RUNTIMES if spec["name"] == "Swift")
+        self.assertEqual([text["title"] for text in windows["texts"]], [text["title"] for text in linux["texts"]])
+        for text in windows["texts"]:
+            self.assertIn(acknowledgements.WINDOWS_SWIFT, text["file"])
+
+
+class SystemTests(unittest.TestCase):
+    def test_names_each_library_once_with_its_license(self):
+        """Each library has a name, a license and its files, and no file is named twice."""
+        files = []
+        for library in acknowledgements.LINUX_SYSTEM["libraries"]:
+            with self.subTest(library.get("name")):
+                self.assertTrue(library["name"] and library["license"] and library["files"])
+                files += library["files"]
+        self.assertEqual(len(files), len(set(files)))
+        names = [library["name"].lower() for library in acknowledgements.LINUX_SYSTEM["libraries"]]
+        self.assertEqual(names, sorted(names, key=lambda name: name.removeprefix("the ")))
 
 
 if __name__ == "__main__":
