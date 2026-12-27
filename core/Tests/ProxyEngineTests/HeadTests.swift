@@ -1295,6 +1295,27 @@ import Testing
             #expect(harness.log.events.compactMap(\.failure).isEmpty)
         }
     }
+
+    @Test func endsARequestReqlySendsAtTheHeadOfAResponseARuleGivesAStatusThatHasNoBody() async throws {
+        // The server's body, which the exchange records none of, may be long, or never end, as a download or a
+        // stream of events does. The exchange ends with the head, and Reqly lets go of the server, as on the way
+        // to an app.
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(Rule(name: "Empty", match: RequestMatch(path: "/endless"), action: .rewrite([.setStatus(204)]))))
+            let id = UUID().uuidString
+            let url = try #require(URL(string: "\(harness.originURL)/endless?id=\(id)&every=20&piece=1000"))
+            let ids = harness.proxy.send(OutgoingRequest(method: "GET", url: url))
+            let events = try await harness.log.wait {
+                $0.contains { if case .connectionClosed(ids.connection, _) = $0 { true } else { false } }
+            }
+            #expect(events.compactMap(\.responseHead).map(\.status) == [204])
+            #expect(events.contains { $0.isResponseEnd })
+            #expect(events.compactMap(\.responseData).isEmpty)
+            #expect(events.compactMap(\.failure).isEmpty)
+            try await waitUntil { endlessResponsesClosed.withLock { $0[id] } != nil }
+        }
+    }
 }
 
 /// The checks of responses from the server that send hundreds of requests, or megabytes, which go one at a time:

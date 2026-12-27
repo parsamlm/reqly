@@ -537,6 +537,13 @@ final class SentRequestHandler: ChannelInboundHandler {
                 }
             }
             sent.engine.emit(.responseHead(sent.exchange, ResponseHead(head), at: Date()))
+            if !hasBody, serverSendsBody {
+                // The exchange records none of the server's body, which may be long, or never end, so it ends
+                // with the head, and Reqly lets go of the server, as on the way to an app.
+                hasEnded = true
+                sent.finish()
+                context.close(promise: nil)
+            }
         case .body(let buffer):
             if held != nil {
                 held?.body.append(contentsOf: buffer.readableBytesView)
