@@ -639,7 +639,9 @@ public enum CrashReports {
     }
 
     /// Swift's report at `url`, without its captured memory and its threads' registers, or `nil`
-    /// when it can't be read.
+    /// when it can't be read. On one line, as Swift writes it, so it's always smaller than what
+    /// Swift wrote, and fits in the room the file it replaces frees on a full disk: laid out, it
+    /// takes more.
     private static func withoutMemory(_ url: URL) -> Data? {
         guard let data = try? Data(contentsOf: url),
             var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -650,8 +652,7 @@ public enum CrashReports {
             thread["registers"] = nil
             return thread
         }
-        return try? JSONSerialization.data(
-            withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        return try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
     }
 
     /// Writes `data` over the file at `url`, never through a link, emptying it first, which frees

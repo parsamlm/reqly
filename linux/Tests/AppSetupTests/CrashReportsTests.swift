@@ -356,6 +356,46 @@ import Testing
         #expect(Self.names(in: folder).isEmpty)
     }
 
+    /// On a full disk, where each file has only the room it frees as it's emptied, both of a
+    /// crash's files are still kept, as each is smaller than what it replaces: Swift's report
+    /// without the memory it captured, and the run's file with only its header and the issue's
+    /// lines.
+    @Test func keepsBothFilesOnAFullDisk() throws {
+        for name in ["glib", "core"] {
+            let folder = try scratchFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let left = try Self.copy(name, to: folder)
+            // The room each file frees, by its name.
+            var room: [String: Int] = [:]
+            for file in [left.run, left.report] {
+                room[file.lastPathComponent] = try #require(
+                    try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int)
+            }
+            let run = try #require(CrashReports.readRun(left.run))
+            let file = try #require(CrashReports.ReportFile(name: left.report.lastPathComponent, in: folder))
+            let crash = CrashReports.Found(
+                run: run, report: (file, try #require(file.report)),
+                lines: CrashReports.LogLines(run.log, process: run.process), date: file.time)
+            var refused: [String] = []
+            let kept = CrashReports.keep(crash, in: folder, yours: Self.yours) { fd, data in
+                let path = (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/fd/\(fd)")) ?? ""
+                let file = URL(filePath: path).lastPathComponent
+                guard let free = room[file], data.count <= free else {
+                    refused.append("\(data.count) bytes for \(file), with room for \(room[file] ?? 0)")
+                    return false
+                }
+                return CrashReports.writeAll(fd, data)
+            }
+            #expect(refused.isEmpty, "\(name): \(refused)")
+            let stem = "Crash-\(CrashReports.stamp(left.crashed))"
+            #expect(Self.names(in: folder) == ["\(stem).json", "\(stem).txt"], "\(name)")
+            #expect(kept == folder.appending(path: "\(stem).json"), "\(name)")
+            let report = try #require(
+                try JSONSerialization.jsonObject(with: Data(contentsOf: kept)) as? [String: Any])
+            #expect(report["threads"] != nil && report["capturedMemory"] == nil, "\(name)")
+        }
+    }
+
     /// The 5 newest crashes' files are kept, to attach later.
     @Test func keepsTheNewestFive() throws {
         let folder = try scratchFolder()
