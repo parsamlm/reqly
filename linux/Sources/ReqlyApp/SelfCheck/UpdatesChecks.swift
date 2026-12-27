@@ -349,7 +349,8 @@ extension SelfCheck {
     /// Check for Updates…, where this copy checks, in a window too short to show Updates as
     /// Settings opens: Settings on General, with the keyboard's focus on this copy's version row,
     /// in view, and screen readers hear what the check found. The stand-in holds its answer until
-    /// the reader has read Settings, as GTK tells it of an element only once it has.
+    /// the reader has read Settings, as GTK tells it of an element only once it has. Then a new
+    /// version's notification and the panel's update entry, each with the focus on the row too.
     private func checkCheckForUpdates(
         _ own: UpdatesModel, group: UpdatesGroup, settings: SettingsDialog, feed: FeedStandIn
     ) async throws {
@@ -398,6 +399,36 @@ extension SelfCheck {
         note(
             "Check for Updates…, 490 pixels tall: Settings on General, the focus on the version row, in view, and "
                 + "“\(found)” heard")
+
+        // The notification's Show and the panel's entry, there only to show the update, give the
+        // row the focus too, from Settings closed on another page, and check nothing.
+        let tray = try present(app.tray, "Reqly has no notification area icon")
+        let entry = try present(tray.update, "the panel has no update entry")
+        let ways: [(name: String, show: @MainActor () -> Void)] = [
+            ("the notification's Show", { self.activate("show-updates") }),
+            ("the panel's \(entry.words)", { tray.update?.choose() }),
+        ]
+        for way in ways {
+            adw_preferences_dialog_set_visible_page_name(cast(settings.dialog), "https")
+            adw_dialog_close(cast(settings.dialog))
+            try await until("Settings to close") { !settings.isShowing }
+            let checked = own.fetches
+            way.show()
+            try await until("\(way.name) to open Settings") { settings.isShowing }
+            let page = string(adw_preferences_dialog_get_visible_page_name(cast(settings.dialog))) ?? ""
+            try require(page == "general", "\(way.name) opened Settings on \(page)")
+            let root = try present(gtk_widget_get_root(settings.dialog), "Settings has no window")
+            try await until("the focus on this copy's version row after \(way.name)", seconds: 5) {
+                gtk_root_get_focus(root) == group.versionRow
+            }
+            try require(
+                isInView(group.versionRow, in: scroller),
+                "after \(way.name), in a window \(gtk_widget_get_height(window.window)) pixels tall, the version row "
+                    + "is out of view")
+            await settle()
+            try require(own.fetches == checked && !own.isChecking, "\(way.name) checked for updates")
+        }
+        note("\(ways.map(\.name).joined(separator: " and ")): the focus on the version row, in view, and no check")
     }
 
     /// A newer version installed under this copy, read as Settings opens, then removed under it,

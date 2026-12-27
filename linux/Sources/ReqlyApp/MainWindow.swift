@@ -1312,6 +1312,13 @@ final class MainWindow {
         }
     }
 
+    /// Settings on General, with the keyboard's focus on Updates' version row, as a new version's
+    /// notification and the panel's update entry show it: see ``UpdatesGroup/focusVersion()``.
+    func showUpdates() {
+        showGeneralSettings()
+        settings?.updatesGroup?.focusVersion()
+    }
+
     /// Set Up HTTPS…, over the window.
     func showSetUp() {
         let setUp = setUp ?? makeSetUp()

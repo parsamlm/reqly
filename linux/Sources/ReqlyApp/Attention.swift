@@ -295,7 +295,7 @@ extension App {
         case .paused(let id, _, _): window.showPaused(id, closing: dialog)
         case .deviceWaiting: window.reviewWaitingDevice(fromDesktop: fromDesktop)
         case .stillRunning: break
-        case .updateOut: window.showGeneralSettings()
+        case .updateOut: window.showUpdates()
         }
     }
 
@@ -385,9 +385,10 @@ extension App {
 
     /// The notifications' actions: `app.show-paused`, with the request's ID, `app.review-device`,
     /// with the device's, `app.show-live`, the one-time notice's, which brings the live window
-    /// back, and `app.show-updates`, a new version's, which shows Settings › General over it. A
-    /// click on a notification comes from the desktop, so none of them waits for a dialog, as the
-    /// main menu's shortcuts do, and the display keeps what the desktop gave for it.
+    /// back, and `app.show-updates`, a new version's, which shows Settings › General over it, with
+    /// the focus on Updates' version row. A click on a notification comes from the desktop, so none
+    /// of them waits for a dialog, as the main menu's shortcuts do, and the display keeps what the
+    /// desktop gave for it.
     private func addAttentionActions() {
         let addAction: (String, String, @escaping @MainActor (OpaquePointer) -> Void) -> Void = { name, type, body in
             let variantType = g_variant_type_new(type)
@@ -419,7 +420,7 @@ extension App {
         g_action_map_add_action(cast(application), cast(showLive))
         g_object_unref(raw(showLive))
         let showUpdates = g_simple_action_new("show-updates", nil)!
-        connect(showUpdates, "activate") { [weak self] in self?.presentLive(fromDesktop: true)?.showGeneralSettings() }
+        connect(showUpdates, "activate") { [weak self] in self?.presentLive(fromDesktop: true)?.showUpdates() }
         g_action_map_add_action(cast(application), cast(showUpdates))
         g_object_unref(raw(showUpdates))
     }

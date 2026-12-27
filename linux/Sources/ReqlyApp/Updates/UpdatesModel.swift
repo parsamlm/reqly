@@ -457,7 +457,7 @@ final class UpdatesModel {
 extension App {
     /// Starts the update check: a new version is said once, by a notification, and shows in the
     /// panel's menu while it's out, or once it's installed, where choosing it opens Settings on
-    /// General.
+    /// General, with the focus on Updates' version row.
     func followUpdates() {
         let updates = model.updates
         updates.onNewVersion = { [weak self] version, source in self?.sayUpdateIsOut(version, source: source) }
@@ -479,7 +479,7 @@ extension App {
     /// The panel's menu's update entry, with `words`, or none.
     func showUpdateInTray(_ words: String?) {
         tray?.update = words.map { words in
-            (words, { @MainActor [weak self] in self?.presentLive(fromDesktop: true)?.showGeneralSettings() })
+            (words, { @MainActor [weak self] in self?.presentLive(fromDesktop: true)?.showUpdates() })
         }
     }
 }
