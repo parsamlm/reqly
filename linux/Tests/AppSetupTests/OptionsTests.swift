@@ -167,7 +167,7 @@ import Testing
     }
 
     /// The update check's feed, which alone doesn't make a test run, and the stand-ins for apt's
-    /// sources and dpkg's record, and the trust for a feed on this computer, which do.
+    /// sources and dpkg's database, and the trust for a feed on this computer, which do.
     @Test func takesTheUpdateChecksStandIns() throws {
         let feed = try Options(["--updates-feed", "https://127.0.0.1:8443/dists/stable/main/binary-amd64/Packages"])
         #expect(feed.updatesFeed == "https://127.0.0.1:8443/dists/stable/main/binary-amd64/Packages")
@@ -181,11 +181,13 @@ import Testing
         #expect(trusted.updatesTrust == "/t/Authority.pem" && trusted.isTestRun)
         #expect(try Options(["--updates-feed", "https://localhost/P", "--updates-trust", "/t/a.pem"]).isTestRun)
         #expect(try Options(["--updates-trust", "/t/a.pem", "--updates-feed", "https://[::1]:1/P"]).isTestRun)
-        let standIns = try Options(["--apt-sources-stand-in", "/t/apt", "--dpkg-status-stand-in", "/t/status"])
-        #expect(standIns.aptSourcesStandIn == "/t/apt" && standIns.dpkgStatusStandIn == "/t/status")
+        let standIns = try Options(["--apt-sources-stand-in", "/t/apt", "--dpkg-database-stand-in", "/t/dpkg"])
+        #expect(standIns.aptSourcesStandIn == "/t/apt" && standIns.dpkgDatabaseStandIn == "/t/dpkg")
         #expect(standIns.isTestRun)
         #expect(try Options(["--apt-sources-stand-in", "/t/apt"]).isTestRun)
-        #expect(try Options(["--dpkg-status-stand-in", "/t/status"]).isTestRun)
+        #expect(try Options(["--dpkg-database-stand-in", "/t/dpkg"]).isTestRun)
+        #expect(try Options([]).dpkgDatabaseStandIn == nil)
+        #expect(throws: Options.UsageError.self) { try Options(["--dpkg-status-stand-in", "/t/status"]) }
         #expect(try Options(["--checks-for-updates", "yes"]).checksForUpdates == true)
         #expect(try Options([]).checksForUpdates == nil)
 
@@ -214,7 +216,7 @@ import Testing
         let forTestRuns = Options.help.components(separatedBy: "For test runs")[1]
         let options = [
             "--updates-feed <file or address>", "--updates-trust <file>", "--apt-sources-stand-in <folder>",
-            "--dpkg-status-stand-in <file>", "--checks-for-updates yes|no",
+            "--dpkg-database-stand-in <folder>", "--checks-for-updates yes|no",
         ]
         for option in options {
             #expect(forTestRuns.contains(option), "--help lacks \(option)")

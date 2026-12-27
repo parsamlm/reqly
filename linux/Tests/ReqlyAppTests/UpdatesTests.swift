@@ -31,9 +31,10 @@ import Testing
         #expect(named.feed == URL(filePath: "/srv/repo/Packages") && named.namesFeed)
         let address = "https://127.0.0.1:8443/Packages"
         #expect(try setup(["--updates-feed", address]).feed.absoluteString == address)
-        let standIns = try setup(["--apt-sources-stand-in", "/t/apt", "--dpkg-status-stand-in", "/t/status"])
-        #expect(standIns.sourcesFolder == "/t/apt" && standIns.statusFile == "/t/status")
-        #expect(try setup().sourcesFolder == "/etc/apt" && setup().statusFile == "/var/lib/dpkg/status")
+        let standIns = try setup(["--apt-sources-stand-in", "/t/apt", "--dpkg-database-stand-in", "/t/dpkg"])
+        #expect(standIns.sourcesFolder == "/t/apt" && standIns.dpkgQuery == DpkgQuery(database: "/t/dpkg"))
+        // dpkg's own database, which dpkg-query knows, from the system's dpkg-query.
+        #expect(try setup().sourcesFolder == "/etc/apt" && setup().dpkgQuery == DpkgQuery())
         #expect(try setup().programLink == "/proc/self/exe")
     }
 
@@ -118,9 +119,12 @@ import Testing
     }
 
     /// A checker of a package's build of 1.0.0 that checks by itself, at times the test sets, of a
-    /// list in a file, or at `feed`, with stand-ins in `folder` for apt's sources, dpkg's record
-    /// and the link that says whether the program was replaced, which starts as the program's own.
-    func checker(in folder: URL, feed: FeedStandIn? = nil) throws -> (UpdatesModel, UpdatesStandInSettings) {
+    /// list in a file, or at `feed`, with stand-ins in `folder` for apt's sources, dpkg's database,
+    /// `dpkg`, and the link that says whether the program was replaced, which starts as the
+    /// program's own; and the system's dpkg-query, or the one in `tools`, a stand-in's folder.
+    func checker(
+        in folder: URL, feed: FeedStandIn? = nil, tools: String? = nil
+    ) throws -> (UpdatesModel, UpdatesStandInSettings) {
         let given =
             feed.map { ["--updates-feed", $0.address().absoluteString, "--updates-trust", $0.authorityFile] }
             ?? ["--updates-feed", folder.appending(path: "Packages").path]
@@ -128,7 +132,12 @@ import Testing
         // A package's build's, which --updates-trust would make a test run's.
         setup.isTestRun = false
         setup.sourcesFolder = folder.appending(path: "apt").path
-        setup.statusFile = folder.appending(path: "status").path
+        let database = folder.appending(path: "dpkg")
+        try FileManager.default.createDirectory(at: database, withIntermediateDirectories: true)
+        setup.dpkgQuery.database = database.path
+        if let tools {
+            setup.dpkgQuery.path = tools
+        }
         setup.programLink = folder.appending(path: "exe").path
         try FileManager.default.createSymbolicLink(
             atPath: setup.programLink, withDestinationPath: "/usr/lib/reqly/reqly")
@@ -309,10 +318,10 @@ import Testing
             "with the checks after the first failing, checks at \(checks)")
     }
 
-    /// A newer version apt installs under this copy while a check waits for its answer: dpkg's
-    /// record is read again once the answer comes, so the version is never said, by a notification
-    /// or as available, nor offered with an apt upgrade that would do nothing: it's installed.
-    @Test func readsTheRecordAgainOnceTheAnswerComes() async throws {
+    /// A newer version apt installs under this copy while a check waits for its answer: dpkg-query
+    /// is asked again once the answer comes, so the version is never said, by a notification or as
+    /// available, nor offered with an apt upgrade that would do nothing: it's installed.
+    @Test func asksDpkgAgainOnceTheAnswerComes() async throws {
         let folder = try scratchFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let feed = try await FeedStandIn.start(
@@ -327,8 +336,7 @@ import Testing
         feed.holds = true
         let checking = Task { await updates.checkIfDue() }
         try await until("the check's request") { !feed.requests.isEmpty }
-        let record = Data("Package: reqly\nStatus: install ok installed\nVersion: 1.1.0-1\n".utf8)
-        try record.write(to: folder.appending(path: "status"))
+        try SelfCheck.writeRecord("install ok installed", "1.1.0-1", in: folder.appending(path: "dpkg"))
         try FileManager.default.removeItem(atPath: updates.setup.programLink)
         try FileManager.default.createSymbolicLink(
             atPath: updates.setup.programLink, withDestinationPath: "/usr/lib/reqly/reqly (deleted)")
@@ -372,16 +380,15 @@ import Testing
         #expect(store.settings.notifiedUpdate == "1.1.0", "Check Now didn't note 1.1.0 as said")
     }
 
-    /// A newer version installed under this copy, as dpkg's record says once the program has been
-    /// replaced, and gone again, as after a removal or a downgrade under the same copy: the record
-    /// is read each time, and checking by itself stops and comes back with it.
-    @Test func followsTheVersionInstalledUnderThisCopy() throws {
+    /// A newer version installed under this copy, as dpkg-query says once the program has been
+    /// replaced, and gone again, as after a removal or a downgrade under the same copy: dpkg-query
+    /// is asked each time, and checking by itself stops and comes back with it.
+    @Test func followsTheVersionInstalledUnderThisCopy() async throws {
         let folder = try scratchFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let (updates, store) = try checker(in: folder)
-        let record = folder.appending(path: "status")
         func install(_ status: String, _ version: String) throws {
-            try Data("Package: reqly\nStatus: \(status)\nVersion: \(version)\n".utf8).write(to: record)
+            try SelfCheck.writeRecord(status, version, in: folder.appending(path: "dpkg"))
         }
         let clock = Date(timeIntervalSince1970: 1_800_000_000)
         updates.now = { clock }
@@ -393,12 +400,12 @@ import Testing
         #expect(updates.isScheduled)
 
         try install("install ok installed", "1.1.0-1")
-        updates.refresh()
+        await updates.refresh()
         #expect(updates.installed == nil, "found 1.1.0 with the program still there")
         try FileManager.default.removeItem(atPath: updates.setup.programLink)
         try FileManager.default.createSymbolicLink(
             atPath: updates.setup.programLink, withDestinationPath: "/usr/lib/reqly/reqly (deleted)")
-        updates.refresh()
+        await updates.refresh()
         #expect(updates.installed?.appVersion == "1.1.0" && !updates.canCheck)
         #expect(updates.words == "Reqly 1.1.0 is installed. Quit Reqly and open it again to use it.")
         #expect(updates.trayWords == "Reqly 1.1.0 Is Installed…")
@@ -406,23 +413,160 @@ import Testing
 
         // Removed, its settings kept.
         try install("deinstall ok config-files", "1.1.0-1")
-        updates.refresh()
+        await updates.refresh()
         #expect(updates.installed == nil && updates.canCheck && updates.trayWords == nil)
         #expect(updates.words == UpdateWords.lastChecked(clock - 3_600))
         #expect(updates.isScheduled, "it doesn't wait to check again, with 1.1.0 gone")
 
         // Installed again, then a newer one, then put back to this copy's own version.
         try install("install ok installed", "1.1.0-1")
-        updates.refresh()
+        await updates.refresh()
         #expect(updates.installed?.appVersion == "1.1.0")
         try install("install ok installed", "1.2.0-1")
-        updates.refresh()
+        await updates.refresh()
         #expect(updates.installed?.appVersion == "1.2.0")
         try install("install ok installed", "1.0.0-1")
-        updates.refresh()
+        await updates.refresh()
         #expect(updates.installed == nil && updates.isScheduled)
         updates.stop()
         #expect(!updates.isScheduled)
+    }
+
+    /// The link that stands in for /proc/self/exe, as once apt has replaced the program.
+    func replaceProgram(of updates: UpdatesModel) throws {
+        try FileManager.default.removeItem(atPath: updates.setup.programLink)
+        try FileManager.default.createSymbolicLink(
+            atPath: updates.setup.programLink, withDestinationPath: "/usr/lib/reqly/reqly (deleted)")
+    }
+
+    /// A stand-in for dpkg-query that notes it has started in `started`, waits until `go` is
+    /// there, then answers `answer`; or, once `started` is there already, answers `later` at once.
+    func heldUpDpkgQuery(
+        in folder: URL, started: URL, go: URL, answer: String, later: String? = nil
+    ) throws -> String {
+        let held = """
+            : > '\(started.path)'
+            while [ ! -e '\(go.path)' ]; do /bin/sleep 0.05; done
+            printf '\(answer)\\n'
+            """
+        guard let later else { return try standInDpkgQuery(held, in: folder) }
+        return try standInDpkgQuery(
+            "if [ -e '\(started.path)' ]; then printf '\(later)\\n'; exit; fi\n\(held)", in: folder)
+    }
+
+    /// dpkg-query, which reads dpkg's database of a few MB, runs only once the link says the
+    /// program was replaced, as it seldom is: a stand-in notes each time it runs.
+    @Test func asksDpkgQueryOnlyOnceTheProgramWasReplaced() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let runs = folder.appending(path: "runs")
+        let tools = try standInDpkgQuery("echo ran >> '\(runs.path)'\nprintf 'installed\\t1.1.0-1\\n'", in: folder)
+        let (updates, store) = try checker(in: folder, tools: tools)
+        // The checker holds its settings unowned, as the app's holds its model.
+        defer { withExtendedLifetime(store) {} }
+        await updates.refresh()
+        #expect(!FileManager.default.fileExists(atPath: runs.path), "dpkg-query ran with the program still there")
+        #expect(updates.installed == nil)
+        try replaceProgram(of: updates)
+        await updates.refresh()
+        #expect(try String(contentsOf: runs, encoding: .utf8) == "ran\n")
+        #expect(updates.installed?.appVersion == "1.1.0")
+    }
+
+    /// While dpkg-query runs, held up until the test lets it answer, the main thread goes on: this
+    /// test, on it, sees it start and lets it answer. Were the model to wait for it there, the test
+    /// couldn't until dpkg-query had run to its time limit, which stops it with no answer.
+    @Test func goesOnWhileDpkgQueryRuns() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let started = folder.appending(path: "started")
+        let go = folder.appending(path: "go")
+        let tools = try heldUpDpkgQuery(in: folder, started: started, go: go, answer: "installed\\t1.1.0-1")
+        let (updates, store) = try checker(in: folder, tools: tools)
+        // The checker holds its settings unowned, as the app's holds its model.
+        defer { withExtendedLifetime(store) {} }
+        try replaceProgram(of: updates)
+        var changes = 0
+        updates.onChange = { changes += 1 }
+        let refreshing = Task { await updates.refresh() }
+        try await until("dpkg-query to start") { FileManager.default.fileExists(atPath: started.path) }
+        #expect(updates.installed == nil && changes == 0)
+        try Data().write(to: go)
+        await refreshing.value
+        #expect(updates.installed?.appVersion == "1.1.0" && changes == 1, "it found \(updates.words)")
+    }
+
+    /// Two checks at once, as Check Now while a check waits for dpkg-query before it fetches: the
+    /// second waits for the first, and the list is fetched once.
+    @Test func checksOnceAtATime() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("Package: reqly\nVersion: 1.1.0-1\n".utf8).write(to: folder.appending(path: "Packages"))
+        let started = folder.appending(path: "started")
+        let go = folder.appending(path: "go")
+        let tools = try heldUpDpkgQuery(in: folder, started: started, go: go, answer: "installed\\t1.0.0-1")
+        let (updates, store) = try checker(in: folder, tools: tools)
+        // The checker holds its settings unowned, as the app's holds its model.
+        defer { withExtendedLifetime(store) {} }
+        try replaceProgram(of: updates)
+        let first = Task { await updates.check() }
+        try await until("the first check's dpkg-query") { FileManager.default.fileExists(atPath: started.path) }
+        let second = Task { await updates.check() }
+        try await Task.sleep(for: .milliseconds(200))
+        try Data().write(to: go)
+        await first.value
+        await second.value
+        #expect(updates.fetches == 1, "two checks at once fetched the list \(updates.fetches) times")
+        #expect(updates.available?.appVersion == "1.1.0" && updates.installed == nil)
+    }
+
+    /// Two asking at once, as Settings opening while a check asks: the answer to the later one
+    /// stands, though the earlier one's comes after it, as after a removal between them. Then an
+    /// answer that comes once Reqly has stopped checking, which changes nothing.
+    @Test func takesTheLaterAnswer() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let started = folder.appending(path: "started")
+        let go = folder.appending(path: "go")
+        let tools = try heldUpDpkgQuery(
+            in: folder, started: started, go: go, answer: "installed\\t1.1.0-1", later: "config-files\\t1.1.0-1")
+        let (updates, store) = try checker(in: folder, tools: tools)
+        // The checker holds its settings unowned, as the app's holds its model.
+        defer { withExtendedLifetime(store) {} }
+        try replaceProgram(of: updates)
+        let earlier = Task { await updates.refresh() }
+        try await until("the earlier dpkg-query") { FileManager.default.fileExists(atPath: started.path) }
+        await updates.refresh()
+        #expect(updates.installed == nil)
+        try Data().write(to: go)
+        await earlier.value
+        #expect(updates.installed == nil, "the earlier answer, which came last, stood: \(updates.words)")
+
+        try FileManager.default.removeItem(at: started)
+        try FileManager.default.removeItem(at: go)
+        let stopped = Task { await updates.refresh() }
+        try await until("dpkg-query to start again") { FileManager.default.fileExists(atPath: started.path) }
+        updates.stop()
+        try Data().write(to: go)
+        await stopped.value
+        #expect(updates.installed == nil, "an answer after Reqly stopped checking stood: \(updates.words)")
+    }
+
+    /// No dpkg-query, twice: no newer version, and the reason is noted once, so the log says it
+    /// once.
+    @Test func notesEachFailureOnce() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let empty = folder.appending(path: "empty")
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        let (updates, store) = try checker(in: folder, tools: empty.path)
+        // The checker holds its settings unowned, as the app's holds its model.
+        defer { withExtendedLifetime(store) {} }
+        try replaceProgram(of: updates)
+        await updates.refresh()
+        await updates.refresh()
+        #expect(updates.installed == nil && updates.canCheck)
+        #expect(updates.queryFailures == [.missing(path: empty.path)])
     }
 
     /// The words, as the plan has them, and the notification's.
