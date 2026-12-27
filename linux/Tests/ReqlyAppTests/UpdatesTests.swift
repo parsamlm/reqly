@@ -267,6 +267,38 @@ import Testing
         }
     }
 
+    /// A newer version apt installs under this copy while a check waits for its answer: dpkg's
+    /// record is read again once the answer comes, so the version is never said, by a notification
+    /// or as available, nor offered with an apt upgrade that would do nothing: it's installed.
+    @Test func readsTheRecordAgainOnceTheAnswerComes() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let feed = try await FeedStandIn.start(
+            answer: .answer(status: 200, body: "Package: reqly\nVersion: 1.1.0-1\n"), folder: folder)
+        let (updates, store) = try checker(in: folder, feed: feed)
+        var said: [String] = []
+        updates.onNewVersion = { version, _ in said.append(version.appVersion) }
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        updates.now = { clock }
+        updates.start(waits: false)
+        clock += 31
+        feed.holds = true
+        let checking = Task { await updates.checkIfDue() }
+        try await until("the check's request") { !feed.requests.isEmpty }
+        let record = Data("Package: reqly\nStatus: install ok installed\nVersion: 1.1.0-1\n".utf8)
+        try record.write(to: folder.appending(path: "status"))
+        try FileManager.default.removeItem(atPath: updates.setup.programLink)
+        try FileManager.default.createSymbolicLink(
+            atPath: updates.setup.programLink, withDestinationPath: "/usr/lib/reqly/reqly (deleted)")
+        feed.holds = false
+        #expect(await checking.value)
+        await feed.stop()
+        #expect(said.isEmpty && store.settings.notifiedUpdate == nil, "with 1.1.0 installed meanwhile, it said \(said)")
+        #expect(updates.installed?.appVersion == "1.1.0" && updates.available == nil)
+        #expect(updates.words == "Reqly 1.1.0 is installed. Quit Reqly and open it again to use it.")
+        #expect(updates.trayWords == "Reqly 1.1.0 Is Installed…")
+    }
+
     /// What a check found stays until a later one that reaches the list says otherwise: one that
     /// fails, as apt.reqly.net answers 503 or can't be reached, keeps the version found, and says
     /// it before the failure, so Settings' rows under it, which say what installs it, still name

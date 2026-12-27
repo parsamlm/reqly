@@ -249,7 +249,7 @@ extension SelfCheck {
 
         try await checkCheckNow(own, group: group, settings: settings, feed: feed, sources: sources)
         try await checkInstalledAsSettingsOpens(
-            group: group, settings: settings, tray: tray, record: record, link: link)
+            group: group, settings: settings, tray: tray, record: record, link: link, feed: feed)
 
         // The switch, saved, stops checking by itself, and starts it again.
         own.start()
@@ -283,18 +283,23 @@ extension SelfCheck {
     }
 
     /// Check Now from the keyboard, with Settings showing: its row says Checking…, then what the
-    /// check found, and the focus, which GTK gave to nothing as the button turned insensitive,
-    /// comes back to it, as screen readers hear the words.
+    /// check found, and the focus, which GTK gave to nothing as the button turned insensitive
+    /// while the check ran, comes back to it, as screen readers hear the words. Then Copy, which
+    /// says “Copied”.
     private func checkCheckNow(
         _ own: UpdatesModel, group: UpdatesGroup, settings: SettingsDialog, feed: FeedStandIn, sources: URL
     ) async throws {
         try writeSource(.on, in: sources)
         feed.answer = .answer(status: 200, body: Self.list(["1.0.0-1", "1.3.0-1"]))
         var seen: [String] = []
+        var clickableWhileChecking = false
         let watching = model.observe { [weak self] in
             guard let self else { return }
             let words = subtitle(group.versionRow)
             if seen.last != words { seen.append(words) }
+            if own.isChecking, gtk_widget_get_sensitive(group.checkNow) != 0 {
+                clickableWhileChecking = true
+            }
         }
         defer { model.stopObserving(watching) }
         let root = try present(gtk_widget_get_root(settings.dialog), "Settings has no window")
@@ -317,12 +322,28 @@ extension SelfCheck {
         try require(
             seen.contains(UpdateWords.checking) && seen.last == found && subtitle(group.versionRow) == found,
             "as Check Now checked, the row said \(seen)")
+        try require(!clickableWhileChecking, "Check Now could be clicked while its check ran")
         try require(isVisible(group.systemRow), "with the source on, Settings doesn't say the system's updates do")
         let focus = gtk_root_get_focus(root).map { typeName(raw($0)) } ?? "nothing"
         try require(gtk_root_get_focus(root) == group.checkNow, "after Check Now, the focus is on \(focus)")
         let said = heard.compactMap(\.detail)
         try require(said.contains(found), "screen readers heard \(said), not “\(found)”")
-        note("Check Now: “\(seen.joined(separator: "”, “"))”, the focus back on it, and “\(found)” heard")
+
+        // Copy, which says so in a toast of its own, which screen readers hear.
+        let toasts = { self.allWidgets(under: settings.dialog).filter { typeName(raw($0)) == "AdwToastWidget" } }
+        let before = Set(toasts())
+        if let display = gdk_display_get_default() {
+            gdk_clipboard_set_text(gdk_display_get_clipboard(display), "Not copied yet")
+        }
+        // A button clicks a moment after it's activated, as with Space.
+        gtk_widget_activate(group.copyButton)
+        try await until("Copy to copy the commands", seconds: 5) { self.clipboardText() == UpdateWords.command }
+        try await until("Copy to say “Copied”", seconds: 5) {
+            toasts().contains { !before.contains($0) && self.toastWords(in: $0).contains("Copied") }
+        }
+        note(
+            "Check Now: “\(seen.joined(separator: "”, “"))”, insensitive while it checked, the focus back on it, and "
+                + "“\(found)” heard; Copy copied the commands, with “Copied”")
     }
 
     /// Check for Updates…, where this copy checks, in a window too short to show Updates as
@@ -379,9 +400,10 @@ extension SelfCheck {
                 + "“\(found)” heard")
     }
 
-    /// A newer version installed under this copy, read as Settings opens, then removed under it.
+    /// A newer version installed under this copy, read as Settings opens, then removed under it,
+    /// then installed again as Check Now checks, which finds it once the answer comes.
     private func checkInstalledAsSettingsOpens(
-        group: UpdatesGroup, settings: SettingsDialog, tray: Tray, record: URL, link: URL
+        group: UpdatesGroup, settings: SettingsDialog, tray: Tray, record: URL, link: URL, feed: FeedStandIn
     ) async throws {
         func reopen() async throws {
             adw_dialog_close(cast(settings.dialog))
@@ -412,7 +434,30 @@ extension SelfCheck {
             "with 1.3.0 removed, Settings says “\(subtitle(group.versionRow))”")
         try require(
             tray.update?.words == "Reqly 1.3.0 Is Available…", "the panel's entry is “\(tray.update?.words ?? "none")”")
-        note("as Settings opened: “\(installed)”, then, removed, “Reqly 1.3.0 is available.” again")
+
+        // Installed again while Check Now's check waits for its answer: once the answer comes, it
+        // finds it, and the button goes, so its row takes the focus, which GTK gave to nothing as
+        // the button turned insensitive. Then removed again, for what comes after.
+        let root = try present(gtk_widget_get_root(settings.dialog), "Settings has no window")
+        gtk_widget_grab_focus(group.checkNow)
+        try require(gtk_root_get_focus(root) == group.checkNow, "Check Now didn't take the focus")
+        let requests = feed.requests.count
+        feed.holds = true
+        defer { feed.holds = false }
+        gtk_widget_activate(group.checkNow)
+        try await until("Check Now's request") { feed.requests.count > requests }
+        try Data("Package: reqly\nStatus: install ok installed\nVersion: 1.3.0-1\n".utf8).write(to: record)
+        feed.holds = false
+        try await until("Check Now to find 1.3.0 installed, with the focus on its row", seconds: 5) {
+            self.subtitle(group.versionRow) == installed && gtk_root_get_focus(root) == group.versionRow
+        }
+        try require(!isVisible(group.checkNow), "with 1.3.0 installed, Check Now still shows")
+        try Data("Package: reqly\nStatus: deinstall ok config-files\nVersion: 1.3.0-1\n".utf8).write(to: record)
+        model.updates.refresh()
+        try require(isVisible(group.checkNow), "with 1.3.0 removed again, there's no Check Now")
+        note(
+            "as Settings opened: “\(installed)”, then, removed, “Reqly 1.3.0 is available.” again; installed "
+                + "again during Check Now's check, which found it and gave the focus to its row")
     }
 
     /// The three states of apt's source, as Settings › General shows each with the version found:
