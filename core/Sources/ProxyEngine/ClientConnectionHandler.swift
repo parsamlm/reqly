@@ -299,7 +299,10 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     }
 
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
-        if error is HTTPParserError, case .idle = state {
+        // With requests that wait, which Reqly takes once it's done with the read a response ended in, an answer
+        // would go ahead of theirs, and the app would take it for the next one's, so the connection only closes,
+        // as it does while a response goes on.
+        if error is HTTPParserError, case .idle = state, queued.isEmpty {
             respond(.badRequest, "Reqly couldn't read this request.", context: context, close: true)
         } else {
             context.close(promise: nil)

@@ -119,6 +119,38 @@ import Testing
         try await group.shutdownGracefully()
     }
 
+    @Test func closesWithoutAnsweringWhatItCantReadBehindRequestsThatWait() async throws {
+        // As above, but what the app sends in the same turn as the end of the first response is something Reqly
+        // can't read. An answer to it would go ahead of the second request's, and the app would take it for that
+        // one's, so the connection closes after the first response, as it does while a response goes on.
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        do {
+            try await withHarness(group: group) { harness in
+                let id = UUID().uuidString
+                let got = try await withCollectingConnection(port: harness.proxyPort) { app in
+                    try await app.send(
+                        proxyRequest("GET", harness.originURL, "/held?id=\(id)")
+                            + proxyRequest("GET", harness.originURL, "/hello"))
+                    try await waitUntil { heldResponseCount(id) == 1 }
+                    group.next().execute { Thread.sleep(forTimeInterval: 0.3) }
+                    try await Task.sleep(for: .milliseconds(50))
+                    releaseHeldResponses(1, of: id)
+                    try await Task.sleep(for: .milliseconds(100))
+                    try await app.send("\u{01}\u{02}BAD /x HTTP/1.1\r\n\r\n")
+                    try await waitUntil { !app.channel.isActive }
+                    return app.received.all.text
+                }
+                #expect(got.hasPrefix("HTTP/1.1 200 OK\r\n"))
+                #expect(got.hasSuffix("\r\n\r\nheld"))
+                #expect(!got.contains("400 Bad Request"))
+            }
+        } catch {
+            try await group.shutdownGracefully()
+            throw error
+        }
+        try await group.shutdownGracefully()
+    }
+
     @Test func relaysChunkedResponses() async throws {
         try await withHarness { harness in
             let response = try await withProxyConnection(port: harness.proxyPort) { app in
