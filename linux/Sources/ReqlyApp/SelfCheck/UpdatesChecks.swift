@@ -2,6 +2,7 @@ import AppSetup
 import CGtk
 import Foundation
 import GtkBinding
+import LinuxTrust
 import LinuxUpdates
 
 extension SelfCheck {
@@ -710,24 +711,31 @@ extension SelfCheck {
     }
 
     /// dpkg's own database, with no stand-in, while Reqly's environment has `DPKG_ADMINDIR` and
-    /// `DPKG_ROOT`, which self-check.sh points at folders where this puts databases with Reqly
-    /// 9.9.9: dpkg-query reads them when it's told to, but Reqly runs it with an environment of its
-    /// own, so it never reads them, and a copy of 1.0.0 whose program was replaced never finds 9.9.9
-    /// installed, only the Reqly dpkg's own has, when that's newer than 1.0.0. dpkg's own may have
-    /// a Reqly, as where the package is installed for the self-check, older than 1.0.0 or newer, as
-    /// CI's package is once Reqly's version is past 1.0.0, or none.
+    /// `DPKG_ROOT`, which self-check.sh points at new folders, where this puts databases with Reqly
+    /// 9.9.9: dpkg-query reads each when its variable alone is in the environment it runs with,
+    /// but Reqly runs it with an environment of its own, so it never reads them, and a copy of
+    /// 1.0.0 whose program was replaced never finds 9.9.9 installed, only the Reqly dpkg's own has,
+    /// when that's newer than 1.0.0. dpkg's own may have a Reqly, as where the package is installed
+    /// for the self-check, older than 1.0.0 or newer, as CI's package is once Reqly's version is
+    /// past 1.0.0, or none.
     private func checkDpkgsOwnDatabase(
         checker: () throws -> (UpdatesModel, UpdatesStandInSettings), link: URL
     ) async throws {
-        let environment = ProcessInfo.processInfo.environment
-        let elsewhere = try present(environment["DPKG_ADMINDIR"], "self-check.sh didn't set DPKG_ADMINDIR")
-        let root = try present(environment["DPKG_ROOT"], "self-check.sh didn't set DPKG_ROOT")
-        let rooted = ["var", "lib", "dpkg"].reduce(URL(filePath: root)) { $0.appending(path: $1) }
-        for database in [URL(filePath: elsewhere), rooted] {
-            try FileManager.default.createDirectory(at: database, withIntermediateDirectories: true)
-            try Self.writeRecord("install ok installed", "9.9.9-1", in: database)
-            let read = await onOwnThread { DpkgQuery(database: database.path).run() }
-            try require(read == .success(DebianVersion("9.9.9-1")), "dpkg-query reads \(database.path) as \(read)")
+        for variable in try Self.dpkgVariables(in: ProcessInfo.processInfo.environment) {
+            try FileManager.default.createDirectory(at: variable.database, withIntermediateDirectories: true)
+            try Self.writeRecord("install ok installed", "9.9.9-1", in: variable.database)
+            // As a program that passes its environment on would run it.
+            let environment = DpkgQuery().environment.merging([variable.name: variable.path]) { $1 }
+            let answer = await onOwnThread { () -> String? in
+                guard let program = ToolRun.find("dpkg-query", in: environment) else { return nil }
+                let ended = try? ToolRun(
+                    path: program, arguments: InstalledVersion.query(), environment: environment, timeLimit: 5
+                ).run()
+                return ended.map { String(decoding: $0.output, as: UTF8.self) }
+            }
+            try require(
+                answer.flatMap(InstalledVersion.newest(inAnswer:)) == DebianVersion("9.9.9-1"),
+                "with \(variable.name) alone, dpkg-query reads \(variable.database.path) as “\(answer ?? "nothing")”")
         }
         let own = await onOwnThread { DpkgQuery().run() }
         guard case .success(let version) = own else {
@@ -756,6 +764,28 @@ extension SelfCheck {
         note(
             "dpkg's own database, with DPKG_ADMINDIR and DPKG_ROOT naming others with 9.9.9: "
                 + "\(version.map { "reqly \($0)" } ?? "no reqly"), \(counts)")
+    }
+
+    /// The databases `DPKG_ADMINDIR` and `DPKG_ROOT`, in `environment`, point dpkg-query at, each
+    /// with its variable and the path it names, where the updates part puts databases of its own.
+    /// Each must be a full path that isn't there yet, as self-check.sh names in its new scratch
+    /// folder, so the part writes over no database: never dpkg's own, which is always there, nor
+    /// the one an empty `DPKG_ROOT`, as dpkg gives its maintainer scripts, puts in the current
+    /// folder.
+    nonisolated static func dpkgVariables(
+        in environment: [String: String]
+    ) throws -> [(name: String, path: String, database: URL)] {
+        try ["DPKG_ADMINDIR", "DPKG_ROOT"].map { name in
+            guard let path = environment[name] else { throw Failure("self-check.sh didn't set \(name)") }
+            guard path.hasPrefix("/"), !FileManager.default.fileExists(atPath: path) else {
+                throw Failure(
+                    "\(name) is “\(path)”, not a new folder, so the part would write over what's there: run it "
+                        + "with self-check.sh, which names new folders in its scratch folder")
+            }
+            let folder = URL(filePath: path)
+            let database = name == "DPKG_ROOT" ? folder.appending(path: "var/lib/dpkg") : folder
+            return (name: name, path: path, database: database)
+        }
     }
 
     /// A stand-in for dpkg's database, `database`, whose status file has reqly's paragraph in
