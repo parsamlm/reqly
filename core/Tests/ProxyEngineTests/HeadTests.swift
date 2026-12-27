@@ -919,6 +919,42 @@ import Testing
         }
     }
 
+    @Test(arguments: [200, 204, 304, 403])
+    func blocksATunnelWithTheHeadAloneWhenItsStatusHasNoBodyOrOpensTheTunnel(_ code: Int) async throws {
+        try await withHarness { harness in
+            let origin = "127.0.0.1:\(harness.origin.port)"
+            harness.proxy.setRules(
+                rules(Rule(name: "Quiet", match: RequestMatch(host: "127.0.0.1"), action: .block(.status(code)))))
+            let reply = try await withRawConnection(port: harness.proxyPort) { app in
+                try await app.send("CONNECT \(origin) HTTP/1.1\r\nHost: \(origin)\r\n\r\n")
+                return try await app.readToEnd()
+            }
+            let note = "Reqly blocked this connection with the rule “Quiet”.\n"
+            let reason = HTTPResponseStatus(statusCode: code).reasonPhrase
+            let recorded = try await recordedResponses(harness.log, count: 1)
+            switch code {
+            case 200, 204:
+                // A 2xx answer to CONNECT opens the tunnel, so it has no content, and no length either (RFC 9110,
+                // section 9.3.6), and the connection closes after it, as a server's would.
+                #expect(reply == "HTTP/1.1 \(code) \(reason)\r\n\r\n")
+                #expect(recorded.first?.head.headers.isEmpty == true)
+            case 304:
+                #expect(reply.hasPrefix("HTTP/1.1 304 Not Modified\r\n"))
+                #expect(reply.hasSuffix("\r\n\r\n"))
+                #expect(reply.components(separatedBy: "\r\n\r\n").count == 2)
+                #expect(!reply.lowercased().contains("content-length"))
+                #expect(recorded.first?.head.headers["Content-Length"] == nil)
+            default:
+                #expect(reply.hasPrefix("HTTP/1.1 403 Forbidden\r\n"))
+                #expect(reply.contains("Content-Length: \(note.utf8.count)\r\n"))
+                #expect(reply.hasSuffix("\r\n\r\n" + note))
+            }
+            // The exchange shows what the app got.
+            #expect(recorded.map(\.head.status) == [code])
+            #expect(recorded.map(\.body) == [code == 403 ? Data(note.utf8) : Data()])
+        }
+    }
+
     /// The ways Reqly gives an app on HTTP/2 a response without a body, other than a server's to HEAD.
     enum NoBodyOverHTTP2: String, CaseIterable, Sendable {
         /// A 502 to HEAD, for a server Reqly can't reach.

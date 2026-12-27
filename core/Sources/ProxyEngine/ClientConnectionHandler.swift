@@ -664,7 +664,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             engine.emit(
                 .ruleApplied(exchange, AppliedRule(name: rule.name, kind: .block, detail: "Answered with \(code).")))
             let note = "Reqly blocked this connection with the rule “\(rule.name)”."
-            respond(HTTPResponseStatus(statusCode: code), note, context: context, close: true, recordingAs: exchange)
+            respond(
+                HTTPResponseStatus(statusCode: code), note, context: context, close: true, recordingAs: exchange,
+                answeringConnect: true)
         case .closeConnection:
             engine.emit(
                 .ruleApplied(exchange, AppliedRule(name: rule.name, kind: .block, detail: "Closed the connection.")))
@@ -1772,33 +1774,48 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
 
     /// Answers the app itself, for a request Reqly can't or won't forward. With `exchange`, the
     /// answer is recorded as the exchange's response. An answer to HEAD is the head alone, with the
-    /// length of the message a GET gets.
+    /// length of the message a GET gets. One with a status that has no body, such as 204 or 304, is
+    /// the head alone, with no length. A 2xx answer to `CONNECT` opens the tunnel, so it has no
+    /// content, and no length either (RFC 9110, section 9.3.6): it's the status line alone.
     private func respond(
         _ status: HTTPResponseStatus, _ message: String, context: ChannelHandlerContext, close: Bool,
-        recordingAs exchange: ExchangeID? = nil, answeringHead: Bool = false
+        recordingAs exchange: ExchangeID? = nil, answeringHead: Bool = false, answeringConnect: Bool = false
     ) {
         state = close ? .closed : .idle
+        let opensTunnel = answeringConnect && (200..<300).contains(status.code)
+        let hasBody = Self.statusHasBody(status.code) && !opensTunnel
         let body = ByteBuffer(string: message + "\n")
         var headers = HTTPHeaders()
-        headers.add(name: "Content-Type", value: "text/plain; charset=utf-8")
-        headers.add(name: "Content-Length", value: String(body.readableBytes))
-        if close, !isHTTP2 {
-            headers.add(name: "Connection", value: "close")
+        if !opensTunnel {
+            headers.add(name: "Content-Type", value: "text/plain; charset=utf-8")
+            if hasBody {
+                headers.add(name: "Content-Length", value: String(body.readableBytes))
+            }
+            if close, !isHTTP2 {
+                headers.add(name: "Connection", value: "close")
+            }
         }
         let head = HTTPResponseHead(version: .http1_1, status: status, headers: headers)
         if let exchange {
             engine.emit(.responseHead(exchange, ResponseHead(head), at: Date()))
-            if !answeringHead {
+            if hasBody, !answeringHead {
                 engine.emit(.responseBody(exchange, Data(body.readableBytesView)))
             }
             engine.emit(.responseEnd(exchange, at: Date()))
         }
-        context.write(wrapOutboundOut(.head(head)), promise: nil)
-        if !answeringHead {
-            context.write(wrapOutboundOut(.body(.byteBuffer(body))), promise: nil)
-        }
         let written = context.eventLoop.makePromise(of: Void.self)
-        context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: written)
+        if opensTunnel, let encoder, let out = try? context.pipeline.syncOperations.context(handler: encoder) {
+            // The encoder would give a head with no length a chunked body. From the encoder's place, the head
+            // goes out as it is.
+            let line = ByteBuffer(string: "HTTP/1.1 \(status.code) \(status.reasonPhrase)\r\n\r\n")
+            out.writeAndFlush(NIOAny(line), promise: written)
+        } else {
+            context.write(wrapOutboundOut(.head(head)), promise: nil)
+            if hasBody, !answeringHead {
+                context.write(wrapOutboundOut(.body(.byteBuffer(body))), promise: nil)
+            }
+            context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: written)
+        }
         if close {
             written.futureResult.assumeIsolated().whenComplete { _ in context.close(promise: nil) }
         }
