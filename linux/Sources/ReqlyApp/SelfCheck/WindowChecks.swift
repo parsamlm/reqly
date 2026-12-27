@@ -9,7 +9,7 @@ extension SelfCheck {
         Part(name: "window") { try await $0.checkWindow() },
         Part(name: "layout", seconds: 90) { try await $0.checkLayout() },
         Part(name: "settings") { try await $0.checkSettings() },
-        Part(name: "about") { try await $0.checkAbout() },
+        Part(name: "about", seconds: 60) { try await $0.checkAbout() },
         Part(name: "events") { try await $0.checkEvents() },
         Part(name: "symbolic-icons") { try await $0.checkSymbolicIcons() },
         Part(name: "menu-dialogs") { try await $0.checkMenuDialogs() },
@@ -117,7 +117,8 @@ extension SelfCheck {
     /// issue needs on its Troubleshooting page, and closes. Its Report an Issue, Help and Report a
     /// Problem… open their links, which a test run only notes: Report a Problem…'s and About's
     /// are the same new issue, which asks what happened, filled in with the version, the system,
-    /// the desktop and the libraries.
+    /// the desktop and the libraries. Its Open-Source Licenses shows every entry of the list the
+    /// program reads, with From your system (``checkOpenSourceLicenses(in:about:)``).
     func checkAbout() async throws {
         let window = window
         activate("about")
@@ -146,6 +147,7 @@ extension SelfCheck {
             "About has no Report an Issue row")
         gtk_widget_activate(row)
         try await until("Report an Issue to be noted") { Links.opened.last == problem }
+        try await checkOpenSourceLicenses(in: window, about: try present(window.about, "About closed"))
         await settle()
         adw_dialog_close(cast(window.about))
         try await until("About to close") { window.about == nil }

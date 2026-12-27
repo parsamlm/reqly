@@ -154,6 +154,8 @@ final class MainWindow {
     private(set) var settings: SettingsDialog?
     private(set) var setUp: SetUpDialog?
     private(set) var about: Widget?
+    /// Open-Source Licenses, over About, while it shows.
+    private(set) var licenses: OpenSourceLicenses?
     /// Whether the window has shown, once or more.
     private(set) var hasShown = false
     /// Whether Reqly has closed the window, though this object may live on a moment: the work
@@ -1366,7 +1368,8 @@ final class MainWindow {
     }
 
     /// About Reqly: its name, version, website and license, and Sponsor Reqly, as the Mac's Help
-    /// menu has it.
+    /// menu has it. Its Details have Open-Source Licenses, which shows the licenses of the code
+    /// inside Reqly and names the libraries it uses from your system, as its Legal page says.
     func showAbout() {
         let about: Widget = cast(adw_about_dialog_new())
         let dialog: OpaquePointer = cast(about)
@@ -1384,20 +1387,42 @@ final class MainWindow {
         adw_about_dialog_set_debug_info(dialog, details.summary(appID: App.id))
         adw_about_dialog_set_debug_info_filename(dialog, "Reqly Details.txt")
         adw_about_dialog_add_link(dialog, "Sponsor Reqly", App.sponsor)
+        adw_about_dialog_add_link(dialog, "Open-Source Licenses", OpenSourceLicenses.link)
         adw_about_dialog_set_copyright(dialog, "Copyright © 2026 The Reqly Authors")
         adw_about_dialog_set_license_type(dialog, GTK_LICENSE_MIT_X11)
+        // The link is for a mouse: the keyboard can't reach a legal section's, so it names the row.
+        adw_about_dialog_add_legal_section(
+            dialog, "Open-Source Code", nil, GTK_LICENSE_CUSTOM,
+            "Reqly includes code from open-source packages, each under its own license, and uses libraries from"
+                + " your system. <a href=\"\(OpenSourceLicenses.link)\">Open-Source Licenses</a>, in Details,"
+                + " lists them, with their licenses.")
         // Its links open as Reqly's others do, so a test run only notes them.
         connect(about, "activate-link") { [weak self] (arguments: Arguments) in
             if let link = arguments.string(1) {
-                Links.open(link == CrashReports.newIssue ? CrashReports.problemLink(details) : link, from: self?.window)
+                if link == OpenSourceLicenses.link {
+                    self?.showOpenSourceLicenses()
+                } else {
+                    let opened = link == CrashReports.newIssue ? CrashReports.problemLink(details) : link
+                    Links.open(opened, from: self?.window)
+                }
             }
             arguments.returns(true)
         }
         self.about = about
         connect(about, "closed") { [weak self] in
             self?.about = nil
+            self?.licenses = nil
             self?.keepFocusAfterDialog()
         }
         adw_dialog_present(cast(about), window)
+    }
+
+    /// Open-Source Licenses, over About, made anew each time, as About is.
+    private func showOpenSourceLicenses() {
+        guard let about, licenses == nil else { return }
+        let licenses = OpenSourceLicenses()
+        self.licenses = licenses
+        connect(licenses.dialog, "closed") { [weak self] in self?.licenses = nil }
+        licenses.present(over: about)
     }
 }
