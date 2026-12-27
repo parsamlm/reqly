@@ -141,6 +141,17 @@ import Testing
             RuleEditor.withTilde("/home/parsalm/forecast.json", home: "/home/parsa") == "/home/parsalm/forecast.json")
         #expect(RuleEditor.withTilde("/srv/forecast.json", home: "/") == "/srv/forecast.json")
     }
+
+    /// A status row shows the 1xx a rule an older Reqly saved has, as the Mac and Windows editors do, rather than
+    /// the 200 the row would take it for, while the rule kept it, and the problem asks for another.
+    @Test func showsTheStatusARuleAnOlderReqlySavedHas() {
+        for status in [100, 101, 103, 199, 200, 599] {
+            #expect(RuleEditor.statuses.contains(Double(status)))
+        }
+        let older = Rule(name: "Early", match: RequestMatch(), action: .block(.status(100)))
+        #expect(RuleDraft(rule: older).blockStatus == 100)
+        #expect(RuleDraft(rule: older).problem == "Enter a status from 200 to 599.")
+    }
 }
 
 @Suite struct SlowNetworkWordsTests {
