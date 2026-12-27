@@ -397,7 +397,8 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
         if Self.comesAfterTheLastRequest(error) {
             // The app sent more behind a request it said was its last, which isn't HTTP Reqly reads, as nothing after
             // the last request on a connection is. Reqly answers the requests up to that one, as a server would, and
-            // leaves out the rest: the connection closes once the last response has gone, as for any last request.
+            // leaves out the rest: the connection closes once the last response has gone, as for any last request, or
+            // now, with none left to answer.
             if case .idle = state, queued.isEmpty {
                 closeConnection(context: context)
             }
