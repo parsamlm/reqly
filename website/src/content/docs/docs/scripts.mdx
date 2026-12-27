@@ -125,7 +125,7 @@ In `onResponse`, `request` is the request as it went to the server. Changing it 
 
 | Property | What it is |
 |---|---|
-| `status` | The status code, such as `200`. |
+| `status` | The status code, such as `200`. One below 200 can't end a response, so the response keeps its own. |
 | `reason` | The reason phrase, such as `"OK"`. A new status gets its standard reason. |
 | `headers`, `body`, `json` | As for the request. |
 
@@ -140,7 +140,7 @@ Headers work as in the Fetch API, and their names match in any case:
 
 ### respond(status, body, headers)
 
-Makes a response to return from `onRequest`. The body is text, so turn objects into text first, with `JSON.stringify`.
+Makes a response to return from `onRequest`. The body is text, so turn objects into text first, with `JSON.stringify`. A status below 200 can't end a response, so Reqly answers with 200.
 
 ### shared
 
