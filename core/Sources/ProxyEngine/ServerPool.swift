@@ -41,6 +41,8 @@ final class HTTP2Connection {
     /// What went wrong with the connection, such as the server's TLS alert, for the streams that
     /// end because of it.
     var failure: (any Error)?
+    /// The connection's streams, until each closes.
+    private var streams: [ObjectIdentifier: any Channel] = [:]
 
     /// How many streams Reqly resets on a connection within `resetWindow` before the requests that come
     /// next go over another. Servers close a connection whose client resets more of its streams than they
@@ -91,6 +93,21 @@ final class HTTP2Connection {
         guard !isGoingAway, recentResets() >= Self.resetBudget else { return }
         isGoingAway = true
         pool?.remove(self)
+    }
+
+    /// Notes a stream that opened on the connection, until it closes.
+    func streamOpened(_ stream: any Channel) {
+        let id = ObjectIdentifier(stream)
+        streams[id] = stream
+        stream.closeFuture.assumeIsolated().whenComplete { _ in self.streams[id] = nil }
+    }
+
+    /// Ends the exchanges on the connection's streams, as NIO is done with the connection and reads nothing
+    /// more for them. Each has what NIO read for it first. The streams themselves close with the connection.
+    func endStreams() {
+        for stream in streams.values {
+            stream.pipeline.syncOperations.fireUserInboundEventTriggered(HTTP2ConnectionDone())
+        }
     }
 
     /// How many streams Reqly reset on the connection within the last `resetWindow`.
@@ -217,8 +234,8 @@ final class ServerPool {
 }
 
 /// Watches a shared HTTP/2 connection: it leaves the pool once it closes, or once the server
-/// says it's going away, and closes once NIO is done with it, and learns how many streams the
-/// server lets it have open at once.
+/// says it's going away, and closes, and ends the exchanges on it, once NIO is done with it, and
+/// learns how many streams the server lets it have open at once.
 final class HTTP2ConnectionWatcher: ChannelInboundHandler {
     typealias InboundIn = HTTP2Frame
     typealias InboundOut = HTTP2Frame
@@ -226,6 +243,8 @@ final class HTTP2ConnectionWatcher: ChannelInboundHandler {
     private let connection: HTTP2Connection
     private weak var pool: ServerPool?
     private let framesSent: HTTP2FramesSent
+    /// Whether the exchanges on the connection are ending, as NIO is done with it.
+    private var isEnding = false
 
     init(connection: HTTP2Connection, pool: ServerPool, framesSent: HTTP2FramesSent) {
         self.connection = connection
@@ -257,16 +276,27 @@ final class HTTP2ConnectionWatcher: ChannelInboundHandler {
         connection.failure = error
         if framesSent.goAway {
             // NIO took what the server sent as the end of the whole connection, and told the server so. It reads
-            // none of the frames after it, but leaves the connection open. Its exchanges end now, rather than wait
-            // on frames nothing reads, and the requests that come next go over another. NIO tells of the errors
-            // that end a stream alone the same way, without a GOAWAY, and the rest of the connection carries on.
+            // none of the frames after it, but leaves the connection open. It closes now, and the requests that
+            // come next go over another. NIO tells of the errors that end a stream alone the same way, without a
+            // GOAWAY, and the rest of the connection carries on.
             connection.isGoingAway = true
             pool?.remove(connection)
             context.close(promise: nil)
+            // NIO ends the streams only once the connection has closed, which waits for the server to answer
+            // Reqly's close, for up to 5 seconds. Their exchanges end once this read is done instead, as by then
+            // NIO has given each stream what it read for it before the end.
+            if !isEnding {
+                isEnding = true
+                context.eventLoop.assumeIsolated().execute { self.connection.endStreams() }
+            }
         }
         context.fireErrorCaught(error)
     }
 }
+
+/// Tells a stream to a server on HTTP/2 that NIO is done with its connection: what NIO read for the stream is all
+/// that comes, though the stream closes only once the connection has.
+struct HTTP2ConnectionDone {}
 
 /// Notes the frames NIO sends on a connection to a server on HTTP/2. Reqly sends no GOAWAY of its own, so one
 /// NIO sent says it's done with the connection, as when the server sent something it couldn't take, and errors

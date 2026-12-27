@@ -207,6 +207,13 @@ final class ServerResponseHandler: ChannelInboundHandler, RemovableChannelHandle
     }
 
     func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if event is HTTP2ConnectionDone {
+            // The exchange on the stream ends as it would once the connection closed, after what NIO read for the
+            // stream, which waits for a read while Reqly has stopped reading from the stream for a slow app.
+            context.read()
+            client?.serverInactive(connection)
+            return
+        }
         if case .handshakeCompleted = event as? TLSUserEvent {
             let version = (try? context.pipeline.syncOperations.nioSSL_tlsVersion()) ?? nil
             client?.serverSecured(version, from: connection)

@@ -297,19 +297,20 @@ import Testing
 
     @Test func sendsTheNextRequestOverAnotherConnectionWhileOneThatBrokeCloses() async throws {
         // The server sends the head of a response, then something that ends the whole connection, and reads nothing
-        // more, so it never answers Reqly's close, which TLS waits for, for up to 5 seconds. A request that comes
-        // in that time goes over another connection, rather than the one NIO is done with.
+        // more, so it never answers Reqly's close, which TLS waits for, for up to 5 seconds. The exchange on it ends
+        // without waiting for that, and a request that comes in that time goes over another connection, rather than
+        // the one NIO is done with.
         try await withDecryptingHarness(http2Origin: true) { harness in
             let origin = harness.origin.authority
             let app = try await harness.openSecureConnection(inside: .http2)
             let broken = try await openStream(on: app, .GET, "/head-then-no-such-stream", origin)
-            // What ends the connection came in the same read as the head, so Reqly is done with it once the app has that.
-            try await waitUntil { broken.watcher.status == 200 }
+            // What ends the connection came in the same read as the head, so the app has the head, and then the end
+            // of the stream, as the response can't go on.
+            try await waitUntil { broken.watcher.isClosed }
+            #expect(broken.watcher.status == 200)
             let next = try await sendOverStream(app, .GET, "/hello", authority: origin)
             #expect(next.body == "hello")
             #expect(harness.origin.connectionCount == 2)
-            #expect(!broken.watcher.isClosed)
-            try? await broken.stream.close()
         }
     }
 
@@ -600,7 +601,8 @@ private final class StreamWatcher: ChannelInboundHandler, Sendable {
     /// The status of the response, once its head has come, or 0.
     var status: Int { statusCode.load(ordering: .relaxed) }
     var bodyBytes: Int { bytes.load(ordering: .relaxed) }
-    var isClosed: Bool { closed.load(ordering: .relaxed) }
+    /// Whether the stream closed, after which what came on it before shows too.
+    var isClosed: Bool { closed.load(ordering: .acquiring) }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         switch unwrapInboundIn(data) {
@@ -614,7 +616,7 @@ private final class StreamWatcher: ChannelInboundHandler, Sendable {
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        closed.store(true, ordering: .relaxed)
+        closed.store(true, ordering: .releasing)
         context.fireChannelInactive()
     }
 }

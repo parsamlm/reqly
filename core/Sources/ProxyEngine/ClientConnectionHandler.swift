@@ -589,6 +589,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         opened.futureResult.assumeIsolated().whenComplete { result in
             switch result {
             case .success(let stream):
+                shared.streamOpened(stream)
                 stream.closeFuture.assumeIsolated().whenComplete { _ in closed() }
             case .failure:
                 closed()

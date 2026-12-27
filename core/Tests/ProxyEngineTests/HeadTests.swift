@@ -679,15 +679,13 @@ import Testing
         try await withDecryptingHarness(http2Origin: true) { harness in
             let multiplexer = try await harness.openSecureConnection(inside: .http2)
             let origin = harness.origin.authority
-            let broken = try #require(
-                try await within(.seconds(10)) {
-                    try await sendOverStream(multiplexer, .GET, way.rawValue, authority: origin)
-                })
+            let broken = try await sendOverStream(multiplexer, .GET, way.rawValue, authority: origin)
             #expect(broken.status == 502)
-            // The next request goes over another connection.
+            // The next request goes over another connection, and the one that broke closes.
             let next = try await sendOverStream(multiplexer, .GET, "/hello", authority: origin)
             #expect(next.body == "hello")
             #expect(harness.origin.connectionCount == 2)
+            try await waitUntil { harness.origin.openConnectionCount == 1 }
         }
     }
 
