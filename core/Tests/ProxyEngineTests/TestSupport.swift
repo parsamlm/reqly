@@ -252,6 +252,14 @@ func heldResponseCount(_ id: String) -> Int {
     heldResponses.withLock { $0[id]?.count ?? 0 }
 }
 
+/// How many `/held` responses the test website has sent, by the `id` their requests named, once they're on their way.
+private let heldResponsesSentByID = Mutex<[String: Int]>([:])
+
+/// How many `/held` responses for `id` the test website has sent, all of each on its way to Reqly.
+func heldResponsesSent(_ id: String) -> Int {
+    heldResponsesSentByID.withLock { $0[id] ?? 0 }
+}
+
 /// Has the test website send the first `count` of the `/held` responses for `id` that wait.
 func releaseHeldResponses(_ count: Int, of id: String) {
     let released = heldResponses.withLock { held in
@@ -383,7 +391,11 @@ final class OriginHandler: ChannelInboundHandler {
             // Answers only once the test has `releaseHeldResponses(_:of:)` send it, by the `id` its request named.
             let id = URLComponents(string: head.uri)?.queryItems?.first { $0.name == "id" }?.value ?? ""
             let loop = context.eventLoop
-            let send = NIOLoopBound({ self.send("held", context: context) }, eventLoop: loop)
+            let send = NIOLoopBound(
+                {
+                    self.send("held", context: context)
+                    heldResponsesSentByID.withLock { $0[id, default: 0] += 1 }
+                }, eventLoop: loop)
             heldResponses.withLock { $0[id, default: []].append { loop.execute { send.value() } } }
         case "/trailers":
             // Answers as gRPC does: the body, then the status in trailers.

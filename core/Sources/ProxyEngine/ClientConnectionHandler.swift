@@ -18,8 +18,12 @@ import Scripts
 ///
 /// The connection to the server runs on the same event loop, so the handlers on both sides
 /// talk to each other directly.
-final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHandler {
+///
+/// It's the last handler on the app's connection, so it also hears of a close that comes from
+/// elsewhere, as when capturing stops.
+final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandler {
     typealias InboundIn = HTTPServerRequestPart
+    typealias OutboundIn = HTTPServerResponsePart
     typealias OutboundOut = HTTPServerResponsePart
 
     /// What the connection carries.
@@ -195,8 +199,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     private var context: ChannelHandlerContext?
     private var state = State.idle
     private var server: ServerConnection?
-    /// Requests the app sent before the current response finished (HTTP pipelining).
-    private var queued: [HTTPServerRequestPart] = []
+    /// Requests the app sent before the current response finished (HTTP pipelining). Once the
+    /// connection ends, Reqly takes none of them, and records each as an exchange that failed.
+    private var queued = CircularBuffer<HTTPServerRequestPart>()
     /// What to do once you decide at a breakpoint.
     private var onDecision: ((PausedDecision) -> Void)?
     /// The app's connection came from this computer, as an Android emulator's do, not from a
@@ -241,6 +246,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     // MARK: - From the app
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        // Reqly is done with the connection, which is closing: what the app sends now is left out, as
+        // what it sends once the connection has closed is.
+        if case .closed = state { return }
         let part = unwrapInboundIn(data)
         // What comes after the requests that wait goes after them too.
         if !queued.isEmpty {
@@ -260,6 +268,23 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     }
 
     func channelInactive(context: ChannelHandlerContext) {
+        endConnection()
+        context.fireChannelInactive()
+    }
+
+    /// Something else closes the app's connection, as Reqly's engine does when capturing stops.
+    func close(context: ChannelHandlerContext, mode: CloseMode, promise: EventLoopPromise<Void>?) {
+        if mode == .all {
+            endConnection()
+        }
+        context.close(mode: mode, promise: promise)
+    }
+
+    /// Ends what the app's connection carries, as it closes, whether the app closes it or Reqly does: the
+    /// exchange still going fails, and so does each request that waits, which Reqly takes none of. Reqly is
+    /// done with the connection at once, as a close Reqly starts inside a decrypted tunnel waits for the
+    /// app's close_notify, and a response that ended meanwhile would have Reqly take the next request.
+    private func endConnection() {
         let failure: ExchangeFailure = engine.isStopping ? .captureStopped : .appClosed()
         switch state {
         case .forwarding(let forwarding):
@@ -276,8 +301,37 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             break
         }
         state = .closed
+        recordWaiting(failing: failure)
         closeServer()
-        context.fireChannelInactive()
+    }
+
+    /// Records each request that waits as an exchange that failed with `failure`: its head, and the
+    /// body and end the app sent for it, with nothing from a server, as none reached one. A request
+    /// `begin(_:context:)` wouldn't record as an exchange, such as a `CONNECT` or one for the setup page,
+    /// isn't recorded.
+    private func recordWaiting(failing failure: ExchangeFailure) {
+        var exchange: ExchangeID?
+        for part in queued {
+            switch part {
+            case .head(let head):
+                exchange = if case .server(let target) = asked(head) { record(head, to: target).exchange } else { nil }
+            case .body(let buffer):
+                if let exchange {
+                    engine.emit(.requestBody(exchange, Data(buffer.readableBytesView)))
+                }
+            case .end:
+                if let exchange {
+                    engine.emit(.requestEnd(exchange, at: Date()))
+                    engine.emit(.failed(exchange, failure, at: Date()))
+                }
+                exchange = nil
+            }
+        }
+        if let exchange {
+            // The app hadn't sent all of it.
+            engine.emit(.failed(exchange, failure, at: Date()))
+        }
+        queued.removeAll()
     }
 
     func channelWritabilityChanged(context: ChannelHandlerContext) {
@@ -299,14 +353,22 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     }
 
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
-        // With requests that wait, which Reqly takes once it's done with the read a response ended in, an answer
-        // would go ahead of theirs, and the app would take it for the next one's, so the connection only closes,
-        // as it does while a response goes on.
+        // A request Reqly can't read gets an answer that says so, unless a response is still going, or requests
+        // wait, which Reqly takes once it's done with the read a response ended in: the answer would go ahead of
+        // their responses, and the app would take it for the next one's. Then the connection only closes, as it
+        // does on any other error, and the exchange still going fails, as does each request that waits, which
+        // Reqly doesn't take.
         if error is HTTPParserError, case .idle = state, queued.isEmpty {
             respond(.badRequest, "Reqly couldn't read this request.", context: context, close: true)
         } else {
-            context.close(promise: nil)
+            closeConnection(context: context)
         }
+    }
+
+    /// Closes the app's connection, and is done with it at once: see `endConnection()`.
+    private func closeConnection(context: ChannelHandlerContext) {
+        endConnection()
+        context.close(promise: nil)
     }
 
     private func handle(_ part: HTTPServerRequestPart, context: ChannelHandlerContext) {
@@ -350,8 +412,65 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             // A CONNECT body, or the rest of a request that was already answered.
             break
         default:
-            context.close(promise: nil)
+            closeConnection(context: context)
         }
+    }
+
+    /// What a request asks for, as its head says on this connection.
+    private enum Asked {
+        /// A tunnel, as `CONNECT` asks.
+        case tunnel
+        /// Reqly's own setup page for devices, at `path`, which isn't traffic.
+        case setupPage(path: String)
+        /// A server, which makes the request an exchange.
+        case server(ProxyTarget)
+    }
+
+    private func asked(_ head: HTTPRequestHead) -> Asked {
+        if head.method == .CONNECT {
+            return .tunnel
+        }
+        switch mode {
+        case .proxy:
+            guard let target = ProxyTarget(absoluteForm: head.uri) else {
+                // Not a proxy request: someone opened Reqly's address in a browser, such as a
+                // phone that's setting up.
+                return .setupPage(path: head.uri)
+            }
+            if isLoop(target.authority), target.authority.port == engine.listenPort,
+                head.method == .GET || head.method == .HEAD
+            {
+                // The same page, for a device that uses Reqly as its proxy already. A reverse
+                // proxy's port isn't the page's, so a request for it is a loop, as any other is.
+                return .setupPage(path: target.originForm)
+            }
+            return .server(target)
+        case .decrypted(let authority, _):
+            return .server(ProxyTarget(authority: authority, originForm: ProxyTarget.originForm(of: head.uri)))
+        case .reverse(let route):
+            return .server(ProxyTarget(authority: route.authority, originForm: ProxyTarget.originForm(of: head.uri)))
+        }
+    }
+
+    /// The scheme of the requests on this connection.
+    private var scheme: String {
+        switch mode {
+        case .proxy: "http"
+        case .decrypted: "https"
+        case .reverse(let route): route.server.scheme
+        }
+    }
+
+    /// Records the head of a request to `target`, as the app sent it, as a new exchange's.
+    private func record(_ head: HTTPRequestHead, to target: ProxyTarget) -> (exchange: ExchangeID, request: RequestHead)
+    {
+        let exchange = engine.makeExchangeID()
+        let request = RequestHead(head, scheme: scheme, authority: target.authority, target: target.originForm)
+        engine.emit(.requestHead(exchange, id, request, at: Date()))
+        if case .reverse(let route) = mode {
+            engine.emit(.reverseProxy(exchange, route.localAddress))
+        }
+        return (exchange, request)
     }
 
     private func begin(_ head: HTTPRequestHead, context: ChannelHandlerContext) {
@@ -360,57 +479,29 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             head.headers = Self.joiningCookies(head.headers)
         }
         let target: ProxyTarget
-        switch mode {
-        case .proxy:
-            if head.method == .CONNECT {
+        switch asked(head) {
+        case .tunnel:
+            switch mode {
+            case .proxy:
                 beginConnect(head, context: context)
-                return
-            }
-            guard let proxyTarget = ProxyTarget(absoluteForm: head.uri) else {
-                // Not a proxy request: someone opened Reqly's address in a browser, such as a
-                // phone that's setting up.
-                serveSetupPage(head, path: head.uri, context: context)
-                return
-            }
-            if isLoop(proxyTarget.authority), proxyTarget.authority.port == engine.listenPort,
-                head.method == .GET || head.method == .HEAD
-            {
-                // The same page, for a device that uses Reqly as its proxy already. A reverse
-                // proxy's port isn't the page's, so a request for it is a loop, as any other is.
-                serveSetupPage(head, path: proxyTarget.originForm, context: context)
-                return
-            }
-            target = proxyTarget
-        case .decrypted(let authority, _):
-            if head.method == .CONNECT {
+            case .decrypted:
                 respond(
                     .methodNotAllowed, "Reqly doesn't open tunnels inside a decrypted connection.", context: context,
                     close: true)
-                return
-            }
-            target = ProxyTarget(authority: authority, originForm: ProxyTarget.originForm(of: head.uri))
-        case .reverse(let route):
-            if head.method == .CONNECT {
+            case .reverse:
                 respond(
                     .methodNotAllowed, "A reverse proxy sends requests to one server, so it doesn't open tunnels.",
                     context: context, close: true)
-                return
             }
-            target = ProxyTarget(authority: route.authority, originForm: ProxyTarget.originForm(of: head.uri))
+            return
+        case .setupPage(let path):
+            serveSetupPage(head, path: path, context: context)
+            return
+        case .server(let server):
+            target = server
         }
 
-        let exchange = engine.makeExchangeID()
-        let scheme =
-            switch mode {
-            case .proxy: "http"
-            case .decrypted: "https"
-            case .reverse(let route): route.server.scheme
-            }
-        let request = RequestHead(head, scheme: scheme, authority: target.authority, target: target.originForm)
-        engine.emit(.requestHead(exchange, id, request, at: Date()))
-        if case .reverse(let route) = mode {
-            engine.emit(.reverseProxy(exchange, route.localAddress))
-        }
+        let (exchange, request) = record(head, to: target)
         if isLoop(target.authority) {
             reject(
                 exchange, .loopDetected, status: .loopDetected, answeringHead: head.method == .HEAD, context: context)
@@ -689,13 +780,18 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         }
     }
 
+    /// Takes the requests that wait, one part at a time, until one is to wait for the response to it. What
+    /// isn't taken stays: when one of them closes the connection, as a Block rule may, it waits still, and is
+    /// recorded as the connection ends.
     private func drainQueue(context: ChannelHandlerContext) {
-        let parts = queued
-        queued = []
-        for part in parts {
-            if case .forwarding(let forwarding) = state, forwarding.requestEnded {
-                queued.append(part)
-            } else {
+        while let part = queued.first {
+            switch state {
+            case .forwarding(let forwarding) where forwarding.requestEnded:
+                return
+            case .tunnelConnecting, .switching, .closed:
+                return
+            case .idle, .forwarding, .tunnelRequested, .decryptRequested:
+                queued.removeFirst()
                 handle(part, context: context)
             }
         }
