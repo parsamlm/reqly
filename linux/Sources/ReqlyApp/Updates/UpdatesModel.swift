@@ -96,7 +96,8 @@ struct UpdatesSetup: Equatable, Sendable {
 /// When the next check is due, as on Windows: 30 seconds after Reqly opens, then a day after the
 /// last that reached apt.reqly.net, which Settings keeps, so a Reqly opened again within the day
 /// waits for the rest of it. One that couldn't reach it is tried again an hour later. A time in the
-/// future, as after the clock was put back, counts as now.
+/// future, as when the clock was ahead as Reqly checked and has been put back since, counts as no
+/// check at all: a day from it would never come while it stays ahead.
 enum UpdateSchedule {
     static let afterOpening: TimeInterval = 30
     static let between: TimeInterval = 86_400
@@ -107,11 +108,11 @@ enum UpdateSchedule {
 
     static func due(openedAt: Date, lastChecked: Date?, lastFailed: Date?, now: Date) -> Date {
         var due = openedAt.addingTimeInterval(afterOpening)
-        if let lastChecked {
-            due = max(due, min(lastChecked, now).addingTimeInterval(between))
+        if let lastChecked, lastChecked <= now {
+            due = max(due, lastChecked.addingTimeInterval(between))
         }
-        if let lastFailed {
-            due = max(due, min(lastFailed, now).addingTimeInterval(afterFailing))
+        if let lastFailed, lastFailed <= now {
+            due = max(due, lastFailed.addingTimeInterval(afterFailing))
         }
         return due
     }
@@ -163,6 +164,8 @@ final class UpdatesModel {
     /// When this run started checking, and when its last check failed.
     private var openedAt: Date?
     private var lastFailed: Date?
+    /// Whether it waits for each check itself, as the app's does, rather than being asked.
+    private var waits = false
     private var waiting: Task<Void, Never>?
     private var running: Task<Void, Never>?
     /// The time, which the self-check may set.
@@ -219,16 +222,21 @@ final class UpdatesModel {
     /// `waits`, and calls ``checkIfDue()`` itself, at times of its own.
     func start(waits: Bool = true) {
         openedAt = now()
-        if waits {
-            reschedule()
-        }
+        self.waits = waits
+        reschedule()
     }
 
-    /// Looks at when the next check is due again, as after the switch changed.
+    /// Whether it waits for its next check by itself now, for the self-check and the tests.
+    var isScheduled: Bool { waiting != nil }
+
+    /// Looks at when the next check is due again, as after the switch changed, or as a newer
+    /// version is installed under this copy, or goes.
     func reschedule() {
         waiting?.cancel()
         waiting = nil
-        guard openedAt != nil, setup.checksAutomatically(settingIsOn: store.settings.checksForUpdates) else { return }
+        guard waits, openedAt != nil, installed == nil,
+            setup.checksAutomatically(settingIsOn: store.settings.checksForUpdates)
+        else { return }
         waiting = Task { [weak self] in
             while !Task.isCancelled {
                 guard let wait = self?.dueIn() else { return }
@@ -297,20 +305,21 @@ final class UpdatesModel {
         }
     }
 
-    /// Whether a newer version is installed under this copy, as dpkg's record says, which shows
-    /// in its place from then on.
+    /// Whether a newer version is installed under this copy, as dpkg's record says now, which
+    /// shows in its place while it is. Read each time, as a removal or a downgrade under the same
+    /// copy takes it away again, and checking by itself comes back with it.
     private func showInstalled() -> Bool {
-        if installed != nil {
-            return true
-        }
-        guard
-            let newer = InstalledVersion.newer(
-                than: setup.running, statusFile: setup.statusFile, link: setup.programLink)
-        else { return false }
+        let newer = InstalledVersion.newer(than: setup.running, statusFile: setup.statusFile, link: setup.programLink)
+        guard newer != installed else { return newer != nil }
         installed = newer
-        AppLog.write("Reqly \(newer.appVersion) is installed under this copy, which runs \(setup.version)")
+        if let newer {
+            AppLog.write("Reqly \(newer.appVersion) is installed under this copy, which runs \(setup.version)")
+        } else {
+            AppLog.write("dpkg's record no longer has a newer Reqly than this copy, which runs \(setup.version)")
+        }
+        reschedule()
         onChange?()
-        return true
+        return newer != nil
     }
 
     private func fetch(automatic: Bool) async {

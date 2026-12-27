@@ -71,7 +71,7 @@ import Testing
     }
 
     /// 30 seconds after opening, a day after the last check that reached the list, an hour after
-    /// one that failed, and a time in the future as now.
+    /// one that failed, and a time in the future as no check.
     @Test func schedulesAsWindowsDoes() {
         let opened = Date(timeIntervalSince1970: 1_800_000_000)
         func due(lastChecked: TimeInterval? = nil, lastFailed: TimeInterval? = nil, now: TimeInterval) -> TimeInterval {
@@ -87,11 +87,138 @@ import Testing
         #expect(due(lastChecked: 31, now: 31) == 86_431)
         #expect(due(lastChecked: 31, lastFailed: 90_000, now: 90_000) == 93_600)
         #expect(due(lastFailed: 31, now: 31) == 3_631)
-        // The clock put back: a check "tomorrow" counts as now.
-        #expect(due(lastChecked: 500_000, now: 100) == 86_500)
+        // The clock put back: a check "tomorrow", or a failure, counts as none.
+        #expect(due(lastChecked: 500_000, now: 100) == 30)
+        #expect(due(lastFailed: 500_000, now: 100) == 30)
         #expect(UpdateSchedule.wait(until: opened + 30, now: opened) == 30)
         #expect(UpdateSchedule.wait(until: opened + 86_400, now: opened) == 3_600)
         #expect(UpdateSchedule.wait(until: opened, now: opened + 10) == 0)
+    }
+
+    /// The app's loop, which waits an hour at most and looks again, with the last check saved as
+    /// the clock was ahead and put back since, by an hour, days or a year: the first check comes
+    /// 30 seconds after opening, never once the clock has caught up.
+    @Test func checksSoonAfterTheClockWasPutBack() {
+        let opened = Date(timeIntervalSince1970: 1_800_000_000)
+        for ahead: TimeInterval in [3_600, 2 * 86_400, 30 * 86_400, 365 * 86_400] {
+            var now = opened
+            var checkedAt: TimeInterval?
+            while checkedAt == nil, now < opened + 400 * 86_400 {
+                let due = UpdateSchedule.due(
+                    openedAt: opened, lastChecked: opened + ahead, lastFailed: nil, now: now)
+                let wait = UpdateSchedule.wait(until: due, now: now)
+                if wait == 0 {
+                    checkedAt = now.timeIntervalSince(opened)
+                }
+                now += wait
+            }
+            #expect(checkedAt == 30, "with the last check \(ahead) seconds ahead")
+        }
+    }
+
+    /// A checker of a package's build of 1.0.0 that checks by itself, at times the test sets, of a
+    /// list in a file, with stand-ins in `folder` for apt's sources, dpkg's record and the link
+    /// that says whether the program was replaced, which starts as the program's own.
+    func checker(in folder: URL) throws -> (UpdatesModel, UpdatesStandInSettings) {
+        var setup = try self.setup(["--updates-feed", folder.appending(path: "Packages").path])
+        setup.sourcesFolder = folder.appending(path: "apt").path
+        setup.statusFile = folder.appending(path: "status").path
+        setup.programLink = folder.appending(path: "exe").path
+        try FileManager.default.createSymbolicLink(
+            atPath: setup.programLink, withDestinationPath: "/usr/lib/reqly/reqly")
+        let store = UpdatesStandInSettings()
+        return (UpdatesModel(setup: setup, store: store), store)
+    }
+
+    func scratchFolder() throws -> URL {
+        let folder = URL(filePath: NSTemporaryDirectory()).appending(path: "reqly-updates-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// A check that fails, as with no network, waits an hour before the next, rather than trying
+    /// again at once, as it would against a server that's down; one that reaches the list waits a
+    /// day.
+    @Test func waitsAnHourAfterAFailedCheck() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (updates, store) = try checker(in: folder)
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        updates.now = { clock }
+        updates.start(waits: false)
+        clock += 31
+        #expect(await updates.checkIfDue())
+        #expect(updates.fetches == 1 && updates.status == .unreachable)
+        clock += 1
+        #expect(!(await updates.checkIfDue()), "checked again a second after a failure")
+        clock += 3_598
+        #expect(!(await updates.checkIfDue()), "checked again within the hour")
+        #expect(updates.fetches == 1)
+        clock += 2
+        #expect(await updates.checkIfDue(), "didn't check again an hour after a failure")
+        #expect(updates.fetches == 2 && store.settings.lastCheckedForUpdates == nil)
+
+        try Data("Package: reqly\nVersion: 1.0.0-1\n".utf8).write(to: folder.appending(path: "Packages"))
+        clock += 3_601
+        #expect(await updates.checkIfDue())
+        #expect(updates.status == .upToDate && store.settings.lastCheckedForUpdates == clock)
+        clock += 3_601
+        #expect(!(await updates.checkIfDue()), "checked again within the day of a check that reached the list")
+        clock += 86_400
+        #expect(await updates.checkIfDue() && updates.fetches == 4)
+    }
+
+    /// A newer version installed under this copy, as dpkg's record says once the program has been
+    /// replaced, and gone again, as after a removal or a downgrade under the same copy: the record
+    /// is read each time, and checking by itself stops and comes back with it.
+    @Test func followsTheVersionInstalledUnderThisCopy() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (updates, store) = try checker(in: folder)
+        let record = folder.appending(path: "status")
+        func install(_ status: String, _ version: String) throws {
+            try Data("Package: reqly\nStatus: \(status)\nVersion: \(version)\n".utf8).write(to: record)
+        }
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        updates.now = { clock }
+        try store.changeSettings { $0.lastCheckedForUpdates = clock - 3_600 }
+        #expect(updates.words == UpdateWords.lastChecked(clock - 3_600))
+        // Waits by itself, for most of a day, which the test never lets pass.
+        updates.start()
+        defer { updates.stop() }
+        #expect(updates.isScheduled)
+
+        try install("install ok installed", "1.1.0-1")
+        updates.refresh()
+        #expect(updates.installed == nil, "found 1.1.0 with the program still there")
+        try FileManager.default.removeItem(atPath: updates.setup.programLink)
+        try FileManager.default.createSymbolicLink(
+            atPath: updates.setup.programLink, withDestinationPath: "/usr/lib/reqly/reqly (deleted)")
+        updates.refresh()
+        #expect(updates.installed?.appVersion == "1.1.0" && !updates.canCheck)
+        #expect(updates.words == "Reqly 1.1.0 is installed. Quit Reqly and open it again to use it.")
+        #expect(updates.trayWords == "Reqly 1.1.0 Is Installed…")
+        #expect(!updates.isScheduled, "it still waits to check, with 1.1.0 installed")
+
+        // Removed, its settings kept.
+        try install("deinstall ok config-files", "1.1.0-1")
+        updates.refresh()
+        #expect(updates.installed == nil && updates.canCheck && updates.trayWords == nil)
+        #expect(updates.words == UpdateWords.lastChecked(clock - 3_600))
+        #expect(updates.isScheduled, "it doesn't wait to check again, with 1.1.0 gone")
+
+        // Installed again, then a newer one, then put back to this copy's own version.
+        try install("install ok installed", "1.1.0-1")
+        updates.refresh()
+        #expect(updates.installed?.appVersion == "1.1.0")
+        try install("install ok installed", "1.2.0-1")
+        updates.refresh()
+        #expect(updates.installed?.appVersion == "1.2.0")
+        try install("install ok installed", "1.0.0-1")
+        updates.refresh()
+        #expect(updates.installed == nil && updates.isScheduled)
+        updates.stop()
+        #expect(!updates.isScheduled)
     }
 
     /// The words, as the plan has them, and the notification's.
