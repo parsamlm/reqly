@@ -83,6 +83,42 @@ import Testing
         }
     }
 
+    @Test func answersPipelinedRequestsInOrderWhenOneComesAsAResponseEnds() async throws {
+        // The app sends two requests at once, and a third that Reqly reads in the same turn of its event loop as the
+        // end of the first response, which it reads first. Reqly takes the second request once it's done with that
+        // read, and the third after it, so the app gets the responses in the order it asked. On one loop, which the
+        // test holds up while the end and the third request come, Reqly reads both in one turn.
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        do {
+            try await withHarness(group: group) { harness in
+                let id = UUID().uuidString
+                let got = try await withCollectingConnection(port: harness.proxyPort) { app in
+                    try await app.send(
+                        proxyRequest("GET", harness.originURL, "/held?id=\(id)")
+                            + proxyRequest("GET", harness.originURL, "/hello"))
+                    try await waitUntil { heldResponseCount(id) == 1 }
+                    group.next().execute { Thread.sleep(forTimeInterval: 0.3) }
+                    try await Task.sleep(for: .milliseconds(50))
+                    releaseHeldResponses(1, of: id)
+                    try await Task.sleep(for: .milliseconds(100))
+                    try await app.send(proxyRequest("GET", harness.originURL, "/chunked"))
+                    return await app.received.wait {
+                        $0.text.contains("\r\n\r\nhello") && $0.text.contains("\r\n0\r\n\r\n")
+                    }.text
+                }
+                let held = try #require(got.range(of: "\r\n\r\nheld")).lowerBound
+                let hello = try #require(got.range(of: "\r\n\r\nhello")).lowerBound
+                let chunked = try #require(got.range(of: "\r\n0\r\n\r\n")).lowerBound
+                #expect(held < hello)
+                #expect(hello < chunked)
+            }
+        } catch {
+            try await group.shutdownGracefully()
+            throw error
+        }
+        try await group.shutdownGracefully()
+    }
+
     @Test func relaysChunkedResponses() async throws {
         try await withHarness { harness in
             let response = try await withProxyConnection(port: harness.proxyPort) { app in
