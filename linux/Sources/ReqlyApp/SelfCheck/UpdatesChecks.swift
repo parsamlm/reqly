@@ -166,8 +166,9 @@ extension SelfCheck {
     /// Settings on General; Check Now there, its row saying Checking… and then what it found while
     /// Settings shows, with the keyboard's focus back on Check Now and the words heard; a newer
     /// version installed under this copy as Settings opens, then removed; the switch, saved, which
-    /// stops and starts the schedule; and Check for Updates…, which checks. Quitting stops the
-    /// check too, which the part can't see, as Reqly ends then.
+    /// stops and starts the schedule; Check for Updates…, which checks; and a failed check, which
+    /// keeps what the one before found. Quitting stops the check too, which the part can't see, as
+    /// Reqly ends then.
     private func checkAppsOwn(given: [String], feed: FeedStandIn, sources: URL, record: URL, link: URL) async throws {
         let own = model.updates
         let ownSetup = own.setup
@@ -261,6 +262,22 @@ extension SelfCheck {
             settings.isShowing && own.fetches == fetches + 1 && !own.isChecking
         }
         note("show-updates and Check for Updates… open Settings on General; the switch saves and reschedules")
+
+        // A check that fails once one found 1.3.0 keeps it, before the failure, with the row
+        // that says what installs it.
+        feed.answer = .answer(status: 503, body: "Service Unavailable")
+        // Check for Updates…' check has ended once its task has.
+        await settle()
+        let checked = own.fetches
+        await own.check()
+        try require(own.fetches == checked + 1, "the check after Check for Updates… fetched nothing")
+        let failed = "Reqly 1.3.0 is available. \(UpdateWords.answered(503))"
+        try require(
+            subtitle(group.versionRow) == failed && isVisible(group.systemRow),
+            "after a 503, Settings says “\(subtitle(group.versionRow))”, with the system's row: "
+                + "\(isVisible(group.systemRow))")
+        feed.answer = .answer(status: 200, body: Self.list(["1.0.0-1", "1.3.0-1"]))
+        note("a 503 once 1.3.0 was found: “\(failed)”, with “\(UpdateWords.systemInstalls)”")
     }
 
     /// Check Now from the keyboard, with Settings showing: its row says Checking…, then what the

@@ -267,6 +267,37 @@ import Testing
         }
     }
 
+    /// What a check found stays until a later one that reaches the list says otherwise: one that
+    /// fails, as apt.reqly.net answers 503 or can't be reached, keeps the version found, and says
+    /// it before the failure, so Settings' rows under it, which say what installs it, still name
+    /// it, and the panel's entry stays; one that finds no newer version takes both away.
+    @Test func keepsWhatItFoundUntilTheListSaysOtherwise() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let newer = FeedStandIn.Answer.answer(status: 200, body: "Package: reqly\nVersion: 1.1.0-1\n")
+        let feed = try await FeedStandIn.start(answer: newer, folder: folder)
+        let (updates, store) = try checker(in: folder, feed: feed)
+        await updates.check()
+        #expect(updates.words == "Reqly 1.1.0 is available." && updates.trayWords == "Reqly 1.1.0 Is Available…")
+        feed.answer = .answer(status: 503, body: "")
+        await updates.check()
+        #expect(updates.status == .answered(503) && updates.available?.appVersion == "1.1.0")
+        #expect(updates.words == "Reqly 1.1.0 is available. apt.reqly.net answered with 503. Try again later.")
+        #expect(updates.trayWords == "Reqly 1.1.0 Is Available…")
+        feed.answer = .answer(status: 200, body: "Package: reqly\nVersion: 1.0.0-1\n")
+        await updates.check()
+        #expect(updates.status == .upToDate && updates.words == UpdateWords.upToDate)
+        #expect(updates.available == nil && updates.trayWords == nil, "up to date, it kept \(updates.trayWords ?? "")")
+
+        feed.answer = newer
+        await updates.check()
+        await feed.stop()
+        await updates.check()
+        #expect(updates.status == .unreachable && updates.trayWords == "Reqly 1.1.0 Is Available…")
+        #expect(updates.words == "Reqly 1.1.0 is available. \(UpdateWords.unreachable)")
+        #expect(store.settings.notifiedUpdate == "1.1.0", "Check Now didn't note 1.1.0 as said")
+    }
+
     /// A newer version installed under this copy, as dpkg's record says once the program has been
     /// replaced, and gone again, as after a removal or a downgrade under the same copy: the record
     /// is read each time, and checking by itself stops and comes back with it.

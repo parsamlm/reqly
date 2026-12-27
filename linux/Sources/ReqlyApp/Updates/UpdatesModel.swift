@@ -189,7 +189,9 @@ final class UpdatesModel {
 
     var isChecking: Bool { status == .checking }
 
-    /// The words for the row with this copy's version.
+    /// The words for the row with this copy's version. A check that fails keeps the version an
+    /// earlier one found, which is still out, and says it before the failure, as the rows under it
+    /// go on to say what installs it.
     var words: String {
         if let refusal = setup.refusal {
             return refusal == .developmentBuild ? UpdateWords.developmentBuild : UpdateWords.testRun
@@ -199,13 +201,18 @@ final class UpdatesModel {
         }
         switch status {
         case .checking: return UpdateWords.checking
-        case .unreachable: return UpdateWords.unreachable
-        case .answered(let code): return UpdateWords.answered(code)
+        case .unreachable: return afterFound(UpdateWords.unreachable)
+        case .answered(let code): return afterFound(UpdateWords.answered(code))
         case .available(let version): return UpdateWords.available(version)
         case .upToDate: return UpdateWords.upToDate
         case .notChecked:
             return store.settings.lastCheckedForUpdates.map { UpdateWords.lastChecked($0) } ?? UpdateWords.notChecked
         }
+    }
+
+    /// A failure's words, after the version found before, if one was.
+    private func afterFound(_ failure: String) -> String {
+        available.map { "\(UpdateWords.available($0)) \(failure)" } ?? failure
     }
 
     /// The panel's menu's entry while there's a newer version, or one is installed.
