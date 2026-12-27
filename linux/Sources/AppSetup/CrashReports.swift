@@ -509,37 +509,49 @@ public enum CrashReports {
     /// `Crash-<time>.txt` and `.json`, the newest 5 crashes', to attach to an issue, and the
     /// files of runs that ended without one, as when the computer went off, go, as do reports of
     /// another program, which aren't Reqly's. Another Reqly's runs, such as a build of your own,
-    /// and their reports, are left for it.
+    /// and a Reqly's that still runs, are left alone, with their reports.
     public static func find(in folder: URL, since: Date?, details: Details, machine: Machine = .current) -> Crash? {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return nil }
         var runs: [Run] = []
-        var running: Set<Int32> = []
-        var others: [Run] = []
+        var leftAlone: [Run] = []
         for name in names.sorted() where name.hasPrefix(runPrefix) && name.hasSuffix(".txt") {
             guard let run = readRun(folder.appending(path: name)) else { continue }
-            guard run.details.program == details.program else {
-                others.append(run)
-                continue
+            if run.details.program != details.program
+                || run.boot == machine.bootID && machine.isRunning(run.process, run.details.program)
+            {
+                leftAlone.append(run)
+            } else {
+                runs.append(run)
             }
-            if run.boot == machine.bootID, machine.isRunning(run.process, run.details.program) {
-                running.insert(run.process)
-                continue
-            }
-            runs.append(run)
         }
-        var reports = names.sorted().compactMap { ReportFile(name: $0, in: folder) }.filter { report in
-            !running.contains(report.process) && !others.contains { report.pairs(with: $0, machine: machine) }
+        // Each report is the latest run's of its process that started before it, in its boot, as
+        // a process's number comes again after a reboot.
+        var reports: [ReportFile] = []
+        var runsReports: [URL: [ReportFile]] = [:]
+        let candidates = runs.map { (run: $0, isLeftAlone: false) } + leftAlone.map { (run: $0, isLeftAlone: true) }
+        for report in names.sorted().compactMap({ ReportFile(name: $0, in: folder) }) {
+            let owner = candidates.filter { report.pairs(with: $0.run, machine: machine) }.max {
+                ($0.run.started ?? .distantPast) < ($1.run.started ?? .distantPast)
+            }
+            if let owner {
+                if !owner.isLeftAlone {
+                    runsReports[owner.run.file, default: []].append(report)
+                }
+            } else {
+                reports.append(report)
+            }
         }
         var crashes: [Found] = []
         for run in runs {
+            // The run's newest, which ended it: Swift's runtime reports a fatal signal another
+            // program sends, and goes on.
+            let ownReports = (runsReports[run.file] ?? []).sorted { $0.time > $1.time }
             var report: (file: ReportFile, report: Report)?
-            if let index = reports.firstIndex(where: { $0.pairs(with: run, machine: machine) }) {
-                let file = reports.remove(at: index)
-                if let read = file.report, read.isFrom(run.details.program) {
-                    report = (file, read)
-                } else {
-                    unlink(file.url.path)
-                }
+            if let newest = ownReports.first, let read = newest.report, read.isFrom(run.details.program) {
+                report = (newest, read)
+            }
+            for file in ownReports where file.url != report?.file.url {
+                unlink(file.url.path)
             }
             let lines = LogLines(run.log, process: run.process)
             guard report != nil || lines.saysItCrashed else {

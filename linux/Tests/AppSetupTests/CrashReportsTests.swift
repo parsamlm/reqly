@@ -282,6 +282,54 @@ import Testing
         #expect(!report.pairs(with: other, machine: Self.machine(left)))
     }
 
+    /// A process's number comes again after a reboot: a Reqly that runs now, as the process an
+    /// earlier boot's crashed run was, leaves that run's report to it, which is offered with its
+    /// frames, and kept.
+    @Test func pairsAReportWhoseProcessRunsAgainInThisBoot() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let left = try Self.copy("glib", to: folder)
+        let booted = left.crashed.addingTimeInterval(600)
+        let machine = CrashReports.Machine(bootID: "this boot", bootTime: booted, yours: Self.yours) { process, _ in
+            process == left.process
+        }
+        let running = try CrashReports.RunFile.make(
+            in: folder, details: Self.details, takesStandardError: false, machine: machine,
+            now: booted.addingTimeInterval(30), process: left.process)
+        let crash = try #require(
+            CrashReports.find(in: folder, since: nil, details: Self.details, machine: machine))
+        #expect(crash.file.pathExtension == "json" && crash.frames > 5)
+        let stem = "Crash-\(CrashReports.stamp(left.crashed))"
+        let kept = ["\(stem).json", "\(stem).txt", running.url.lastPathComponent].sorted()
+        #expect(Self.names(in: folder) == kept)
+        #expect(CrashReports.find(in: folder, since: Date(), details: Self.details, machine: machine) == nil)
+        #expect(Self.names(in: folder) == kept)
+    }
+
+    /// A process's number comes again in a later boot: the crash's report is the latest run's of
+    /// that process before it, not an earlier boot's run's, which ended without a crash and goes.
+    @Test func givesAReportToTheLatestRunOfItsProcess() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let left = try Self.copy("glib", to: folder)
+        let earlier = CrashReports.Machine(bootID: "an earlier boot", bootTime: nil, yours: Self.yours) { _, _ in
+            false
+        }
+        _ = try CrashReports.RunFile.make(
+            in: folder, details: Self.details, takesStandardError: false, machine: earlier,
+            now: left.started.addingTimeInterval(-86_400), process: left.process)
+        let machine = CrashReports.Machine(
+            bootID: "this boot", bootTime: left.crashed.addingTimeInterval(600), yours: Self.yours
+        ) { _, _ in false }
+        let crash = try #require(
+            CrashReports.find(in: folder, since: nil, details: Self.details, machine: machine))
+        #expect(crash.file.pathExtension == "json" && crash.frames > 5)
+        let stem = "Crash-\(CrashReports.stamp(left.crashed))"
+        #expect(Self.names(in: folder) == ["\(stem).json", "\(stem).txt"])
+        let run = try String(contentsOf: folder.appending(path: "\(stem).txt"), encoding: .utf8)
+        #expect(run.contains("\nBoot: \(left.boot)\n"))
+    }
+
     /// The 5 newest crashes' files are kept, to attach later.
     @Test func keepsTheNewestFive() throws {
         let folder = try scratchFolder()
