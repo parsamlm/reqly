@@ -45,11 +45,12 @@ extension SelfCheck {
         note("this run's own check is a test run's again, and the stand-in heard \(feed.requests.count) requests")
     }
 
-    /// This run's own: a test run with no feed, which never checks, nor shows Check Now, with the
-    /// words of a development build, or a test run's, for the package's build. Check for
-    /// Updates… opens Settings on General, and checks nothing.
+    /// This run's own, which the app started as it opened: a test run with no feed, which never
+    /// checks, nor shows Check Now, with the words of a development build, or a test run's, for
+    /// the package's build. Check for Updates… opens Settings on General, and checks nothing.
     private func checkOwnUpdates() async throws {
         let own = model.updates
+        try require(own.hasStarted, "the app didn't start its update check as it opened")
         let refusal: UpdatesSetup.Refusal = App.isDevelopmentBuild ? .developmentBuild : .testRun
         try require(
             own.setup.refusal == refusal, "this run's check is refused as \(String(describing: own.setup.refusal))")
@@ -74,8 +75,8 @@ extension SelfCheck {
         adw_dialog_close(cast(settings.dialog))
         try await until("Settings to close") { !settings.isShowing }
         note(
-            "this run: “\(words)”, with no Check Now; Check for Updates… opened Settings on General and fetched nothing"
-        )
+            "this run, started as the app opened: “\(words)”, with no Check Now; Check for Updates… opened Settings "
+                + "on General and fetched nothing")
     }
 
     private func checkUpdates(feed: FeedStandIn, folder: URL) async throws {
