@@ -3,17 +3,18 @@
 # from that build's debug information. The package's program goes without it, so its frames give
 # offsets and function names, such as "4  reqly  +0xf1e270  static SmokeCrash.crash(_:app:) + 835",
 # which this gives as "4  reqly  static SmokeCrash.crash(_:app:) at SmokeCrash.swift:42".
-#   linux/scripts/symbolicate.sh <report> [<folder, or reqly_<version>_<arch>.debug>]
+#   linux/scripts/symbolicate.sh <report> [<folder, or .debug file>]
 # The report is the issue's text, saved to a file, or Swift's report of the crash, a JSON file in
 # ~/.local/state/reqly/Crashes, either Crash-<time>.json, which Reqly kept, or the
-# reqly-<process>-<time>.json Swift wrote. The issue says Reqly's version, and the JSON's
-# Crash-<time>.txt beside it does. That version's debug information is in
-# linux/.build/symbols/<version>, unless the second argument says where: package.sh writes
-# reqly_<version>_<arch>.debug beside each package, and CI keeps it with the run, so put each
-# release's there. Of the files there, the one with the report's build ID is used, so it's the
-# same build's. For a build of your own, give its program, which has its debug information. It
-# needs Swift's toolchain, for its llvm-symbolizer and swift-demangle, readelf, and python3 for a
-# JSON report.
+# reqly-<process>-<time>.json Swift wrote. The issue says Reqly's version, such as 1.0.0 in its
+# "- Reqly 1.0.0, build ..." line, and the JSON's Crash-<time>.txt beside it does. That version's
+# debug information is in a folder named for it, linux/.build/symbols/1.0.0, unless the second
+# argument says where, or names the file: package.sh writes reqly_<package version>_<arch>.debug,
+# such as reqly_1.0.0-1_arm64.debug, beside each package, and CI keeps it with the run, so put
+# each release's there, in its version's folder. Of the files there, the one with the report's
+# build ID is used, so it's the same build's. For a build of your own, give its program, which
+# has its debug information. It needs Swift's toolchain, for its llvm-symbolizer and
+# swift-demangle, readelf, and python3 for a JSON report.
 set -euo pipefail
 
 fail() {
@@ -102,7 +103,8 @@ else
             symbols=$root/linux/.build/symbols
         fi
     fi
-    [[ -d $symbols ]] || fail "there's no $symbols. Put the release's reqly_<version>_<arch>.debug files there."
+    [[ -d $symbols ]] ||
+        fail "there's no $symbols. Put the release's .debug files there, such as reqly_1.0.0-1_arm64.debug."
     [[ -n $build ]] || fail "the report doesn't say its build ID: give the .debug file to use."
     debug=
     while IFS= read -r -d '' file; do
