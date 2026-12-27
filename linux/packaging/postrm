@@ -11,8 +11,10 @@
 # link, whose first line is still Reqly's; /etc/default/reqly only when Reqly wrote it, and
 # otherwise the lines in it that say Reqly added the source, through a link if it's one, which
 # stays; the key only when no source apt reads names it, so a source you set up by hand keeps
-# working; and /var/lib/reqly, where postinst notes the system's release and the key it copied.
-# linux/scripts/package.sh packs it.
+# working; and /var/lib/reqly, where postinst notes the system's release and the key it copied,
+# but for that note while the key stays: without it, the next package installed, even an older
+# one, would copy its own keyring over the key, as on a first install. linux/scripts/package.sh
+# packs it.
 #   postrm remove   takes the roots out
 #   postrm purge    takes the roots out, and what postinst wrote
 #   postrm upgrade|failed-upgrade|abort-install|abort-upgrade|disappear ...
@@ -101,5 +103,10 @@ fi
 if [ -f "$keyring" ] && ! named "$keyring"; then
     rm -f "$keyring"
 fi
-rm -rf "$state"
+if [ -e "$keyring" ] || [ -L "$keyring" ]; then
+    rm -rf "$state/codename" "$state/codename.new" "$state/keyring.new"
+    rmdir "$state" 2>/dev/null || true
+else
+    rm -rf "$state"
+fi
 exit 0

@@ -28,12 +28,12 @@
 #   than the one it noted: so the same package installed again leaves a key they put there, which
 #   may be newer than any Reqly put there, and an upgrade still always brings a newer key. postinst
 #   never follows a link there: when it copies, the link is replaced by a file.
-# - With no note it can read, as after a purge that kept the key for a source of yours, since
-#   purge takes /var/lib/reqly out, or with /var/lib/reqly deleted, or a note that's a link or holds
-#   anything but that one line, postinst copies the carried keyring, as on a first install. Leaving
-#   the key there instead could leave an older one for good, since no later package could tell how
-#   new it is either. A first install from an old release's link gets that release's key, so
-#   install the newest.
+# - With no note it can read, as with /var/lib/reqly deleted, or a note that's a link or holds
+#   anything but that one line, postinst copies the carried keyring, as on a first install.
+#   Leaving the key there instead could leave an older one for good, since no later package could
+#   tell how new it is either. Purge keeps the note while it keeps the key, for a source of yours,
+#   so a package installed after it still can. A first install from an old release's link gets
+#   that release's key, so install the newest.
 # The source is /etc/apt/sources.list.d/reqly.sources. It's added only when /etc/default/reqly
 # doesn't say add_repository=no, Reqly hasn't added it before, which repository_added=yes there
 # says, so a source you deleted stays deleted, and no other source names apt.reqly.net, since two

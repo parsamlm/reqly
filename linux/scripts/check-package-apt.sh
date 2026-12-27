@@ -60,9 +60,11 @@
 #                it, the next version doesn't add it again
 #   by-hand      beside a source you wrote, in reqly.sources, another .sources, a .list or
 #                sources.list, and a reqly.sources of yours for another address, the package adds
-#                nothing, and purge keeps that source and its key. Nor does it write over a
-#                reqly.sources that's a link, to a file exactly as Reqly writes it or to nothing,
-#                which purge leaves too. A source that's only a comment doesn't count
+#                nothing, and purge keeps that source and its key, and the note beside the key, so
+#                an older version installed by hand after the purge leaves the newer key there. Nor
+#                does it write over a reqly.sources that's a link, to a file exactly as Reqly writes
+#                it or to nothing, which purge leaves too. A source that's only a comment doesn't
+#                count
 #   arguments    postinst's and postrm's other arguments change nothing, even with no source, key
 #                or settings, and ones they don't know fail; a release's postinst moves the beta
 #                source to stable, but not one you changed to beta
@@ -855,20 +857,29 @@ switchedOff() {
 byHand() {
     local hand target
     fresh
-    # As the install page has you set it up.
-    install -m 0644 "$keyring" "$installed"
+    # As the install page has you set it up, with the newer key.
+    install -m 0644 "$newer" "$installed"
     printf 'Types: deb\nURIs: https://apt.reqly.net\nSuites: stable\nComponents: main\nSigned-By: %s\n' \
         "$installed" >"$source"
     hand=$(state "$source")
-    run apt-get install -y --no-install-recommends "$deb"
+    run apt-get install -y --no-install-recommends "$work/next.deb"
     [[ $(state "$source") == "$hand" ]] || fail "postinst changed a reqly.sources you wrote."
     gone "$settings" "beside a source you wrote"
-    keyIs "$keyring" "beside a source you wrote"
+    keyIs "$newer" "beside a source you wrote"
+    noteIs "$newer" "beside a source you wrote, with the carried keyring's bytes"
     run apt-get purge -y reqly
     [[ $(state "$source") == "$hand" ]] || fail "purge changed a reqly.sources you wrote."
-    keyIs "$keyring" "after purge, as your source names it"
-    leftovers "$source" "$installed"
-    rm "$source" "$installed"
+    keyIs "$newer" "after purge, as your source names it"
+    noteIs "$newer" "after purge, which keeps the note beside the key it keeps"
+    leftovers "$source" "$installed" /var/lib/reqly
+    # So an older version installed by hand after the purge leaves the newer key.
+    run apt-get install -y --no-install-recommends "$deb"
+    keyIs "$newer" "an older version installed by hand after a purge that kept the key leaves it"
+    noteIs "$newer" "an older version installed by hand after a purge that kept the key leaves the note"
+    run apt-get purge -y reqly
+    keyIs "$newer" "after purging the older version, as your source names it"
+    leftovers "$source" "$installed" /var/lib/reqly
+    rm -r "$source" "$installed" /var/lib/reqly
 
     printf 'deb [signed-by=%s] https://apt.reqly.net stable main\n' "$installed" >"$byHand"
     run apt-get install -y --no-install-recommends "$deb"
@@ -877,8 +888,8 @@ byHand() {
     keyIs "$keyring" "beside a .list you wrote"
     run apt-get purge -y reqly
     keyIs "$keyring" "after purge, as your .list names it"
-    leftovers "$installed"
-    rm "$byHand" "$installed"
+    leftovers "$installed" /var/lib/reqly
+    rm -r "$byHand" "$installed" /var/lib/reqly
 
     printf 'Types: deb\nURIs: https://apt.reqly.net\nSuites: stable\nComponents: main\nSigned-By: %s\n' \
         "$installed" >"$byHandSources"
@@ -888,8 +899,8 @@ byHand() {
     keyIs "$keyring" "beside another .sources you wrote"
     run apt-get purge -y reqly
     keyIs "$keyring" "after purge, as your other .sources names it"
-    leftovers "$installed"
-    rm "$byHandSources" "$installed"
+    leftovers "$installed" /var/lib/reqly
+    rm -r "$byHandSources" "$installed" /var/lib/reqly
 
     saveList
     printf 'deb [signed-by=%s] https://apt.reqly.net stable main\n' "$installed" >>"$list"
@@ -899,9 +910,9 @@ byHand() {
     keyIs "$keyring" "beside a line in sources.list"
     run apt-get purge -y reqly
     keyIs "$keyring" "after purge, as sources.list names it"
-    leftovers "$installed"
+    leftovers "$installed" /var/lib/reqly
     restoreList
-    rm "$installed"
+    rm -r "$installed" /var/lib/reqly
 
     # A reqly.sources of yours for another address, such as a mirror's, isn't Reqly's to write.
     printf 'Types: deb\nURIs: https://mirror.invalid/reqly\nSuites: stable\nComponents: main\nSigned-By: %s\n' \
@@ -914,8 +925,8 @@ byHand() {
     run apt-get purge -y reqly
     [[ $(state "$source") == "$hand" ]] || fail "purge changed a reqly.sources of yours for another address."
     keyIs "$keyring" "after purge, as your reqly.sources for another address names it"
-    leftovers "$source" "$installed"
-    rm "$source" "$installed"
+    leftovers "$source" "$installed" /var/lib/reqly
+    rm -r "$source" "$installed" /var/lib/reqly
 
     # A link to a file of yours elsewhere, as a tool that keeps your sources might make, exactly as
     # a release's package writes Reqly's, and settings that say Reqly added it: a link is never
@@ -939,8 +950,8 @@ byHand() {
     [[ $(state "$linked/reqly.sources") == "$target" ]] || fail "purge changed the source a link points to."
     keyIs "$keyring" "after purge, as the source the link points to names it"
     gone "$settings" "after purge, as Reqly wrote it"
-    leftovers "$source" "$installed" "$linked/reqly.sources"
-    rm -r "$source" "$linked" "$installed"
+    leftovers "$source" "$installed" "$linked/reqly.sources" /var/lib/reqly
+    rm -r "$source" "$linked" "$installed" /var/lib/reqly
 
     # A link that points nowhere, with no settings: postinst leaves it, and says nothing.
     ln -s "$linked/gone.sources" "$source"
