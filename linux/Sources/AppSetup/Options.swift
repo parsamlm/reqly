@@ -60,9 +60,9 @@ public struct Options: Sendable, Equatable {
     /// build's copy, in place of the installed one. pkexec runs it as root, so it's a full path.
     public var trustHelper: String?
 
-    // With Windows' names: the rules, connections, protobuf and devices files, the secrets, the
-    // network devices choice, the update check and Welcome's. The crash reports come in Step 6;
-    // they're taken now, so test runs have Windows' command lines.
+    // With Windows' names, so test runs have Windows' command lines: the rules, connections,
+    // protobuf and devices files, the secrets, the network devices choice, the update check, the
+    // crash reports and Welcome's.
     public var rulesFile: String?
     public var connectionsFile: String?
     public var protobufFile: String?
