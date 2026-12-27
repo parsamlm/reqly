@@ -75,9 +75,10 @@ func allowEnoughOpenFiles() {
 /// a test's own listener, as it might a port that was only free when it was picked.
 let refusingPort = 1
 
-/// How long a test waits for what it expects before it fails. On a busy CI machine, running
-/// the whole suite at once can hold a test up for several seconds.
-let waitLimit = Duration.seconds(30)
+/// How long a test waits for what it expects before it fails: most of the suite's minute, which still
+/// catches what never comes. On a busy CI machine, running the whole suite at once can hold a test up
+/// for more than half a minute, as when it opens the first connections to a test website.
+let waitLimit = Duration.seconds(50)
 
 /// Waits until `condition` holds, checking every 10 ms.
 func waitUntil(timeout: Duration = waitLimit, _ condition: () -> Bool) async throws {
@@ -418,6 +419,18 @@ final class OriginHandler: ChannelInboundHandler {
             let writer = try? connection.pipeline.syncOperations.handler(type: RawFrameWriter.self)
             writer?.sendHead(on: Int(stream), thenDataOn: Int(Int32.max))
             (try? connection.pipeline.syncOperations.handler(type: Deafness.self))?.isDeaf = true
+        case "/head-then-no-such-stream-then-end":
+            // Over HTTP/2, the head of the answer, then a frame for a stream the app never opened, which ends the
+            // whole connection for the app once it has the head, in one write. Once the website reads the GOAWAY the
+            // app sends as it takes that frame, so in a later read of the app's, it sends the end of the answer,
+            // with "hello", before it answers the app's close.
+            guard let connection = context.channel.parent,
+                let stream = try? context.channel.syncOptions?.getOption(HTTP2StreamChannelOptions.streamID),
+                let writer = try? connection.pipeline.syncOperations.handler(type: RawFrameWriter.self),
+                let watcher = try? connection.pipeline.syncOperations.handler(type: OriginConnectionWatcher.self)
+            else { break }
+            watcher.whenGoAwayCame = { writer.sendEnd(on: Int(stream), with: "hello") }
+            writer.sendHead(on: Int(stream), thenDataOn: Int(Int32.max))
         case "/body-then-no-such-stream":
             // Over HTTP/2, as the request's head comes, 80 KB of body, more than Reqly takes for an app that reads
             // none of it: the 64 KB the app's window lets through, and the 8 KB NIO holds for the app's stream before

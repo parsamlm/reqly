@@ -741,6 +741,8 @@ final class OriginConnectionWatcher: ChannelInboundHandler {
     private let endedForResets: SecureOriginServer.Counter
     /// What the website does once the app answers a PING, if anything.
     var whenPingAnswered: (() -> Void)?
+    /// What the website does once the app sends a GOAWAY, if anything.
+    var whenGoAwayCame: (() -> Void)?
 
     init(largestIncrease: SecureOriginServer.Counter, endedForResets: SecureOriginServer.Counter) {
         self.largestIncrease = largestIncrease
@@ -761,6 +763,9 @@ final class OriginConnectionWatcher: ChannelInboundHandler {
         } else if case .ping(_, ack: true) = frame.payload, let answered = whenPingAnswered {
             whenPingAnswered = nil
             answered()
+        } else if case .goAway = frame.payload, let came = whenGoAwayCame {
+            whenGoAwayCame = nil
+            came()
         }
         context.fireChannelRead(data)
     }
@@ -821,6 +826,14 @@ final class RawFrameWriter: ChannelOutboundHandler {
         Self.write(type: 0, flags: 0x1, stream: stream, payload: [], to: &frames)
         Self.write(type: 0, flags: 0, stream: other, payload: [], to: &frames)
         context.writeAndFlush(NIOAny(frames), promise: nil)
+    }
+
+    /// Sends a DATA frame with `text` that ends `stream`.
+    func sendEnd(on stream: Int, with text: String) {
+        guard let context else { return }
+        var frame = context.channel.allocator.buffer(capacity: 9 + text.utf8.count)
+        Self.write(type: 0, flags: 0x1, stream: stream, payload: Array(text.utf8), to: &frame)
+        context.writeAndFlush(NIOAny(frame), promise: nil)
     }
 
     /// Sends a WINDOW_UPDATE for the connection that adds nothing, which HTTP/2 doesn't allow, then the head of a 204

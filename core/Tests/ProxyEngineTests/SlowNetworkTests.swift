@@ -76,17 +76,13 @@ import Testing
 
     @Test func leavesOtherHostsAlone() async throws {
         try await withHarness { harness in
-            harness.proxy.setRules(slow(far(10_000), hosts: ["*.weatherly.dev"]))
+            // Slowed, the response would take two round trips of a minute each, past the suite's minute, so it
+            // comes at all only if it isn't, however long a busy machine holds it up.
+            harness.proxy.setRules(slow(far(60_000), hosts: ["*.weatherly.dev"]))
             let response = try await withProxyConnection(port: harness.proxyPort) { app in
                 try await app.send(.GET, "\(harness.originURL)/hello")
             }
             #expect(response.body == "hello")
-            // Slowed, it would take two round trips. The engine's own times, from the request to
-            // the end of the response, since a busy machine can hold the test up for seconds.
-            let events = try await harness.log.wait { $0.contains(where: \.isResponseEnd) }
-            let started = try #require(events.first { $0.requestHead != nil }?.time)
-            let ended = try #require(events.first(where: \.isResponseEnd)?.time)
-            #expect(ended.timeIntervalSince(started) < 10)
         }
     }
 

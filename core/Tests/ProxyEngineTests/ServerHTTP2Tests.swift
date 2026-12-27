@@ -299,13 +299,18 @@ import Testing
         // The server sends the head of a response, then something that ends the whole connection, and reads nothing
         // more, so it never answers Reqly's close, which TLS waits for, for up to 5 seconds. The exchange on it ends
         // without waiting for that, and a request that comes in that time goes over another connection, rather than
-        // the one NIO is done with. A busy machine can hold the next request up until the connection has closed, when
-        // it goes over another whatever Reqly did, so the check goes again with a website of its own, as long as a
-        // try that takes as long as the last still fits in the suite's minute, and otherwise says it couldn't check.
+        // the one NIO is done with. A busy machine can hold up the end of the exchange for seconds, or the next
+        // request until the connection has closed, when it goes over another whatever Reqly did, so the check goes
+        // again with a website of its own, as long as a try that takes as long as the last still fits in the suite's
+        // minute. It fails if the exchange never ended seconds before the connection closed, and otherwise says it
+        // couldn't check the next request.
         let start = ContinuousClock.now
+        var endedFirst = false
         for _ in 0..<3 {
             let tried = ContinuousClock.now
-            if try await sendNextRequestAsAConnectionThatBrokeCloses() {
+            let outcome = try await sendNextRequestAsAConnectionThatBrokeCloses()
+            endedFirst = endedFirst || outcome.endedFirst
+            if outcome.endedFirst, outcome.cameInTime {
                 return
             }
             let now = ContinuousClock.now
@@ -313,13 +318,17 @@ import Testing
                 break
             }
         }
-        print("Not checked: on a machine this busy, the next request came only once the connection had closed")
+        #expect(endedFirst, "The exchange ended only as the connection that broke closed")
+        if endedFirst {
+            print("Not checked: on a machine this busy, the next request came only once the connection had closed")
+        }
     }
 
-    /// One try of the check above, with a website of its own: whether the next request came before the connection that
-    /// broke closed, as only then could it have gone over that connection.
-    private func sendNextRequestAsAConnectionThatBrokeCloses() async throws -> Bool {
-        var cameInTime = false
+    /// One try of the check above, with a website of its own: whether the exchange on the connection that broke ended
+    /// seconds before the connection closed, and whether the next request came before it closed, as only then could
+    /// it have gone over that connection.
+    private func sendNextRequestAsAConnectionThatBrokeCloses() async throws -> (endedFirst: Bool, cameInTime: Bool) {
+        var outcome = (endedFirst: false, cameInTime: false)
         try await withDecryptingHarness(http2Origin: true) { harness in
             let origin = harness.origin.authority
             let app = try await harness.openSecureConnection(inside: .http2)
@@ -337,17 +346,15 @@ import Testing
             #expect(next.hasEnded)
             #expect(next.bodyBytes == 5)
             #expect(harness.origin.connectionCount == 2)
-            // The exchange ended seconds before TLS gave up and the connection closed, by the times Reqly and the
-            // website noted as each happened.
+            // By the times Reqly and the website noted as each happened.
             try await waitUntil { !harness.origin.connectionCloseTimes.isEmpty }
             let events = try await harness.log.wait { $0.contains { $0.failure != nil } }
             let ended = try #require(events.first { $0.failure != nil }?.time)
             let sent = try #require(events.first { $0.requestHead?.target == "/hello" }?.time)
             let closed = try #require(harness.origin.connectionCloseTimes.first)
-            #expect(closed.timeIntervalSince(ended) > 2)
-            cameInTime = sent < closed
+            outcome = (closed.timeIntervalSince(ended) > 2, sent < closed)
         }
-        return cameInTime
+        return outcome
     }
 
     @Test func givesASlowAppTheEndOfAResponseThatCameWithWhatBrokeTheConnection() async throws {
@@ -374,6 +381,24 @@ import Testing
             #expect(slow.watcher.hasEnded)
             let events = try await harness.log.wait { $0.contains { $0.isResponseEnd || $0.failure != nil } }
             #expect(events.compactMap(\.failure).isEmpty)
+        }
+    }
+
+    @Test func givesAnAppNothingAServerSendsAfterWhatBrokeTheConnection() async throws {
+        // The server sends the head of a response, then something that ends the whole connection, and once it has
+        // read the GOAWAY Reqly sends for that, so in a later read of Reqly's, the end of the response. HTTP/2 has an
+        // endpoint close the connection after such an error, so the exchange ends with what came before it, at once,
+        // rather than with what the server sends until the connection has closed.
+        try await withDecryptingHarness(http2Origin: true) { harness in
+            let app = try await harness.openSecureConnection(inside: .http2)
+            let broken = try await openStream(
+                on: app, .GET, "/head-then-no-such-stream-then-end", harness.origin.authority)
+            try await waitUntil { broken.watcher.isClosed }
+            #expect(broken.watcher.status == 200)
+            #expect(broken.watcher.bodyBytes == 0)
+            #expect(!broken.watcher.hasEnded)
+            let events = try await harness.log.wait { $0.contains { $0.failure != nil } }
+            #expect(events.filter(\.isResponseEnd).isEmpty)
         }
     }
 

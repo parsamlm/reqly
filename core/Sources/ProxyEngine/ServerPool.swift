@@ -276,9 +276,10 @@ final class HTTP2ConnectionWatcher: ChannelInboundHandler {
         connection.failure = error
         if framesSent.goAway {
             // NIO took what the server sent as the end of the whole connection, and told the server so. It reads
-            // none of the frames after it, but leaves the connection open. It closes now, and the requests that
-            // come next go over another. NIO tells of the errors that end a stream alone the same way, without a
-            // GOAWAY, and the rest of the connection carries on.
+            // none of the frames after it, as HTTP2ReadsAfterGoAway drops what comes from now on, but leaves the
+            // connection open. It closes now, and the requests that come next go over another. NIO tells of the
+            // errors that end a stream alone the same way, without a GOAWAY, and the rest of the connection carries
+            // on.
             connection.isGoingAway = true
             pool?.remove(connection)
             context.close(promise: nil)
@@ -297,6 +298,27 @@ final class HTTP2ConnectionWatcher: ChannelInboundHandler {
 /// Tells a stream to a server on HTTP/2 that NIO is done with its connection: what NIO read for the stream is all
 /// that comes, though the stream closes only once the connection has.
 struct HTTP2ConnectionDone {}
+
+/// Sits in front of NIO's handler on a connection to a server on HTTP/2, and drops what the server sends once NIO has
+/// sent its GOAWAY. NIO stops at the frame it couldn't take, but would go on with what comes after it, in the reads
+/// that follow, until the connection has closed, which waits for the server to answer Reqly's close, for up to 5
+/// seconds, though the exchanges on it have ended. HTTP/2 has an endpoint close the connection after such an error, so
+/// nothing the server sends after that frame counts, however its bytes come.
+final class HTTP2ReadsAfterGoAway: ChannelInboundHandler, RemovableChannelHandler {
+    typealias InboundIn = ByteBuffer
+    typealias InboundOut = ByteBuffer
+
+    private let framesSent: HTTP2FramesSent
+
+    init(framesSent: HTTP2FramesSent) {
+        self.framesSent = framesSent
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !framesSent.goAway else { return }
+        context.fireChannelRead(data)
+    }
+}
 
 /// Notes the frames NIO sends on a connection to a server on HTTP/2. Reqly sends no GOAWAY of its own, so one
 /// NIO sent says it's done with the connection, as when the server sent something it couldn't take, and errors

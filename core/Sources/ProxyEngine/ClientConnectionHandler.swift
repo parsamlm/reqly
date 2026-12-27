@@ -821,6 +821,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             // NIO tells of the frames it sends, among them the GOAWAY that says it's done with the connection, only
             // to a pipeline set up this way. Its multiplexer for new streams is the same either way.
             let framesSent = HTTP2FramesSent()
+            try pipeline.addHandler(HTTP2ReadsAfterGoAway(framesSent: framesSent))
             _ = try pipeline.configureAsyncHTTP2Pipeline(
                 mode: .client, streamDelegate: nil, frameDelegate: framesSent,
                 configuration: NIOHTTP2Handler.Configuration(connection: Self.http2Configuration, stream: .init())
