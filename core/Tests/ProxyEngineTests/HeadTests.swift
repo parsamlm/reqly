@@ -1254,6 +1254,11 @@ import Testing
 
     @Test(arguments: OwnResponse.allCases)
     func recordsNoBodyAfterAStatusARuleGivesThatHasNoneToARequestReqlySends(_ way: OwnResponse) async throws {
+        // A 304 may say how the body a GET gets is sent (RFC 9112, section 6.1).
+        let chunked = try await CannedOriginServer.start { _, _ in
+            ("HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n", false)
+        }
+        defer { Task { await chunked.stop() } }
         try await withHarness { harness in
             func status(_ code: Int) -> RuleAction {
                 .rewrite([.setStatus(code)] + (way == .held ? [.replaceBody(.response, find: "zz", replace: "z")] : []))
@@ -1263,17 +1268,20 @@ import Testing
                 Rule(name: "Same", match: RequestMatch(path: "/version"), action: status(304)),
                 Rule(name: "Fresh", match: RequestMatch(path: "/gzipped"), action: status(200)),
                 Rule(name: "Empty with trailers", match: RequestMatch(path: "/trailers"), action: status(204)),
+                Rule(name: "Fresh and chunked", match: RequestMatch(path: "/chunked-304"), action: status(200)),
             ]
             if way == .paused {
                 list.append(Rule(name: "Hold", match: RequestMatch(), action: .breakpoint(.response)))
             }
             harness.proxy.setRules(RuleSet(rules: list, kindsOn: Set(list.map(\.kind))))
-            let requests: [(path: String, headers: Headers)] = [
-                ("/hello", [:]), ("/version", [:]), ("/gzipped", ["If-None-Match": "\"hello\""]), ("/trailers", [:]),
+            let requests: [(origin: String, path: String, headers: Headers)] = [
+                (harness.originURL, "/hello", [:]), (harness.originURL, "/version", [:]),
+                (harness.originURL, "/gzipped", ["If-None-Match": "\"hello\""]), (harness.originURL, "/trailers", [:]),
+                ("http://127.0.0.1:\(chunked.port)", "/chunked-304", [:]),
             ]
             var recorded: [(head: ResponseHead, body: Data)] = []
             for request in requests {
-                let url = try #require(URL(string: "\(harness.originURL)\(request.path)"))
+                let url = try #require(URL(string: "\(request.origin)\(request.path)"))
                 let ids = harness.proxy.send(OutgoingRequest(method: "GET", url: url, headers: request.headers))
                 if way == .paused {
                     let events = try await harness.log.wait { $0.contains { $0.paused?.0 == ids.exchange } }
@@ -1283,12 +1291,13 @@ import Testing
                 recorded = try await recordedResponses(harness.log, count: recorded.count + 1)
             }
             // The server's body doesn't go with a 204 or a 304, as on the way to an app.
-            #expect(recorded.map(\.head.status) == [204, 304, 200, 204])
-            #expect(recorded.map(\.body) == [Data(), Data(), Data(), Data()])
-            // A 204 never has a length. A 304 keeps the one its body had. The 304 that goes on as a 200 has no
+            #expect(recorded.map(\.head.status) == [204, 304, 200, 204, 200])
+            #expect(recorded.map(\.body) == [Data(), Data(), Data(), Data(), Data()])
+            // A 204 never has a length. A 304 keeps the one its body had. A 304 that goes on as a 200 has no
             // body either, and the server's length and encoding are for the body a GET would get, so it has the
             // empty body Reqly has.
-            #expect(recorded.map { $0.head.headers["Content-Length"] } == [nil, "8", "0", nil])
+            #expect(recorded.map { $0.head.headers["Content-Length"] } == [nil, "8", "0", nil, "0"])
+            #expect(recorded.map { $0.head.headers["Transfer-Encoding"] } == [nil, nil, nil, nil, nil])
             #expect(recorded[2].head.headers["Content-Encoding"] == nil)
             // Trailers come after a body, which a 204 doesn't have.
             #expect(harness.log.events.compactMap(\.responseTrailers).isEmpty)
