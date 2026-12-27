@@ -97,8 +97,10 @@ extension Acknowledgements.Package {
 /// each package, its version and license under its name, then From your system, a row for each
 /// library, with its license. A package's row opens its page: its version and license, its link,
 /// then its license and notices in full, in a text view you can read with the caret and select,
-/// which screen readers read as text. Its search finds a package by its name. Made anew each time
-/// it opens, as About is. Escape goes back from a package's page, and closes it, as Ctrl+W does.
+/// which screen readers read as text. From libadwaita 1.9, its search finds a package by its name:
+/// libadwaita 1.5 and 1.7 show what it finds, but no key opens it, only a click, so there it has
+/// none, and the list has the focus as it opens. Made anew each time it opens, as About is. Escape
+/// goes back from a package's page, and closes it, as Ctrl+W does.
 ///
 /// libadwaita's About could hold the licenses as legal sections, but then its Legal page takes
 /// half a second or more to show, on GTK 4.14, 4.18 and 4.22 alike, and is one page about 120,000
@@ -117,8 +119,20 @@ final class OpenSourceLicenses {
     /// Each package's row, in the list's order, and each library's.
     private(set) var packageRows: [Widget] = []
     private(set) var libraryRows: [Widget] = []
-    /// The package whose page shows, if one does, and the page's text view.
-    private(set) var shown: (package: Acknowledgements.Package, page: Widget, text: Widget)?
+    /// The package whose page shows, if one does, with the page's line under its name, its link
+    /// and its text view.
+    private(set) var shown: Shown?
+
+    struct Shown {
+        let package: Acknowledgements.Package
+        let page: Widget
+        let summary: Widget
+        let link: Widget
+        let text: Widget
+    }
+
+    /// Whether it has search: from libadwaita 1.9, which opens what it finds with Return.
+    static var searches: Bool { LibraryVersion.adwaita(atLeast: 9) }
 
     init(file: URL = Acknowledgements.file()) {
         self.file = file
@@ -129,7 +143,7 @@ final class OpenSourceLicenses {
         // wrap a second time. Never bigger than the window.
         adw_dialog_set_content_width(cast(dialog), 760)
         adw_dialog_set_content_height(cast(dialog), 640)
-        adw_preferences_dialog_set_search_enabled(cast(dialog), 1)
+        adw_preferences_dialog_set_search_enabled(cast(dialog), Self.searches ? 1 : 0)
         let page = adw_preferences_page_new()!
         adw_preferences_page_set_title(cast(page), "Open-Source Licenses")
         if let list {
@@ -203,6 +217,8 @@ final class OpenSourceLicenses {
         gtk_box_append(cast(heading), summary)
         let link = gtk_link_button_new_with_label(package.url, package.shortURL)!
         gtk_widget_set_halign(link, GTK_ALIGN_START)
+        // Its words line up with the line above and the text below.
+        gtk_widget_add_css_class(link, "flush-link")
         gtk_widget_set_tooltip_text(link, package.url)
         connect(link, "activate-link") { [weak self] (arguments: Arguments) in
             Links.open(package.url, from: self?.dialog)
@@ -225,7 +241,7 @@ final class OpenSourceLicenses {
                 self?.shown = nil
             }
         }
-        shown = (package, page, view)
+        shown = Shown(package: package, page: page, summary: summary, link: link, text: view)
         adw_preferences_dialog_push_subpage(cast(dialog), cast(page))
     }
 

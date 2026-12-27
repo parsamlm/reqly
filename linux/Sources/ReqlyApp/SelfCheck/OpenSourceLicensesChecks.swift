@@ -9,10 +9,14 @@ extension SelfCheck {
     /// should, the package's for the installed program and the checkout's for one run from the
     /// build folder, which is the checkout's copy wherever the self-check has one. It has a row
     /// for each package of the list, with its version and license, in order, and From your system,
-    /// with a row for each library and its license. Each package's row opens its page, whose text
-    /// is its notices in full, and which has the keyboard's focus. From the keyboard, Escape goes
-    /// back to the package's row, then closes it, About's row having the focus again. Screen
-    /// readers hear each row, and a page's text. Notes how long each page took to show.
+    /// with a row for each library and its license, each title as it is, not markup. Each package's
+    /// row has an arrow, and opens its page, whose text is its notices in full, each title in bold,
+    /// which you can't change, and which has the keyboard's focus, with the caret at its start. Its
+    /// link's words line up with the line above, and it opens as Reqly's others do. From libadwaita
+    /// 1.9, its search finds a package, which the keyboard opens; before, it has none, and the list
+    /// has the focus as it opens. From the keyboard, Escape goes back to the package's row, then
+    /// closes it, About's row having the focus again, and so does Ctrl+W. Screen readers hear each
+    /// row, and a page's text. Notes how long each page took to show.
     func checkOpenSourceLicenses(in window: MainWindow, about: Widget) async throws {
         let program = ProxyGuard.currentExecutable
         let installed = program.hasPrefix(Icons.installedFolder)
@@ -58,6 +62,19 @@ extension SelfCheck {
         try require(licenses.file == expected, "Open-Source Licenses read \(licenses.file.path), not \(expected.path)")
         try require(licenses.list == list, "Open-Source Licenses doesn't show the list in \(expected.path)")
         await settle()
+        let dialog: UnsafeMutablePointer<AdwDialog> = cast(licenses.dialog)
+        let size = (adw_dialog_get_content_width(dialog), adw_dialog_get_content_height(dialog))
+        try require(size == (760, 640), "Open-Source Licenses asks for \(size.0) × \(size.1), not 760 × 640")
+        let searches = adw_preferences_dialog_get_search_enabled(cast(licenses.dialog)) != 0
+        try require(
+            searches == LibraryVersion.adwaita(atLeast: 9),
+            "with libadwaita \(LibraryVersion.adwaita), its search is \(searches ? "on" : "off")")
+        if !searches {
+            let focus = gtk_root_get_focus(cast(window.window))
+            try require(
+                focus == licenses.packageRows.first,
+                "Open-Source Licenses opens with the focus on \(focus.map { typeName(raw($0)) } ?? "nothing")")
+        }
 
         // Every package, in order, and From your system.
         let rows = licenses.packageRows.map(rowWords)
@@ -74,6 +91,12 @@ extension SelfCheck {
         try require(
             words.contains(list.system.title) && words.contains(list.system.about),
             "Open-Source Licenses has no \(list.system.title) section with its words")
+        let marked = (licenses.packageRows + licenses.libraryRows).filter {
+            adw_preferences_row_get_use_markup(cast($0)) != 0
+        }
+        try require(marked.isEmpty, "Open-Source Licenses reads \(marked.map(rowWords).map(\.0)) as markup")
+        let arrowless = zip(list.packages, licenses.packageRows).filter { !hasArrow($0.1) }.map(\.0.name)
+        try require(arrowless.isEmpty, "the rows of \(arrowless.joined(separator: ", ")) have no arrow")
         note(
             "\(rows.count) packages, \(list.packages.reduce(0) { $0 + $1.text.words.count }) characters; "
                 + "\(list.system.title): \(libraries.map(\.0).joined(separator: ", "))")
@@ -95,6 +118,14 @@ extension SelfCheck {
             await painted(window.window)
             times.append((package.name, (monotonicMicroseconds() - started) / 1000))
             try require(licenses.shownText == package.text.words, "\(package.name)'s page doesn't show its notices")
+            let view = try present(licenses.shown?.text, "\(package.name)'s page closed")
+            try require(gtk_text_view_get_editable(cast(view)) == 0, "you can change \(package.name)'s page")
+            try require(caret(in: view) == 0, "\(package.name)'s page shows with the caret at \(caret(in: view))")
+            let bold = titles(in: view)
+            try require(
+                bold.weight == 700 && bold.ranges == package.text.titles,
+                "\(package.name)'s page has \(bold.ranges) in a weight of \(bold.weight), not its titles, "
+                    + "\(package.text.titles), in bold")
             adw_preferences_dialog_pop_subpage(cast(licenses.dialog))
             try await until("the list to show again") { licenses.shown == nil && gtk_widget_get_mapped(row) != 0 }
         }
@@ -103,6 +134,8 @@ extension SelfCheck {
         note(
             "it showed in \(opened) ms, from Return to its first frame; each package's page in \(each) ms, the "
                 + "slowest \(slowest)")
+
+        let found = try await checkSearch(licenses, list, in: window)
 
         // From the keyboard: Return on the biggest package's row, then Escape twice.
         let biggest = try present(
@@ -125,6 +158,19 @@ extension SelfCheck {
             read.text.map { !$0.isEmpty && page.package.text.words.hasPrefix($0) } == true,
             "screen readers hear \(biggest.0.name)'s page say “\(read.text?.prefix(80) ?? "nothing")”")
         note("\(biggest.0.name)'s page: the focus on its text, which screen readers hear as “\(name)”, a \(read.role)")
+
+        // Its link, under the line of its version, whose words line up with that line's.
+        let link = string(gtk_button_get_label(cast(page.link))) ?? ""
+        try require(link == page.package.shortURL, "\(biggest.0.name)'s link says “\(link)”, not its address")
+        let indent = try present(indent(of: page), "\(biggest.0.name)'s link or the line above it isn't placed")
+        try require(abs(indent) <= 1, "\(biggest.0.name)'s link starts \(indent) pixels after the line above it")
+        let before = Links.opened.count
+        gtk_widget_activate(page.link)
+        try await until("its link to be noted") { Links.opened.count > before }
+        let noted = Array(Links.opened.dropFirst(before))
+        try require(noted == [page.package.url], "\(biggest.0.name)'s link opened \(noted)")
+        note("its link: “\(link)”, in line with its version's, which opens \(page.package.url) as Reqly's links do")
+
         try FakeInput.press("Escape", in: window.window)
         try await until("Escape to go back to the list") {
             licenses.shown == nil && gtk_widget_get_mapped(biggest.1) != 0
@@ -139,9 +185,132 @@ extension SelfCheck {
         try require(
             gtk_root_get_focus(cast(window.window)) == row,
             "Open-Source Licenses closes without the focus on About's row")
+
+        // Ctrl+W closes it too.
+        try FakeInput.press("Return", in: window.window)
+        try await until("Open-Source Licenses to open again") {
+            window.licenses.map { gtk_widget_get_mapped($0.dialog) != 0 } ?? false
+        }
+        await settle()
+        try FakeInput.press("Control_L", "w", in: window.window)
+        try await until("Ctrl+W to close Open-Source Licenses") { window.licenses == nil }
+        await settle()
+        try require(window.about != nil, "Ctrl+W closed About too")
+        try require(
+            gtk_root_get_focus(cast(window.window)) == row,
+            "Ctrl+W closes Open-Source Licenses without the focus on About's row")
         note(
-            "Return opens it and a package's page, Escape goes back to its row, then closes it, About's row "
-                + "with the focus")
+            "Return opens it and a package's page, \(found), Escape goes back to its row, then closes it, as "
+                + "Ctrl+W does, About's row with the focus")
+    }
+
+    /// Its search, from libadwaita 1.9: a package's name typed after Ctrl+F, then Tab to what it
+    /// finds, Return to go to the package's row in the list, and Return to open its page. Says what
+    /// it did.
+    private func checkSearch(
+        _ licenses: OpenSourceLicenses, _ list: Acknowledgements, in window: MainWindow
+    ) async throws -> String {
+        guard OpenSourceLicenses.searches else { return "with no search on libadwaita \(LibraryVersion.adwaita)" }
+        // A name of letters alone, which no other row's words have, so search finds its row alone.
+        let rows = licenses.packageRows + licenses.libraryRows
+        let everyWords = rows.map(rowWords).map { "\($0.0) \($0.1)".lowercased() }
+        let (package, row) = try present(
+            zip(list.packages, licenses.packageRows).first { package, _ in
+                let name = package.name.lowercased()
+                return name.allSatisfy { $0.isASCII && $0.isLetter }
+                    && everyWords.filter { $0.contains(name) }.count == 1
+            }, "no package has a name of its own to search for")
+        // Its search button, which Ctrl+F presses: a toggle button of its own, not one of its page
+        // switcher's.
+        let button = try present(
+            allWidgets(under: licenses.dialog).first { typeName(raw($0)) == "GtkToggleButton" },
+            "it has no search button")
+        try require(gtk_toggle_button_get_active(cast(button)) == 0, "it opens searching")
+        try FakeInput.press("Control_L", "f", in: window.window)
+        try await until("Ctrl+F to start a search") { gtk_toggle_button_get_active(cast(button)) != 0 }
+        for letter in package.name.lowercased() {
+            try FakeInput.press(String(letter), in: window.window)
+        }
+        var result: Widget?
+        try await until("the search to find \(package.name)") {
+            let shown = allWidgets(under: licenses.dialog).filter { widget in
+                g_type_check_instance_is_a(cast(widget), adw_preferences_row_get_type()) != 0
+                    && gtk_widget_get_mapped(widget) != 0 && !rows.contains(widget)
+            }
+            result = shown.count == 1 && rowWords(shown[0]).0 == package.name ? shown[0] : nil
+            return result != nil
+        }
+        let found = try present(result, "the search found nothing")
+        await settle()
+        try FakeInput.press("Tab", in: window.window)
+        try await until("Tab to reach what the search found") {
+            gtk_root_get_focus(cast(window.window)).map { $0 == found || gtk_widget_is_ancestor($0, found) != 0 }
+                ?? false
+        }
+        try FakeInput.press("Return", in: window.window)
+        try await until("Return to go to \(package.name)'s row") { gtk_root_get_focus(cast(window.window)) == row }
+        await settle()
+        try FakeInput.press("Return", in: window.window)
+        try await until("Return to open \(package.name)'s page") {
+            licenses.shown.map { $0.package == package && gtk_widget_get_mapped($0.text) != 0 } ?? false
+        }
+        try require(licenses.shownText == package.text.words, "\(package.name)'s page doesn't show its notices")
+        try FakeInput.press("Escape", in: window.window)
+        try await until("Escape to go back from \(package.name)'s page") {
+            licenses.shown == nil && gtk_widget_get_mapped(row) != 0
+        }
+        await settle()
+        return "its search finds \(package.name) and opens its page from the keyboard"
+    }
+
+    /// Where the caret is in `view`'s text, in characters.
+    private func caret(in view: Widget) -> Int32 {
+        let buffer = gtk_text_view_get_buffer(cast(view))
+        var iter = GtkTextIter()
+        gtk_text_buffer_get_iter_at_mark(buffer, &iter, gtk_text_buffer_get_insert(buffer))
+        return gtk_text_iter_get_offset(&iter)
+    }
+
+    /// Where `view`'s "title" tag is, in characters, and the weight it gives.
+    private func titles(in view: Widget) -> (ranges: [Range<Int>], weight: Int32) {
+        let buffer = gtk_text_view_get_buffer(cast(view))
+        guard let tag = gtk_text_tag_table_lookup(gtk_text_buffer_get_tag_table(buffer), "title") else {
+            return ([], 0)
+        }
+        var iter = GtkTextIter()
+        gtk_text_buffer_get_start_iter(buffer, &iter)
+        // The toggles after the start, on then off, and one at the start, which they leave out.
+        var toggles = gtk_text_iter_starts_tag(&iter, tag) != 0 ? [0] : []
+        while gtk_text_iter_forward_to_tag_toggle(&iter, tag) != 0 {
+            toggles.append(Int(gtk_text_iter_get_offset(&iter)))
+        }
+        let ranges = stride(from: 0, to: toggles.count - 1, by: 2).map { toggles[$0]..<toggles[$0 + 1] }
+        var weight = GValue()
+        g_value_init(&weight, g_type_from_name("gint"))
+        defer { g_value_unset(&weight) }
+        g_object_get_property(cast(tag), "weight", &weight)
+        return (toggles.count % 2 == 0 ? ranges : [], g_value_get_int(&weight))
+    }
+
+    /// How far right of the line above it a package's link's words start, in pixels.
+    private func indent(of page: OpenSourceLicenses.Shown) -> Float? {
+        guard let words = gtk_button_get_child(cast(page.link)), let heading = gtk_widget_get_parent(page.summary)
+        else { return nil }
+        var link = graphene_rect_t()
+        var line = graphene_rect_t()
+        guard gtk_widget_compute_bounds(words, heading, &link) != 0,
+            gtk_widget_compute_bounds(page.summary, heading, &line) != 0
+        else { return nil }
+        return link.origin.x - line.origin.x
+    }
+
+    /// Whether a package's row has its arrow.
+    private func hasArrow(_ row: Widget) -> Bool {
+        allWidgets(under: row).contains { widget in
+            g_type_check_instance_is_a(cast(widget), gtk_image_get_type()) != 0
+                && gtk_widget_get_visible(widget) != 0
+                && string(gtk_image_get_icon_name(cast(widget))) == "go-next-symbolic"
+        }
     }
 
     /// Waits for `window`'s next frame to be drawn, at most 5 s.
