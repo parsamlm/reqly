@@ -9,10 +9,11 @@
 # with other bytes but the same time, as from a clock behind, with one carried only by a release
 # outside both suites, and a keyring older than a lower version's, as with a subkey deleted, or
 # carried by a beta outside both suites that sorts above a release served; the subkey's and the main
-# key's dates, a subkey that has ended, and that no agent signs once it's done; the by-hash files it
-# carries forward, and for how long; that apt reads what it builds, through check; and that check,
-# and apt, refuse a tree that's been changed. Run it as root in a throwaway container of a system
-# Reqly supports, as CI does, with apt-utils, gpg, gpg-agent, gpgv, xz-utils, curl and jq installed:
+# key's dates, a subkey that has ended, served by releases that have it ended too, and that no agent
+# signs once it's done; the by-hash files it carries forward, and for how long; that apt reads what
+# it builds, through check; and that check, and apt, refuse a tree that's been changed. Run it as
+# root in a throwaway container of a system Reqly supports, as CI does, with apt-utils, gpg,
+# gpg-agent, gpgv, xz-utils, curl and jq installed:
 #   linux/scripts/check-apt-repository.sh [gpgv|sqv]
 # The argument is what apt must check signatures with there: gpgv on Ubuntu, sqv on Debian 13.
 set -euo pipefail
@@ -820,6 +821,21 @@ GNUPGHOME=$work/ended bash "$script" build --folder "$empty" --keyring "$work/en
 grep -qF "The subkey ${lapsed[1]} ended on 2025-07-01, but $work/ended.pgp doesn't revoke it" "$work/said" ||
     bad "build didn't warn: $(cat "$work/said")"
 ok "a signing subkey that has ended, but isn't revoked, signs with a warning"
+# And with releases whose keyring has it ended too, as --keyring has it: they still trust only what
+# --keyring does, so both are served, with the warning.
+release "$work/releases-ended-kept" linux-v1.0.0 1.0.0-1 "$work/ended.pgp"
+release "$work/releases-ended-kept" linux-v1.0.1 1.0.1-1 "$work/ended.pgp"
+GNUPGHOME=$work/ended bash "$script" build --folder "$work/releases-ended-kept" --keyring "$work/ended.pgp" \
+    --signing-key "${lapsed[2]}" "$work/tree-ended-kept" >"$work/said" 2>&1 ||
+    bad "build of releases with a subkey that has ended failed: $(cat "$work/said")"
+grep -qF "The subkey ${lapsed[1]} ended on 2025-07-01, but $work/ended.pgp doesn't revoke it" "$work/said" ||
+    bad "build didn't warn: $(cat "$work/said")"
+for suite in stable beta; do
+    [[ $(packages "$work/tree-ended-kept" "$suite" arm64) == '1.0.1-1 1.0.0-1' ]] ||
+        bad "$suite has $(packages "$work/tree-ended-kept" "$suite" arm64)"
+done
+rm -rf "$work/tree-ended-kept"
+ok "releases whose keyring has the same ended subkey as --keyring are served, with the warning"
 printf 'key 1\nrevkey\ny\n0\n\ny\nsave\n' | ended --command-fd 0 --edit-key "${lapsed[0]}" >/dev/null
 gpgconf --homedir "$work/ended" --kill gpg-agent
 gpg --homedir "$work/ended" --batch --export >"$work/ended-revoked.pgp"
