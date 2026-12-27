@@ -104,8 +104,8 @@ extension App {
 }
 
 /// The offer to report an earlier run's crash, as the Mac's and Windows' windows make it: an alert
-/// over the live window that says when it happened and shows what the issue will say, with Copy
-/// Details, and Show in Files, which shows Swift's full report in your file manager, to attach.
+/// over the live window that says when it happened and shows what the issue will say, with Show
+/// in Files, which shows Swift's full report in your file manager, to attach, and Copy Details.
 /// Report on GitHub… opens a new issue in your browser, filled in, for you to read and submit.
 /// Nothing is sent by itself. A test run only notes the link: see ``Links``.
 @MainActor
@@ -136,8 +136,11 @@ final class CrashOffer {
     let alert: Widget
     let copyButton: Widget
     let showButton: Widget
-    /// What the issue says, which you can select.
+    /// What the issue says, which you can select, and its box, which scrolls.
     let details: Widget
+    let scrolled: Widget
+    /// When the details first showed, in microseconds of the monotonic clock.
+    private var shownAt: gint64?
     private weak var window: MainWindow?
 
     /// Offers `crash` over `window`, the live one.
@@ -169,8 +172,13 @@ final class CrashOffer {
         gtk_widget_set_margin_end(details, 12)
         gtk_widget_set_margin_top(details, 8)
         gtk_widget_set_margin_bottom(details, 8)
+        // And without a hyphen where a long name breaks, which isn't in the issue.
+        let attributes = pango_attr_list_new()
+        pango_attr_list_insert(attributes, pango_attr_insert_hyphens_new(0))
+        gtk_label_set_attributes(cast(details), attributes)
+        pango_attr_list_unref(attributes)
         setAccessibleLabel(details, Self.detailsName)
-        let scrolled = gtk_scrolled_window_new()!
+        scrolled = gtk_scrolled_window_new()!
         gtk_scrolled_window_set_policy(cast(scrolled), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC)
         gtk_scrolled_window_set_child(cast(scrolled), details)
         gtk_scrolled_window_set_min_content_height(cast(scrolled), 160)
@@ -182,7 +190,7 @@ final class CrashOffer {
         gtk_widget_set_tooltip_text(showButton, Self.showHelp)
         let buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12)!
         gtk_widget_set_halign(buttons, GTK_ALIGN_CENTER)
-        for button in [copyButton, showButton] {
+        for button in [showButton, copyButton] {
             gtk_widget_add_css_class(button, "pill")
             gtk_box_append(cast(buttons), button)
         }
@@ -196,6 +204,13 @@ final class CrashOffer {
         adw_alert_dialog_set_default_response(cast(alert), "report")
         adw_alert_dialog_set_close_response(cast(alert), "dont-report")
         nameAlert(alert)
+        connect(details, "map") { [weak self] in
+            guard let self, shownAt == nil else { return }
+            shownAt = g_get_monotonic_time()
+        }
+        let focus = gtk_event_controller_focus_new()!
+        connect(focus, "leave") { [weak self] in self?.detailsLeft() }
+        gtk_widget_add_controller(details, focus)
         connect(copyButton, "clicked") { [weak self] in self?.copyDetails() }
         connect(showButton, "clicked") { [weak self] in self?.showInFiles() }
         connect(alert, "response") { [weak self] (arguments: Arguments) in
@@ -215,6 +230,16 @@ final class CrashOffer {
             }
             window?.keepFocusAfterDialog()
         }
+    }
+
+    /// libadwaita 1.9 gives the details the keyboard's focus for a moment as the offer shows, and
+    /// GTK selects all of them as they take it, which scrolls them to their end. So as they lose a
+    /// focus they had before they'd shown for a second, nothing is selected, and they show from the
+    /// top, with what happened.
+    private func detailsLeft() {
+        guard shownAt.map({ g_get_monotonic_time() - $0 < 1_000_000 }) ?? true else { return }
+        gtk_label_select_region(cast(details), 0, 0)
+        gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(cast(scrolled)), 0)
     }
 
     /// Copies what the issue says, and the button says so.

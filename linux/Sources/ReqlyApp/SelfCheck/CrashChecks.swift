@@ -212,10 +212,11 @@ extension SelfCheck {
 
     /// The offer, in the copy that ``checkOffer(after:)`` starts, after a crash in GLib: only once
     /// Welcome, which shows first, has closed, over the live window; its heading and text, its
-    /// buttons, Report on GitHub… the default, with the keyboard's focus, and Don't Report what
-    /// Escape does; what the issue says, wrapped in its box, which screen readers call Crash
-    /// details, and which has the crash's log lines and the kind's function, and no Reqly note or
-    /// home folder; its link, under 7,500 bytes, strictly encoded. Escape closes it, opening
+    /// buttons, in the Mac's and Windows' order, Report on GitHub… the default, with the keyboard's
+    /// focus, and Don't Report what Escape does; what the issue says, from its top, with nothing
+    /// selected, wrapped in its box, which screen readers call Crash details, and which has the
+    /// crash's log lines and the kind's function, and no Reqly note or home folder; its link, under
+    /// 7,500 bytes, strictly encoded. Escape closes it, opening
     /// nothing. Shown again: Copy Details, which copies it, Show in Files, and then Enter, which is
     /// Report on GitHub…, both of which a test run only notes, and which closes it. Then the
     /// crash's files are kept, renamed, without the run's others, and your settings say when Reqly
@@ -242,13 +243,19 @@ extension SelfCheck {
         try require(
             text == CrashOffer.body(offer.crash.date) && text.hasPrefix("It happened on "), "the offer says “\(text)”")
         let alert: UnsafeMutablePointer<AdwAlertDialog> = cast(offer.alert)
-        let labels = [
-            string(gtk_button_get_label(cast(offer.copyButton))), string(gtk_button_get_label(cast(offer.showButton))),
+        // The buttons in their row, in order, then the responses.
+        var labels: [String?] = []
+        var child = gtk_widget_get_parent(offer.showButton).flatMap { gtk_widget_get_first_child($0) }
+        while let widget = child {
+            labels.append(string(gtk_button_get_label(cast(widget))))
+            child = gtk_widget_get_next_sibling(widget)
+        }
+        labels += [
             string(adw_alert_dialog_get_response_label(alert, "dont-report")),
             string(adw_alert_dialog_get_response_label(alert, "report")),
         ]
         try require(
-            labels == ["Copy Details", "Show in Files", "Don't Report", "Report on GitHub…"],
+            labels == ["Show in Files", "Copy Details", "Don't Report", "Report on GitHub…"],
             "the offer's buttons say \(labels.map { $0 ?? "nothing" })")
         let responses = (
             string(adw_alert_dialog_get_default_response(alert)), string(adw_alert_dialog_get_close_response(alert))
@@ -273,7 +280,16 @@ extension SelfCheck {
             try require(prefersWide(offer.alert) != 0, "the offer isn't wide, as libadwaita 1.6 and later can make it")
         }
         note("its buttons: \(labels.compactMap { $0 }.joined(separator: ", ")); Report on GitHub… has the focus")
-        // What the issue says: wrapped, never wider than its box, and named for screen readers.
+        // What the issue says: from its top, with nothing selected, as libadwaita 1.9 gave it the
+        // focus for a moment; wrapped, never wider than its box; named for screen readers.
+        await settle()
+        var selection: (Int32, Int32) = (0, 0)
+        let isSelected = gtk_label_get_selection_bounds(cast(offer.details), &selection.0, &selection.1) != 0
+        let top = gtk_adjustment_get_value(gtk_scrolled_window_get_vadjustment(cast(offer.scrolled)))
+        try require(
+            !isSelected && top == 0,
+            "the details show \(isSelected ? "\(selection.0)–\(selection.1) selected" : "nothing selected"), "
+                + "scrolled \(top) down")
         let scrolled = try present(
             gtk_widget_get_ancestor(offer.details, gtk_scrolled_window_get_type()), "the details aren't in a box")
         var policies = (GTK_POLICY_ALWAYS, GTK_POLICY_ALWAYS)
@@ -291,8 +307,8 @@ extension SelfCheck {
             CrashOffer.detailsName == detailsName && tree.nodes.contains { $0.name == detailsName },
             "screen readers don't hear “Crash details”: \(tree.nodes.filter { $0.depth > 3 }.prefix(20).map(\.line))")
         note(
-            "the details wrap in their box, \(gtk_widget_get_width(scrolled)) wide, and screen readers hear "
-                + "“Crash details”")
+            "the details show from their top, with nothing selected, wrap in their box, "
+                + "\(gtk_widget_get_width(scrolled)) wide, and screen readers hear “Crash details”")
         let crash = offer.crash
         note("“\(heading)”: “\(text)”")
         note(
