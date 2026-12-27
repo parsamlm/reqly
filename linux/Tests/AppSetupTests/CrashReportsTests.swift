@@ -396,6 +396,29 @@ import Testing
         }
     }
 
+    /// A run whose process Swift's runtime reported once and went on from, as after a kill -ABRT,
+    /// and which then crashed: the newer report, which ended it, is offered and kept, and the
+    /// earlier one goes.
+    @Test func offersTheReportThatEndedTheRun() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let left = try Self.copy("glib", to: folder)
+        let at = left.started.timeIntervalSince1970 + 0.2
+        let seconds = at.rounded(.down)
+        let earlier = "reqly-\(left.process)-\(Int(seconds)).\(String(format: "%09d", Int((at - seconds) * 1e9))).json"
+        try FileManager.default.copyItem(at: try Self.fixtureFile("core", ".json"), to: folder.appending(path: earlier))
+        let earlierFile = try #require(CrashReports.ReportFile(name: earlier, in: folder))
+        #expect(earlierFile.time > left.started && earlierFile.time < left.crashed)
+        let crash = try #require(
+            CrashReports.find(in: folder, since: nil, details: Self.details, machine: Self.machine(left)))
+        #expect(crash.title == "Crash: GLib error in Reqly 1.0.0-dev" && crash.date == left.crashed)
+        #expect(crash.body.contains("smokeCrashInGLib()") && !crash.body.contains("smokeCrashInCore"))
+        let stem = "Crash-\(CrashReports.stamp(left.crashed))"
+        #expect(Self.names(in: folder) == ["\(stem).json", "\(stem).txt"])
+        let kept = try String(contentsOf: crash.file, encoding: .utf8)
+        #expect(kept.contains("smokeCrashInGLib") && !kept.contains("smokeCrashInCore"))
+    }
+
     /// The 5 newest crashes' files are kept, to attach later.
     @Test func keepsTheNewestFive() throws {
         let folder = try scratchFolder()
