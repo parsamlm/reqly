@@ -271,8 +271,11 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
         // Reqly is done with the connection, which is closing, but it reads what the app sends until it closes, as a
         // close inside a decrypted tunnel waits for the app's close_notify, and what came in the same read as a
         // request Reqly answered and closed the connection for comes after. Reqly takes none of it, and records it
-        // with the requests that wait, at once if the connection has ended.
+        // with the requests that wait, at once if the connection has ended. The rest of a request Reqly has answered
+        // or recorded already, such as a long body, is left out as it comes.
         if case .closed = state {
+            let isHead = if case .head = part { true } else { false }
+            guard isHead || !queued.isEmpty || ending?.unfinished != nil else { return }
             queued.append(part)
             recordWaiting()
             return

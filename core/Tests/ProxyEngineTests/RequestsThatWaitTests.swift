@@ -172,12 +172,13 @@ import Testing
             let lateStream = Task {
                 try? await sendOverStream(multiplexer, .GET, "/held?id=\(late)", authority: authority, headers: cookies)
             }
+            // Once Reqly has read it, or a second after, well before the close gives up on the app's close_notify.
             _ = try await harness.log.wait { $0.contains { $0.requestHead?.target == "/held?id=\(late)" } }
-            try await Task.sleep(for: .milliseconds(200))
-            let second = await failedRecord(of: "/held?id=\(late)", in: harness.log, waiting: .zero)
+            let second = await failedRecord(of: "/held?id=\(late)", in: harness.log, waiting: .seconds(1))
             #expect(second.map(\.name) == ["requestHead", "requestEnd", "failed"])
             #expect(second.first?.requestHead?.headers.values(named: "Cookie") == ["a=1; b=2"])
             #expect(second.compactMap(\.failure) == [close.failure])
+            try await Task.sleep(for: .milliseconds(200))
             #expect(heldResponseCount(late) == 0)
             releaseHeldResponses(1, of: id)
             try await waitUntil { heldResponsesSent(id) == 1 }
