@@ -242,6 +242,11 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let part = unwrapInboundIn(data)
+        // What comes after the requests that wait goes after them too.
+        if !queued.isEmpty {
+            queued.append(part)
+            return
+        }
         if case .forwarding(let forwarding) = state, forwarding.requestEnded {
             queued.append(part)
             return
@@ -1184,7 +1189,16 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         }
         if forwarding.appKeepsAlive, forwarding.responseKeepsAlive || isHTTP2, forwarding.requestEnded {
             state = .idle
-            drainQueue(context: context)
+            guard !queued.isEmpty else { return }
+            // The response may have ended in the middle of a read from the server, as when the end of a stream on
+            // HTTP/2 comes with something that ends the whole connection: NIO ends the stream before it reads on, so
+            // the connection still looks as though it could take the next request, which would fail as the read goes
+            // on. Once the read is done, the next request goes over a connection that's still there. The connection
+            // to the app reads what comes meanwhile after the requests that wait.
+            context.eventLoop.assumeIsolated().execute {
+                guard case .idle = self.state, let context = self.context else { return }
+                self.drainQueue(context: context)
+            }
         } else {
             state = .closed
             written.assumeIsolated().whenComplete { _ in context.close(promise: nil) }

@@ -193,6 +193,38 @@ import Testing
         }
     }
 
+    @Test func sendsAnAppsNextRequestOnHTTP1OverAnotherConnectionWhenTheEndCameWithWhatBrokeTheConnection()
+        async throws
+    {
+        // An app on HTTP/1.1 sends two requests at once. The server sends the whole response to the first, then the
+        // end of its stream and something that ends the whole connection, in one write. NIO ends the stream before it
+        // reads on, so the connection still looks as though it could take the app's next request then, which would
+        // go out on it and fail as NIO goes on to what broke it. It goes over another connection, once the read is
+        // done.
+        try await withDecryptingHarness(http2Origin: true) { harness in
+            let host = harness.origin.authority
+            let got = try await harness.withSecureCollectingConnection(to: host) { app in
+                try await app.send(
+                    "GET /body-then-no-such-stream HTTP/1.1\r\nHost: \(host)\r\n\r\n"
+                        + "GET /hello HTTP/1.1\r\nHost: \(host)\r\n\r\n")
+                let got = await app.received.wait {
+                    $0.text.hasSuffix("\r\n\r\nhello") || $0.text.contains("HTTP/1.1 502 ")
+                }.text
+                // The second stream may end after its body, and an app that closed by then would cut it short.
+                try await harness.log.wait {
+                    $0.filter(\.isResponseEnd).count == 2 || $0.contains { $0.failure != nil }
+                }
+                return got
+            }
+            let responses = got.components(separatedBy: "HTTP/1.1 ").dropFirst()
+            #expect(responses.map { $0.prefix(6) } == ["200 OK", "200 OK"])
+            #expect(got.hasSuffix("\r\n\r\nhello"))
+            let events = harness.log.events
+            #expect(events.compactMap(\.failure).isEmpty)
+            #expect(harness.origin.connectionCount == 2)
+        }
+    }
+
     @Test func givesAnAppNothingAServerSendsAfterWhatBrokeTheConnection() async throws {
         // The server sends the head of a response, then something that ends the whole connection, and once it has
         // read the GOAWAY Reqly sends for that, so in a later read of Reqly's, the end of the response. HTTP/2 has an
