@@ -11,7 +11,7 @@ public enum InstalledVersion {
     public static func recorded(of package: String = "reqly", statusFile: String = "/var/lib/dpkg/status")
         -> DebianVersion?
     {
-        guard let text = try? String(contentsOfFile: statusFile, encoding: .utf8) else { return nil }
+        guard let text = Deb822.read(statusFile) else { return nil }
         let states: Set = ["installed", "unpacked", "half-configured", "triggers-awaited", "triggers-pending"]
         var newest: DebianVersion?
         for fields in Deb822.paragraphs(text) where fields["package"] == package {
@@ -34,11 +34,12 @@ public enum InstalledVersion {
     }
 
     /// The version installed under this copy, `running`, when it's newer and has replaced this
-    /// copy's program, or nil.
+    /// copy's program, or nil. The record, of a few MB, is read only once the link, which is
+    /// quick to read, says the program was replaced, as it seldom is.
     public static func newer(
         than running: DebianVersion, statusFile: String = "/var/lib/dpkg/status", link: String = "/proc/self/exe"
     ) -> DebianVersion? {
-        guard let recorded = recorded(statusFile: statusFile), running < recorded, programWasReplaced(link: link)
+        guard programWasReplaced(link: link), let recorded = recorded(statusFile: statusFile), running < recorded
         else { return nil }
         return recorded
     }

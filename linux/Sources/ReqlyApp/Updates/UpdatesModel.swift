@@ -46,10 +46,11 @@ struct UpdatesSetup: Equatable, Sendable {
         self.isDevelopmentBuild = isDevelopmentBuild
         isTestRun = options.isTestRun
         option = options.checksForUpdates
-        namesFeed = options.updatesFeed != nil
-        feed =
-            options.updatesFeed.flatMap { $0.hasPrefix("/") ? URL(filePath: $0) : URL(string: $0) }
-            ?? Self.feed(suite: version.contains("-") ? "beta" : "stable", arch: Self.arch)
+        // Only a feed that reads names one, so a test run given one that doesn't, which Options
+        // refuses, still never reaches apt.reqly.net.
+        let named = options.updatesFeed.flatMap(Options.updatesFeedAddress)
+        namesFeed = named != nil
+        feed = named ?? Self.feed(suite: version.contains("-") ? "beta" : "stable", arch: Self.arch)
         trust = options.updatesTrust
         sourcesFolder = options.aptSourcesStandIn ?? "/etc/apt"
         statusFile = options.dpkgStatusStandIn ?? "/var/lib/dpkg/status"

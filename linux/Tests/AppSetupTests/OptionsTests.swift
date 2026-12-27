@@ -193,6 +193,17 @@ import Testing
             "--updates-feed takes a file's full path, or an https: address, not Packages.")
         #expect(throws: notAFeed) { try Options(["--updates-feed", "Packages"]) }
         #expect(throws: Options.UsageError.self) { try Options(["--updates-feed", "http://127.0.0.1/Packages"]) }
+        // Addresses Reqly couldn't read, which would otherwise leave it reading apt.reqly.net's.
+        for unread in [
+            "https://127.0.0.1:abc/Packages", "https://[::1/Packages", "https://exa mple.com/P", "https:///P",
+            "file:Packages",
+        ] {
+            #expect(throws: Options.UsageError.self, "\(unread)") { try Options(["--updates-feed", unread]) }
+            #expect(Options.updatesFeedAddress(unread) == nil, "\(unread)")
+        }
+        #expect(Options.updatesFeedAddress("/srv/repo/Packages") == URL(filePath: "/srv/repo/Packages"))
+        #expect(Options.updatesFeedAddress("file:///srv/repo/Packages")?.path == "/srv/repo/Packages")
+        #expect(Options.updatesFeedAddress("HTTPS://[::1]:8443/P")?.port == 8443)
         // The trust never reaches beyond this computer: never apt.reqly.net, nor any other server.
         let onlyHere = Options.UsageError(
             "--updates-trust takes only an --updates-feed on this computer, such as https://127.0.0.1:8443/Packages.")

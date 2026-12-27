@@ -30,6 +30,13 @@ public enum AptPackages {
 /// newline. Lines that start with `#` are comments, which `.sources` files have. It reads bytes,
 /// not characters, as dpkg's record has a few MB.
 enum Deb822 {
+    /// The file at `path` as text, or nil when it can't be read. Bytes that aren't UTF-8, such as
+    /// a Latin-1 name in another package's paragraph or in a comment, read as U+FFFD, as apt and
+    /// dpkg read past them, rather than losing the whole file.
+    static func read(_ path: String) -> String? {
+        FileManager.default.contents(atPath: path).map { String(decoding: $0, as: UTF8.self) }
+    }
+
     static func paragraphs(_ text: String) -> [[String: String]] {
         let space = UInt8(ascii: " ")
         let tab = UInt8(ascii: "\t")

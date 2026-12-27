@@ -180,7 +180,7 @@ public struct Options: Sendable, Equatable {
             case "--checks-for-updates": checksForUpdates = try yesOrNo()
             case "--updates-feed":
                 let feed = try value()
-                guard feed.hasPrefix("/") || feed.hasPrefix("file:/") || feed.lowercased().hasPrefix("https://") else {
+                guard Self.updatesFeedAddress(feed) != nil else {
                     throw UsageError("--updates-feed takes a file's full path, or an https: address, not \(feed).")
                 }
                 updatesFeed = feed
@@ -240,6 +240,21 @@ public struct Options: Sendable, Equatable {
                         + "https://127.0.0.1:8443/Packages.")
             }
         }
+    }
+
+    /// The list `--updates-feed` names, as the update check reads it: a file's full path, a
+    /// `file:` address, or an `https:` address with a host. Nil for anything else, such as an
+    /// address whose port isn't a number, which Reqly couldn't read.
+    public static func updatesFeedAddress(_ feed: String) -> URL? {
+        if feed.hasPrefix("/") {
+            return URL(filePath: feed)
+        }
+        guard let address = URL(string: feed), let scheme = address.scheme?.lowercased() else { return nil }
+        if scheme == "file" {
+            return address.isFileURL && address.path.hasPrefix("/") ? address : nil
+        }
+        guard scheme == "https", let host = address.host, !host.isEmpty else { return nil }
+        return address
     }
 
     /// Whether this is a test run: one given a stand-in, its own settings file, its own

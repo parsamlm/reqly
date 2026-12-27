@@ -161,6 +161,35 @@ import Testing
         }
         try Data(status("install ok installed", "1.0.0~beta.1-1").utf8).write(to: record)
         #expect(InstalledVersion.recorded(statusFile: record.path)?.description == "1.0.0~beta.1-1")
+        // Another package's Maintainer in Latin-1, a byte that isn't UTF-8, as a third party's
+        // package may have, leaves the rest of the record as it reads.
+        var latin1 = Data("Package: libother\nStatus: install ok installed\nMaintainer: J".utf8)
+        latin1.append(0xF6)
+        latin1.append(Data("rg <j@example.com>\nVersion: 2.0-1\n\n".utf8))
+        try (latin1 + Data(status("install ok installed").utf8)).write(to: record)
+        #expect(InstalledVersion.recorded(statusFile: record.path)?.description == "1.1.0-1")
+    }
+
+    /// Sources with a byte that isn't UTF-8, a Latin-1 comment, which apt reads past, as it
+    /// reads the rest of the file.
+    @Test func readsSourcesWithLatin1() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func latin1(_ before: String, _ after: String) -> Data {
+            var data = Data(before.utf8)
+            data.append(0xE9)
+            data.append(Data(after.utf8))
+            return data
+        }
+        let list = folder.appending(path: "sources.list.d/reqly.list")
+        try FileManager.default.createDirectory(at: list.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try latin1("# Ajout", "\ndeb https://apt.reqly.net stable main\n").write(to: list)
+        #expect(AptSources.reqlys(in: folder.path) == .on)
+        try FileManager.default.removeItem(at: list)
+        let sources = folder.appending(path: "sources.list.d/reqly.sources")
+        try latin1("# Ajout", "\nTypes: deb\nURIs: https://apt.reqly.net\nSuites: stable\nEnabled: no\n").write(
+            to: sources)
+        #expect(AptSources.reqlys(in: folder.path) == .off)
     }
 
     /// A newer version under this copy only once its program has been replaced, as
@@ -190,6 +219,31 @@ import Testing
         #expect(InstalledVersion.newer(than: running, statusFile: record, link: link) == nil)
         // This test's own program hasn't been replaced.
         #expect(!InstalledVersion.programWasReplaced())
+    }
+
+    /// dpkg's record, of a few MB, is read only once the link says the program was replaced, as
+    /// it seldom is: the kernel, through inotify, says whether anything opened it.
+    @Test func readsTheRecordOnlyOnceTheProgramWasReplaced() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let record = folder.appending(path: "status").path
+        let link = folder.appending(path: "exe").path
+        try Data("Package: reqly\nStatus: install ok installed\nVersion: 1.1.0-1\n".utf8).write(
+            to: URL(filePath: record))
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "/usr/lib/reqly/reqly")
+        let watch = inotify_init1(Int32(IN_NONBLOCK))
+        try #require(watch >= 0)
+        defer { Glibc.close(watch) }
+        try #require(inotify_add_watch(watch, record, UInt32(IN_OPEN)) >= 0)
+        var events = [UInt8](repeating: 0, count: 4096)
+        func opened() -> Bool { Glibc.read(watch, &events, events.count) > 0 }
+        let running = try #require(DebianVersion("1.0.0-1"))
+        #expect(InstalledVersion.newer(than: running, statusFile: record, link: link) == nil)
+        #expect(!opened(), "the record was read with the program still there")
+        try FileManager.default.removeItem(atPath: link)
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "/usr/lib/reqly/reqly (deleted)")
+        #expect(InstalledVersion.newer(than: running, statusFile: record, link: link)?.description == "1.1.0-1")
+        #expect(opened(), "the record wasn't read with the program replaced")
     }
 
     private func write(_ text: String, to folder: URL, _ path: String) throws {

@@ -60,6 +60,14 @@ import Testing
         #expect(!yes.checksAutomatically(settingIsOn: true))
         // A feed alone, as for a test repository, is a real run's, which checks by itself.
         #expect(try setup(["--updates-feed", "/t/Packages"]).checksAutomatically(settingIsOn: true))
+        // A test run's feed that doesn't read, which Options refuses, names none, so it's refused
+        // rather than reading apt.reqly.net's.
+        for unread in ["https://127.0.0.1:abc/Packages", "https://[::1/Packages"] {
+            var options = try Options(["--settings-file", "/t/S.json"])
+            options.updatesFeed = unread
+            let named = UpdatesSetup(options: options, version: "1.0.0", isDevelopmentBuild: false)
+            #expect(!named.namesFeed && named.refusal == .testRun, "\(unread)")
+        }
     }
 
     /// 30 seconds after opening, a day after the last check that reached the list, an hour after

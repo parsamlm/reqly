@@ -21,7 +21,7 @@ public enum AptSources {
     public static func reqlys(in folder: String = "/etc/apt") -> AptSource {
         var found = AptSource.missing
         for file in files(in: folder) {
-            guard let text = try? String(contentsOfFile: file, encoding: .utf8) else { continue }
+            guard let text = Deb822.read(file) else { continue }
             let states = file.hasSuffix(".sources") ? deb822(text) : oneLine(text)
             if states.contains(.on) {
                 return .on
