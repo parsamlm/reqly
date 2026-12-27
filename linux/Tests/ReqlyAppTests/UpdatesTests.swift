@@ -600,11 +600,15 @@ import Testing
         let (updates, store) = try checker(in: folder, tools: empty.path)
         // The checker holds its settings unowned, as the app's holds its model.
         defer { withExtendedLifetime(store) {} }
+        var logged: [String] = []
+        updates.writeLog = { logged.append($0) }
         try replaceProgram(of: updates)
         await updates.refresh()
         await updates.refresh()
         #expect(updates.installed == nil && updates.canCheck)
         #expect(updates.queryFailures == [.missing(path: empty.path)])
+        let said = "couldn't ask dpkg-query which Reqly is installed, so what it said before stands"
+        #expect(logged == ["\(said): there's no dpkg-query in \(empty.path)"], "the log says \(logged)")
     }
 
     /// The words, as the plan has them, and the notification's.
