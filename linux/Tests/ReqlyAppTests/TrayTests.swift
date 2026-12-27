@@ -60,6 +60,35 @@ import Testing
         #expect(TrayMenu.layout(state).entries.first { $0.id == TrayMenu.slowNetwork }?.isEnabled == true)
     }
 
+    /// A click on Start or Stop Capturing starts capturing only while it's stopped, and stops it
+    /// only while it captures: a click a panel sent before it heard of a start or a stop, as the
+    /// entry was disabled, does nothing, so it never starts capturing again.
+    @Test func switchesCapturingOnlyAsTheEntrySaid() {
+        #expect(TrayMenu.startsCapturing(onClickWhile: .stopped) == true)
+        #expect(TrayMenu.startsCapturing(onClickWhile: .capturing) == false)
+        #expect(TrayMenu.startsCapturing(onClickWhile: .starting) == nil)
+        #expect(TrayMenu.startsCapturing(onClickWhile: .stopping) == nil)
+    }
+
+    /// Changes to the menu but the traffic's go to the panels at once; the traffic's alone wait
+    /// for their second.
+    @Test func pacesOnlyTheTraffic() {
+        var state = TrayMenu.State()
+        state.sessionIsOpen = true
+        let before = TrayMenu.layout(state)
+        state.requests = 3
+        state.bytes = 2048
+        #expect(!TrayMenu.changesMoreThanTraffic(TrayMenu.layout(state), from: before))
+        state.capture = .starting
+        #expect(TrayMenu.changesMoreThanTraffic(TrayMenu.layout(state), from: before))
+        state.capture = .stopped
+        state.kindsOn = [.slowNetwork]
+        #expect(TrayMenu.changesMoreThanTraffic(TrayMenu.layout(state), from: before))
+        state.kindsOn = nil
+        state.update = "Reqly 1.1.0 Is Available…"
+        #expect(TrayMenu.changesMoreThanTraffic(TrayMenu.layout(state), from: before))
+    }
+
     /// The status line, as menus write their entries, and the tooltip, as Windows' says it.
     @Test func saysWhetherItCaptures() {
         var state = TrayMenu.State()

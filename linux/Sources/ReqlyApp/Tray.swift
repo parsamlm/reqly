@@ -5,6 +5,7 @@ import CoreInterface
 import Foundation
 import GtkBinding
 import LinuxDesktop
+import ReqlyBuild
 import ReqlyModel
 
 /// The menu of Reqly's icon in the notification area, as the Mac's menu bar item and Windows'
@@ -98,6 +99,24 @@ enum TrayMenu {
         entries += [.separator(14), .entry(quit, "Quit Reqly")]
         return DBusMenuLayout(entries)
     }
+
+    /// Whether the menu changed from `old` in more than the traffic, which changes with each
+    /// request: such a change goes to the panels at once, so a panel open on the menu, or opened
+    /// again just after a click, shows what you chose, and the traffic's at most once a second.
+    static func changesMoreThanTraffic(_ new: DBusMenuLayout, from old: DBusMenuLayout) -> Bool {
+        new.entries.filter { $0.id != traffic } != old.entries.filter { $0.id != traffic }
+    }
+
+    /// What a click on Start or Stop Capturing does while capturing is `capture`: true starts it,
+    /// false stops it, and nil does nothing, while capturing starts or stops, as the entry is
+    /// disabled then, though a panel's click may come before it heard.
+    static func startsCapturing(onClickWhile capture: AppModel.Capture) -> Bool? {
+        switch capture {
+        case .stopped: true
+        case .capturing: false
+        case .starting, .stopping: nil
+        }
+    }
 }
 
 /// When the live window comes back while Reqly hides in the panel and its icon has gone, as
@@ -164,6 +183,8 @@ final class Tray {
     private var requests = 0
     private var bytes: Int64 = 0
     private var trafficPace = RateLimit(seconds: 1)
+    /// How many times the traffic was read, for the self-check.
+    private(set) var trafficReads = 0
     /// What the one-time notice said, each time, for the self-check.
     var said: [String] = []
     /// The update entry's words, and what choosing it does, when there's one.
@@ -227,9 +248,10 @@ final class Tray {
         // The ID in use, a test run's own too; the glyph's name is the build's.
         let id = string(g_application_get_application_id(cast(app.application))) ?? App.id
         let icons = Icons.folder(environment: ProcessInfo.processInfo.environment)
+        // A development build's says so, as its desktop file does, beside the package's.
         let item = StatusNotifierItem(
-            connection: connection, id: id, iconName: Icons.glyphName, iconThemePath: icons?.path ?? "",
-            tooltip: TrayMenu.tooltip(state), menu: menu)
+            connection: connection, id: id, title: Build.current.name, iconName: Icons.glyphName,
+            iconThemePath: icons?.path ?? "", tooltip: TrayMenu.tooltip(state), menu: menu)
         menu.onClick = { [weak self] id, _ in self?.clicked(id) }
         menu.onAboutToShow = { [weak self] in self?.readTraffic() }
         item.onActivate = { [weak self] in self?.openReqly() }
@@ -347,7 +369,8 @@ final class Tray {
     private func showState() {
         guard let item else { return }
         let state = state
-        item.menu.update(TrayMenu.layout(state))
+        let layout = TrayMenu.layout(state)
+        item.menu.update(layout, atOnce: TrayMenu.changesMoreThanTraffic(layout, from: item.menu.layout))
         item.tooltip = TrayMenu.tooltip(state)
     }
 
@@ -367,6 +390,7 @@ final class Tray {
     private func readTraffic() {
         trafficPace.sent(at: Self.now())
         guard let session = model.session else { return }
+        trafficReads += 1
         Task { [weak self] in
             let summary = await session.trafficSummary()
             guard let self else { return }
@@ -378,21 +402,22 @@ final class Tray {
 
     /// A click on an entry. Those that bring a window forward take the token the panel sent
     /// first, as Plasma's and GNOME's do, or on X11, when none came, as from Cinnamon's, X's time
-    /// as the click comes.
+    /// as the click comes. The rule kinds switch whatever dialog shows in Reqly's windows, as the
+    /// Mac's and Windows' panels switch them: the dialogs' wait is for keyboard shortcuts.
     private func clicked(_ id: Int32) {
         let token = self.token
         self.token = nil
         switch id {
         case TrayMenu.capture:
-            if model.capture == .capturing {
-                Task { await model.setCapturing(false) }
-            } else {
-                startCapturing(token: token)
+            switch TrayMenu.startsCapturing(onClickWhile: model.capture) {
+            case true?: startCapturing(token: token)
+            case false?: Task { await model.setCapturing(false) }
+            case nil: break
             }
         case TrayMenu.breakpoints:
-            g_action_group_activate_action(cast(app.application), RuleKind.breakpoint.actionName, nil)
+            app.switchRuleKind(.breakpoint)
         case TrayMenu.slowNetwork:
-            g_action_group_activate_action(cast(app.application), RuleKind.slowNetwork.actionName, nil)
+            app.switchRuleKind(.slowNetwork)
         case TrayMenu.decryptHTTPS:
             Self.keep(token)
             app.presentLive(fromDesktop: true)?.showHTTPSSettings()
@@ -404,7 +429,7 @@ final class Tray {
             app.presentLive(fromDesktop: true)
         case TrayMenu.settings:
             Self.keep(token)
-            app.presentLive(fromDesktop: true)?.showSettings()
+            app.presentLive(fromDesktop: true)?.showGeneralSettings()
         case TrayMenu.update:
             Self.keep(token)
             update?.choose()
@@ -456,7 +481,9 @@ extension App {
     var goesOnInPanel: Bool { !isQuitting && tray?.showsIcon == true }
 
     /// The live window hid into the panel: the first time, one notification says so, or a test
-    /// run's log. It says Reqly goes on capturing only while it does, as on Windows.
+    /// run's log. It says Reqly goes on capturing only while it does, as on Windows. It goes as
+    /// Reqly's other notifications do, to the desktop's server where Reqly sends to it itself, and
+    /// as Reqly quits; its click brings the live window back.
     func sayItGoesOn() {
         guard !model.settings.hasSaidItGoesOn else { return }
         do {
@@ -464,18 +491,9 @@ extension App {
         } catch {
             AppLog.write("couldn't save that Reqly said it goes on in the panel: \(error.localizedDescription)")
         }
-        let title = "Reqly is still running"
-        let body = TrayWords.goesOn(isCapturing: model.isCapturing)
-        tray?.said.append("\(title). \(body)")
-        if options.isTestRun {
-            AppLog.write("notification: \(title). \(body)")
-            return
-        }
-        let notification = g_notification_new(title)!
-        defer { g_object_unref(raw(notification)) }
-        g_notification_set_body(notification, body)
-        // Its click brings the live window back, as a launch does.
-        g_application_send_notification(cast(application), "goes-on", notification)
+        let notice = Attention(.stillRunning(isCapturing: model.isCapturing))
+        tray?.said.append("\(notice.title). \(notice.body)")
+        sendNotification(notice)
     }
 
     /// The desktop file's Start Capturing, `app.start-capturing`, which a later launch with

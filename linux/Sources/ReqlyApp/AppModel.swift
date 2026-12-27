@@ -115,6 +115,9 @@ final class AppModel {
     /// Whether the live window shows now: capturing at launch waits for it, and closing it stops
     /// capturing.
     private(set) var liveWindowIsShowing = false
+    /// Whether the live window went into the panel as you closed it, where Reqly goes on, until it
+    /// shows again: capturing at launch still starts.
+    private(set) var liveWindowIsInPanel = false
 
     private var observers: [Int: @MainActor () -> Void] = [:]
     private var nextObserver = 0
@@ -269,6 +272,7 @@ final class AppModel {
     /// you show the live window.
     func liveWindowShown() {
         liveWindowIsShowing = true
+        liveWindowIsInPanel = false
         guard !liveWindowHasShown else { return }
         liveWindowHasShown = true
         startOnFirstShowing()
@@ -276,9 +280,10 @@ final class AppModel {
 
     /// The live window hid, as you closed it. Without the notification area's icon, capturing
     /// stops, which puts your proxy settings back, and doesn't start as Reqly opens if it hadn't
-    /// yet; hidden into the panel, it `keepsCapturing`.
+    /// yet; hidden into the panel, it `keepsCapturing`, and still starts.
     func liveWindowHidden(keepsCapturing: Bool = false) {
         liveWindowIsShowing = false
+        liveWindowIsInPanel = keepsCapturing
         if !keepsCapturing {
             Task { await setCapturing(false) }
         }
@@ -297,8 +302,9 @@ final class AppModel {
 
     /// The live window's first showing's work, unless it has started: the connections open, after
     /// the certificate's been read, so one unlock of your keyring may serve both, then capturing
-    /// starts, if `capturing` and the live window still shows. The panel's Start Capturing does it
-    /// too, in a Reqly whose live window never showed. Nil before the session has opened.
+    /// starts, if `capturing` and the live window still shows, or went into the panel. The panel's
+    /// Start Capturing does it too, in a Reqly whose live window never showed. Nil before the
+    /// session has opened.
     @discardableResult
     private func startFirstShowingWork(capturing startsCapturing: Bool) -> Task<Void, Never>? {
         guard firstShowing == nil else { return firstShowing }
@@ -312,7 +318,7 @@ final class AppModel {
             await loadingHTTPS?.value
             guard !isClosing else { return }
             await openConnections(session)
-            if startsCapturing, liveWindowIsShowing {
+            if startsCapturing, liveWindowIsShowing || liveWindowIsInPanel {
                 await setCapturing(true)
             }
         }

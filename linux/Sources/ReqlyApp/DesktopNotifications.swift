@@ -31,19 +31,23 @@ enum NotificationServer: Equatable, Sendable {
 
 extension Attention {
     /// The app's action that shows it, which its notification's default action runs: show-paused,
-    /// with the request's ID, or review-device, with the device's.
+    /// with the request's ID, review-device, with the device's, or show-live-traffic, which brings
+    /// the live window back, as a launch does.
     var action: String {
         switch subject {
         case .paused: "show-paused"
         case .deviceWaiting: "review-device"
+        case .stillRunning: "show-live-traffic"
         }
     }
 
-    /// The action's parameter, a floating GVariant, which the call it's handed to takes.
-    func actionTarget() -> OpaquePointer {
+    /// The action's parameter, a floating GVariant, which the call it's handed to takes, or nil
+    /// for none.
+    func actionTarget() -> OpaquePointer? {
         switch subject {
         case .paused(let id, _, _): return g_variant_new_uint64(guint64(id.rawValue))
         case .deviceWaiting(let id, _): return g_variant_new_string(id)
+        case .stillRunning: return nil
         }
     }
 
@@ -55,7 +59,7 @@ extension Attention {
     var notificationTimeout: Int32 {
         switch subject {
         case .paused: 0
-        case .deviceWaiting: -1
+        case .deviceWaiting, .stillRunning: -1
         }
     }
 }

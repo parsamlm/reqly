@@ -1295,6 +1295,16 @@ final class MainWindow {
         settings.present(over: window)
     }
 
+    /// Settings, on its General page, with any editor Settings showed gone, as the panel's
+    /// Settings… opens it, as the Mac's and Windows' do: Settings keeps the page it showed last.
+    func showGeneralSettings() {
+        showSettings()
+        if let settings {
+            adw_preferences_dialog_pop_subpage(cast(settings.dialog))
+            adw_preferences_dialog_set_visible_page_name(cast(settings.dialog), "general")
+        }
+    }
+
     /// Set Up HTTPS…, over the window.
     func showSetUp() {
         let setUp = setUp ?? makeSetUp()

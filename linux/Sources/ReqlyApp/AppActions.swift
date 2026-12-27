@@ -138,8 +138,8 @@ extension App {
     }
 
     /// Turns a rule kind on or off in the live session, as its switch in the Rules menu does, or
-    /// Shift+Ctrl+B and Shift+Ctrl+T.
-    private func switchRuleKind(_ kind: RuleKind) {
+    /// Shift+Ctrl+B and Shift+Ctrl+T, or the panel's menu, which doesn't wait for a dialog.
+    func switchRuleKind(_ kind: RuleKind) {
         guard let session = model.session, let rules = model.rules else { return }
         let isOn = !rules.set.kindsOn.contains(kind)
         Task {
