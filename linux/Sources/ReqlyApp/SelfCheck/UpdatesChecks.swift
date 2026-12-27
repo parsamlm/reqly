@@ -51,7 +51,7 @@ extension SelfCheck {
     /// on the version row, and checks nothing.
     private func checkOwnUpdates() async throws {
         let own = model.updates
-        try require(own.hasStarted, "the app didn't start its update check as it opened")
+        try require(own.hasStarted, "the app didn't start its update check as it opened, to check by itself")
         let refusal: UpdatesSetup.Refusal = App.isDevelopmentBuild ? .developmentBuild : .testRun
         try require(
             own.setup.refusal == refusal, "this run's check is refused as \(String(describing: own.setup.refusal))")

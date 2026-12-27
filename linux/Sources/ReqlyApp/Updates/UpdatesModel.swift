@@ -237,9 +237,11 @@ final class UpdatesModel {
     /// Whether it waits for its next check by itself now, for the self-check and the tests.
     var isScheduled: Bool { waiting != nil }
 
-    /// Whether it has started, as the app starts it as it opens, and not stopped since, even where
-    /// it never checks by itself, as in a test run, and so never waits: for the self-check.
-    var hasStarted: Bool { openedAt != nil }
+    /// Whether it has started as the app starts it as it opens, to wait for each check itself, and
+    /// not stopped since, even where it never checks by itself, as in a test run, and so never
+    /// waits: for the self-check. A start that leaves each check to its caller, as the self-check's
+    /// own, doesn't count, as a package's build started that way would never check by itself.
+    var hasStarted: Bool { openedAt != nil && waits }
 
     /// Looks at when the next check is due again, as after the switch changed, or as a newer
     /// version is installed under this copy, or goes.
