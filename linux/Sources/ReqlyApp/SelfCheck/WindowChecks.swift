@@ -115,7 +115,8 @@ extension SelfCheck {
     /// About opens from its action, with Reqly's name, version, website and license, and what an
     /// issue needs on its Troubleshooting page, and closes. Its Report an Issue, Help and Report a
     /// Problem… open their links, which a test run only notes: Report a Problem…'s and About's
-    /// are the same new issue, filled in with the version and the system.
+    /// are the same new issue, which asks what happened, filled in with the version, the system,
+    /// the desktop and the libraries.
     func checkAbout() async throws {
         let window = window
         activate("about")
@@ -149,8 +150,12 @@ extension SelfCheck {
         try await until("About to close") { window.about == nil }
 
         let body = problem.components(separatedBy: "&body=").last?.removingPercentEncoding ?? ""
+        let run = app.runDetails
+        let asks = "<!-- What did you do, what did you expect, and what did Reqly do instead? -->"
         try require(
-            problem.hasPrefix(CrashReports.newIssue + "?title=&body=") && body.contains("- Reqly \(App.version)\n- "),
+            problem.hasPrefix(CrashReports.newIssue + "?title=&body=") && body.hasPrefix("### What happened\n\(asks)\n")
+                && body.contains("\n### Details\n- Reqly \(App.version)\n- \(run.system)\n")
+                && body.hasSuffix("\n- \(run.desktop), \(run.libraries)"),
             "Report a Problem…'s link is \(problem)")
         let before = Links.opened.count
         activate("report-problem")
