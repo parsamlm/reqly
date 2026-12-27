@@ -290,8 +290,8 @@ extension SelfCheck {
             CrashOffer.detailsName == detailsName && tree.nodes.contains { $0.name == detailsName },
             "screen readers don't hear “Crash details”: \(tree.nodes.filter { $0.depth > 3 }.prefix(20).map(\.line))")
         note(
-            "the details wrap in their box, \(gtk_widget_get_width(scrolled)) wide, and screen readers hear “Crash details”"
-        )
+            "the details wrap in their box, \(gtk_widget_get_width(scrolled)) wide, and screen readers hear "
+                + "“Crash details”")
         let crash = offer.crash
         note("“\(heading)”: “\(text)”")
         note(
