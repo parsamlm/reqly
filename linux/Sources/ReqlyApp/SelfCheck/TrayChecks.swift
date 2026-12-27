@@ -1385,9 +1385,10 @@ extension SelfCheck {
                         + "\(wantsLight ? "light" : "dark") pixels")
                 var drawn = "\(size) px \(scheme.name): \(glyphPixels)"
                 if size == 16 {
-                    let disc = try checkGlyphPixels(
+                    let shares = try checkGlyphPixels(
                         bytes, width: width, text: scheme.text, panel: scheme.panel, scheme.name)
-                    drawn += String(format: " (the disc at %.0f%%, the gap at %.0f%%)", disc.disc * 100, disc.gap * 100)
+                    drawn += String(
+                        format: " (the disc at %.0f%%, the gap at %.0f%%)", shares.disc * 100, shares.gap * 100)
                 }
                 found.append(drawn)
             }
