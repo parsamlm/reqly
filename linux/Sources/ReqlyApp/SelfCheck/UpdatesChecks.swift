@@ -712,8 +712,9 @@ extension SelfCheck {
     /// `DPKG_ROOT`, which self-check.sh points at folders where this puts databases with Reqly
     /// 9.9.9: dpkg-query reads them when it's told to, but Reqly runs it with an environment of its
     /// own, so it never reads them, and a copy of 1.0.0 whose program was replaced never finds 9.9.9
-    /// installed. dpkg's own may have an older Reqly, as where the package is installed for the
-    /// self-check, or none.
+    /// installed, only the Reqly dpkg's own has, when that's newer than 1.0.0. dpkg's own may have
+    /// a Reqly, as where the package is installed for the self-check, older than 1.0.0 or newer, as
+    /// CI's package is once Reqly's version is past 1.0.0, or none.
     private func checkDpkgsOwnDatabase(
         checker: () throws -> (UpdatesModel, UpdatesStandInSettings), link: URL
     ) async throws {
@@ -742,11 +743,18 @@ extension SelfCheck {
         let (updates, _) = try checker()
         try require(updates.setup.dpkgQuery == DpkgQuery(), "with no stand-in, it asks \(updates.setup.dpkgQuery)")
         await updates.refresh()
-        try require(updates.installed?.appVersion != "9.9.9", "it found 9.9.9 installed, as DPKG_ADMINDIR says")
         try require(updates.queryFailures.isEmpty, "dpkg-query failed: \(updates.queryFailures)")
+        try require(updates.installed?.appVersion != "9.9.9", "it found 9.9.9 installed, as DPKG_ADMINDIR says")
+        // What dpkg's own has counts when it's newer than 1.0.0, as CI's package is once Reqly's
+        // version is past 1.0.0.
+        let newer = version.flatMap { updates.setup.running < $0 ? $0 : nil }
+        let found = updates.installed?.description ?? "none"
+        let has = version?.description ?? "none"
+        try require(updates.installed == newer, "it found \(found) installed, where dpkg's own has \(has)")
+        let counts = newer == nil ? "and no newer version for 1.0.0" : "which counts as newer than 1.0.0"
         note(
             "dpkg's own database, with DPKG_ADMINDIR and DPKG_ROOT naming others with 9.9.9: "
-                + "\(version.map { "reqly \($0)" } ?? "no reqly"), and no newer version for 1.0.0")
+                + "\(version.map { "reqly \($0)" } ?? "no reqly"), \(counts)")
     }
 
     /// A stand-in for dpkg's database, `database`, whose status file has reqly's paragraph in
