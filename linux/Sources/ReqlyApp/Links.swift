@@ -17,6 +17,9 @@ enum Links {
     /// What a test run would have opened, in order: links, files it would have shown, and the
     /// command lines of programs it would have started.
     private(set) static var opened: [String] = []
+    /// The links and command lines a test run notes as if your desktop couldn't open them, so the
+    /// self-check sees what Reqly says then.
+    static var failing: Set<String> = []
 
     /// Opens `uri` in your browser, from `window`, or the window a widget such as a dialog is in, as
     /// GTK's launcher does: through the portal, or GIO. Or notes it in a test run. `failed` runs
@@ -25,6 +28,7 @@ enum Links {
         guard !onlyNotes else {
             opened.append(uri)
             AppLog.write("a test run doesn't open links, so this one is only noted: \(uri)")
+            if failing.contains(uri) { failed?() }
             return
         }
         guard let launcher = gtk_uri_launcher_new(uri) else {
@@ -52,6 +56,7 @@ enum Links {
         guard !onlyNotes else {
             opened.append(line)
             AppLog.write("a test run doesn't start programs, so this one is only noted: \(line)")
+            if failing.contains(line) { failed() }
             return
         }
         var error: UnsafeMutablePointer<GError>?

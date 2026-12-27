@@ -493,10 +493,12 @@ extension SelfCheck {
 
     /// The three states of apt's source, as Settings › General shows each with the version found:
     /// on, with the commands and Copy; off or missing, with the download and the install page,
-    /// which a test run notes rather than opens.
+    /// which a test run notes rather than opens. Each says in a toast when it couldn't open, as a
+    /// test run has it for the links it's told fail.
     private func checkSources(_ updates: UpdatesModel, sources: URL) async throws {
         let settings = UpdatesStandInSettings()
-        let group = UpdatesGroup(updates: updates, store: settings) { _ in }
+        let toasts = UpdatesToasts()
+        let group = UpdatesGroup(updates: updates, store: settings) { toasts.words.append($0) }
         g_object_ref_sink(raw(group.group))
         defer {
             g_object_unref(raw(group.group))
@@ -512,6 +514,8 @@ extension SelfCheck {
             "with the source on, it says “\(title(group.systemRow)) \(subtitle(group.systemRow))”")
         emit("clicked", group.copyButton)
         try require(clipboardText() == UpdateWords.command, "Copy copied “\(clipboardText() ?? "")”")
+        try require(toasts.words == ["Copied"], "Copy said “\(toasts.words.joined(separator: " "))”")
+        toasts.words = []
         let updater = updates.softwareUpdater
         try require(isVisible(group.updaterButton) == (updater != nil), "Open Software Updater shows wrongly")
         if let updater {
@@ -533,7 +537,7 @@ extension SelfCheck {
             let found = UpdatesModel(setup: withUpdaters, store: settings)
             let command = name == "update-manager" ? [file.path] : [file.path, "--mode=updates"]
             try require(found.softwareUpdater == command, "with \(name), the updater is \(found.softwareUpdater ?? [])")
-            let shown = UpdatesGroup(updates: found, store: settings) { _ in }
+            let shown = UpdatesGroup(updates: found, store: settings) { toasts.words.append($0) }
             g_object_ref_sink(raw(shown.group))
             defer { g_object_unref(raw(shown.group)) }
             try require(isVisible(shown.updaterButton), "with \(name), there's no Open Software Updater")
@@ -541,6 +545,14 @@ extension SelfCheck {
             emit("clicked", shown.updaterButton)
             let opened = Array(Links.opened.dropFirst(before))
             try require(opened == [command.joined(separator: " ")], "the button opened \(opened)")
+            try require(toasts.words.isEmpty, "with \(name), it said “\(toasts.words.joined(separator: " "))”")
+            Links.failing = [command.joined(separator: " ")]
+            defer { Links.failing = [] }
+            emit("clicked", shown.updaterButton)
+            try require(
+                toasts.words == ["Reqly couldn't open the software updater."],
+                "with \(name) not starting, it said “\(toasts.words.joined(separator: " "))”")
+            toasts.words = []
         }
         note(
             "source on: “\(UpdateWords.systemInstalls) \(UpdateWords.orRun)”, Copy, and "
@@ -566,8 +578,16 @@ extension SelfCheck {
         try require(
             opened == ["https://github.com/parsamlm/reqly/releases/tag/linux-v1.1.0", UpdateWords.installPage],
             "the download and the install page opened \(opened)")
+        try require(toasts.words.isEmpty, "the download and the install page said “\(toasts.words)”")
+        Links.failing = Set(opened)
+        defer { Links.failing = [] }
+        emit("clicked", group.downloadButton)
+        emit("activated", group.linkRow)
+        let couldnt = opened.map { "Reqly couldn't open \($0)." }
+        try require(toasts.words == couldnt, "with the pages not opening, it said “\(toasts.words)”")
         note(
-            "source off and missing: “\(UpdateWords.sourceIsOff)”, Download Reqly 1.1.0 and \(UpdateWords.howToTurnOn)")
+            "source off and missing: “\(UpdateWords.sourceIsOff)”, Download Reqly 1.1.0 and "
+                + "\(UpdateWords.howToTurnOn); where a page or the updater doesn't open, it says so in a toast")
         try writeSource(.on, in: sources)
         updates.refresh()
     }
@@ -779,6 +799,12 @@ extension SelfCheck {
     private func title(_ row: Widget) -> String { string(adw_preferences_row_get_title(cast(row))) ?? "" }
     private func subtitle(_ row: Widget) -> String { string(adw_action_row_get_subtitle(cast(row))) ?? "" }
     private func isVisible(_ widget: Widget) -> Bool { gtk_widget_get_visible(widget) != 0 }
+}
+
+/// The toasts the part's own Updates groups would show, in order.
+@MainActor
+private final class UpdatesToasts {
+    var words: [String] = []
 }
 
 /// Settings of the part's own checks, never saved.
