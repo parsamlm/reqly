@@ -13,7 +13,9 @@ import NIOTLS
 /// that names only the address it answered at, as a public authority may issue for its owner's
 /// own address, doesn't do, so an answer for apt.reqly.net from somewhere else can't pass for it.
 /// Unlike the Mac's, which follows redirects and waits 20 seconds at most between parts of the
-/// answer, it follows no redirects, and gives the whole request 20 seconds.
+/// answer, it follows no redirects, and gives the whole request 20 seconds. It asks for the list as
+/// it is, with no content coding, such as gzip, and takes none: a list in one would read as a list
+/// without Reqly in it.
 public enum UpdateFetch {
     /// Why there's no list.
     public enum Failure: Error, Equatable, Sendable, CustomStringConvertible {
@@ -71,6 +73,8 @@ public enum UpdateFetch {
         headers.add(name: "Host", value: port == 443 ? host : "\(host):\(port)")
         headers.add(name: "User-Agent", value: userAgent)
         headers.add(name: "Accept", value: "*/*")
+        // Without it, a server may send the list in any content coding.
+        headers.add(name: "Accept-Encoding", value: "identity")
         headers.add(name: "Connection", value: "close")
         let head = HTTPRequestHead(version: .http1_1, method: .GET, uri: path, headers: headers)
         let loop = MultiThreadedEventLoopGroup.singleton.next()
@@ -215,6 +219,12 @@ private final class Exchange: ChannelInboundHandler, RemovableChannelHandler {
         switch unwrapInboundIn(data) {
         case .head(let response):
             status = response.status
+            let codings = response.headers[canonicalForm: "Content-Encoding"].filter { $0.lowercased() != "identity" }
+            if response.status == .ok, !codings.isEmpty {
+                let named = codings.joined(separator: ", ")
+                finish(.failure(.unreachable("the server sent the list in \(named), which Reqly doesn't read")))
+                context.close(promise: nil)
+            }
         case .body(var part):
             guard body.readableBytes + part.readableBytes <= UpdateFetch.largest else {
                 finish(.failure(.unreachable("the answer is larger than a list of packages")))

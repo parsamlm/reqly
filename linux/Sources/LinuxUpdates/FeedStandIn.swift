@@ -24,6 +24,7 @@ public final class FeedStandIn: Sendable {
         public var path: String
         public var host: String?
         public var userAgent: String?
+        public var acceptEncoding: String?
     }
 
     /// The port it listens on, at 127.0.0.1.
@@ -50,6 +51,13 @@ public final class FeedStandIn: Sendable {
     public var holds: Bool {
         get { state.state.withLock { $0.holds } }
         set { state.state.withLock { $0.holds = newValue } }
+    }
+
+    /// The Content-Encoding it says its answers come in, such as gzip, as a server or a box on the
+    /// way that compresses would, though their bodies stay as they are. None by default.
+    public var contentEncoding: String? {
+        get { state.state.withLock { $0.contentEncoding } }
+        set { state.state.withLock { $0.contentEncoding = newValue } }
     }
 
     /// The requests it was sent, in order.
@@ -115,6 +123,7 @@ public final class FeedStandIn: Sendable {
         struct State {
             var answer: Answer
             var holds = false
+            var contentEncoding: String?
             var requests: [Request] = []
         }
 
@@ -144,7 +153,8 @@ private final class Responder: ChannelInboundHandler {
         case .head(let head):
             request = FeedStandIn.Request(
                 path: head.uri, host: head.headers.first(name: "Host"),
-                userAgent: head.headers.first(name: "User-Agent"))
+                userAgent: head.headers.first(name: "User-Agent"),
+                acceptEncoding: head.headers.first(name: "Accept-Encoding"))
         case .body:
             break
         case .end:
@@ -157,7 +167,7 @@ private final class Responder: ChannelInboundHandler {
     /// Answers with the stand-in's answer, once it doesn't hold it, while the connection is open.
     private func answer(context: ChannelHandlerContext) {
         guard context.channel.isActive else { return }
-        let (holds, answer) = state.state.withLock { ($0.holds, $0.answer) }
+        let (holds, answer, encoding) = state.state.withLock { ($0.holds, $0.answer, $0.contentEncoding) }
         if holds {
             context.eventLoop.assumeIsolated().scheduleTask(in: .milliseconds(10)) { [self] in
                 self.answer(context: context)
@@ -166,7 +176,10 @@ private final class Responder: ChannelInboundHandler {
         }
         guard case .answer(let status, let text) = answer else { return }
         let body = ByteBuffer(string: text)
-        let headers: HTTPHeaders = ["Content-Length": String(body.readableBytes), "Content-Type": "text/plain"]
+        var headers: HTTPHeaders = ["Content-Length": String(body.readableBytes), "Content-Type": "text/plain"]
+        if let encoding {
+            headers.add(name: "Content-Encoding", value: encoding)
+        }
         let head = HTTPResponseHead(version: .http1_1, status: HTTPResponseStatus(statusCode: status), headers: headers)
         context.write(wrapOutboundOut(.head(head)), promise: nil)
         context.write(wrapOutboundOut(.body(.byteBuffer(body))), promise: nil)

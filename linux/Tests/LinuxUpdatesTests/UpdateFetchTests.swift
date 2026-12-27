@@ -13,7 +13,8 @@ import Testing
         URL(filePath: NSTemporaryDirectory()).appending(path: "reqly-updates-\(UUID().uuidString)")
     }
 
-    /// The list, over HTTPS, with Reqly's User-Agent, as the Mac sends it, for the list's path.
+    /// The list, over HTTPS, with Reqly's User-Agent, as the Mac sends it, for the list's path, as
+    /// it is, with no content coding.
     @Test func fetchesTheListOverHTTPS() async throws {
         let folder = Self.folder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -26,7 +27,7 @@ import Testing
             standIn.requests == [
                 FeedStandIn.Request(
                     path: "/dists/beta/main/binary-arm64/Packages", host: "127.0.0.1:\(standIn.port)",
-                    userAgent: "Reqly/1.0.0")
+                    userAgent: "Reqly/1.0.0", acceptEncoding: "identity")
             ])
         #expect(!FileManager.default.fileExists(atPath: standIn.authorityFile))
     }
@@ -92,6 +93,28 @@ import Testing
         fetched = await UpdateFetch.fetch(standIn.address(), userAgent: "Reqly/1.0.0", trust: standIn.authorityFile)
         #expect(fetched == .failure(.answered(503)))
         await standIn.stop()
+    }
+
+    /// A list in a content coding, such as gzip, which Reqly asks the server not to send and
+    /// doesn't read, isn't taken for the list, which it would read as one without Reqly in it.
+    /// identity is the list as it is.
+    @Test func refusesAContentCoding() async throws {
+        let folder = Self.folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let standIn = try await FeedStandIn.start(answer: .answer(status: 200, body: Self.list), folder: folder)
+        standIn.contentEncoding = "gzip"
+        var fetched = await UpdateFetch.fetch(standIn.address(), userAgent: "Reqly/1.0.0", trust: standIn.authorityFile)
+        #expect(fetched == .failure(.unreachable("the server sent the list in gzip, which Reqly doesn't read")))
+        standIn.contentEncoding = "identity"
+        fetched = await UpdateFetch.fetch(standIn.address(), userAgent: "Reqly/1.0.0", trust: standIn.authorityFile)
+        #expect(try fetched.get() == Data(Self.list.utf8))
+        // Another status says what the server answered, whatever the coding of its body.
+        standIn.contentEncoding = "gzip"
+        standIn.answer = .answer(status: 503, body: "")
+        fetched = await UpdateFetch.fetch(standIn.address(), userAgent: "Reqly/1.0.0", trust: standIn.authorityFile)
+        #expect(fetched == .failure(.answered(503)))
+        await standIn.stop()
+        #expect(standIn.requests.map(\.acceptEncoding) == ["identity", "identity", "identity"])
     }
 
     /// Nothing listening, a server that never answers, given a limit of a second here, and an
