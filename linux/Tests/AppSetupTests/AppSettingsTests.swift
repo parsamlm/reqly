@@ -136,6 +136,42 @@ import Testing
         #expect(AppSettings.load(from: file) == settings)
     }
 
+    /// The update check's switch is on at first, as on Windows and the Mac, and its last time is
+    /// read as Windows writes it, with seven digits of a second's fraction or none, and written in
+    /// ISO 8601 too.
+    @Test func remembersTheUpdateCheck() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "Settings.json")
+        let first = AppSettings()
+        #expect(first.checksForUpdates && first.lastCheckedForUpdates == nil && first.notifiedUpdate == nil)
+
+        try Data(
+            #"{"checksForUpdates": false, "lastCheckedForUpdates": "2026-10-16T09:41:00.1234567Z", "notifiedUpdate": "1.1.0"}"#
+                .utf8
+        ).write(to: file)
+        let read = AppSettings.load(from: file)
+        #expect(!read.checksForUpdates && read.notifiedUpdate == "1.1.0")
+        let windows = try #require(read.lastCheckedForUpdates)
+        #expect(abs(windows.timeIntervalSince1970 - 1_792_143_660.1234567) < 0.001)
+        try Data(#"{"lastCheckedForUpdates": "2026-10-16T11:41:00+02:00"}"#.utf8).write(to: file)
+        #expect(AppSettings.load(from: file).lastCheckedForUpdates == Date(timeIntervalSince1970: 1_792_143_660))
+
+        try Data(#"{"checksForUpdates": "no", "lastCheckedForUpdates": "yesterday", "notifiedUpdate": 1}"#.utf8)
+            .write(to: file)
+        #expect(AppSettings.load(from: file) == AppSettings())
+
+        var settings = AppSettings()
+        settings.checksForUpdates = false
+        settings.lastCheckedForUpdates = Date(timeIntervalSince1970: 1_792_143_660)
+        settings.notifiedUpdate = "1.1.0-beta.1"
+        try settings.save(to: file)
+        let saved = try String(contentsOf: file, encoding: .utf8)
+        #expect(saved.contains(#""lastCheckedForUpdates" : "2026-10-16T09:41:00Z""#))
+        #expect(saved.contains(#""checksForUpdates" : false"#) && saved.contains(#""notifiedUpdate" : "1.1.0-beta.1""#))
+        #expect(AppSettings.load(from: file) == settings)
+    }
+
     @Test func savesAFileOnlyYouCanRead() throws {
         let folder = try scratchFolder()
         defer { try? FileManager.default.removeItem(at: folder) }

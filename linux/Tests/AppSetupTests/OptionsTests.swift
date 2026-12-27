@@ -166,6 +166,51 @@ import Testing
         #expect(Options.help.contains("--start-capturing") && Options.help.contains("--logind-bus <address>"))
     }
 
+    /// The update check's feed, which alone doesn't make a test run, and the stand-ins for apt's
+    /// sources and dpkg's record, and the trust for a feed on this computer, which do.
+    @Test func takesTheUpdateChecksStandIns() throws {
+        let feed = try Options(["--updates-feed", "https://127.0.0.1:8443/dists/stable/main/binary-amd64/Packages"])
+        #expect(feed.updatesFeed == "https://127.0.0.1:8443/dists/stable/main/binary-amd64/Packages")
+        #expect(!feed.isTestRun && feed.updatesTrust == nil)
+        #expect(try Options(["--updates-feed", "/srv/repo/Packages"]).updatesFeed == "/srv/repo/Packages")
+        let file = "file:///srv/repo/Packages"
+        #expect(try Options(["--updates-feed", file]).updatesFeed == file)
+        let trusted = try Options([
+            "--updates-feed", "https://127.0.0.1:8443/Packages", "--updates-trust", "/t/Authority.pem",
+        ])
+        #expect(trusted.updatesTrust == "/t/Authority.pem" && trusted.isTestRun)
+        #expect(try Options(["--updates-feed", "https://localhost/P", "--updates-trust", "/t/a.pem"]).isTestRun)
+        #expect(try Options(["--updates-trust", "/t/a.pem", "--updates-feed", "https://[::1]:1/P"]).isTestRun)
+        let standIns = try Options(["--apt-sources-stand-in", "/t/apt", "--dpkg-status-stand-in", "/t/status"])
+        #expect(standIns.aptSourcesStandIn == "/t/apt" && standIns.dpkgStatusStandIn == "/t/status")
+        #expect(standIns.isTestRun)
+        #expect(try Options(["--apt-sources-stand-in", "/t/apt"]).isTestRun)
+        #expect(try Options(["--dpkg-status-stand-in", "/t/status"]).isTestRun)
+        #expect(try Options(["--checks-for-updates", "yes"]).checksForUpdates == true)
+        #expect(try Options([]).checksForUpdates == nil)
+
+        let notAFeed = Options.UsageError(
+            "--updates-feed takes a file's full path, or an https: address, not Packages.")
+        #expect(throws: notAFeed) { try Options(["--updates-feed", "Packages"]) }
+        #expect(throws: Options.UsageError.self) { try Options(["--updates-feed", "http://127.0.0.1/Packages"]) }
+        // The trust never reaches beyond this computer: never apt.reqly.net, nor any other server.
+        let onlyHere = Options.UsageError(
+            "--updates-trust takes only an --updates-feed on this computer, such as https://127.0.0.1:8443/Packages.")
+        #expect(throws: onlyHere) { try Options(["--updates-trust", "/t/a.pem"]) }
+        for elsewhere in ["https://apt.reqly.net/dists/stable/Packages", "https://127.0.0.1.example.com/P", "/t/P"] {
+            #expect(throws: onlyHere) { try Options(["--updates-trust", "/t/a.pem", "--updates-feed", elsewhere]) }
+        }
+        let forTestRuns = Options.help.components(separatedBy: "For test runs")[1]
+        let options = [
+            "--updates-feed <file or address>", "--updates-trust <file>", "--apt-sources-stand-in <folder>",
+            "--dpkg-status-stand-in <file>", "--checks-for-updates yes|no",
+        ]
+        for option in options {
+            #expect(forTestRuns.contains(option), "--help lacks \(option)")
+        }
+        #expect(Options.help.split(separator: "\n").allSatisfy { $0.count <= 96 })
+    }
+
     /// The manual page, which the package installs, has each of the options reqly --help gives
     /// you, before those for test runs.
     @Test func manualPageHasTheHelpsOptions() throws {
