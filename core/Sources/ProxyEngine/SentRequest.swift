@@ -122,7 +122,7 @@ final class SentExchange {
     /// The request as it went to the server, kept for scripts' `onResponse`.
     private var scriptRequest: ScriptRequest?
     /// The request went to the server as HEAD, so its response has no body.
-    private var askedForHead = false
+    private(set) var askedForHead = false
 
     init(
         exchange: ExchangeID, connection: ConnectionID, engine: EngineContext, loop: any EventLoop, plan: RulePlan,
@@ -426,6 +426,10 @@ final class SentExchange {
         if hasBody, !body.isEmpty {
             engine.emit(.responseBody(exchange, body))
         }
+        if !hasBody {
+            // Trailers come after a body, which the response doesn't have.
+            trailers = nil
+        }
         finish()
     }
 
@@ -492,6 +496,9 @@ final class SentRequestHandler: ChannelInboundHandler {
     private var held: (head: HTTPResponseHead, body: Data)?
     /// The whole response arrived, so the server going quiet, or away, is no failure.
     private var hasEnded = false
+    /// The response that isn't held has a body: the request didn't go as HEAD, and the status the rules leave it
+    /// with allows one. Without one, the exchange records none of the server's body, nor its trailers.
+    private var hasBody = true
 
     init(sent: SentExchange) {
         self.sent = sent
@@ -503,23 +510,42 @@ final class SentRequestHandler: ChannelInboundHandler {
         case .head(var head):
             // An interim response such as 100 Continue: the real one comes next.
             guard head.status.code >= 200 || head.status == .switchingProtocols else { return }
+            let serverSendsBody = !sent.askedForHead && ClientConnectionHandler.statusHasBody(head.status.code)
+            let serverEncoding = RuleActions.KeptEncoding(head, body: Data())
             for applied in RuleActions.rewrite(&head, with: sent.plan.responseRewrites) {
                 sent.engine.emit(.ruleApplied(sent.exchange, applied))
             }
             if sent.plan.holdsResponse, head.status != .switchingProtocols {
                 held = (head, Data())
-            } else {
-                sent.engine.emit(.responseHead(sent.exchange, ResponseHead(head), at: Date()))
+                return
             }
+            let code = head.status.code
+            if head.status != .switchingProtocols {
+                // As on the way to an app: a rule may give the response a status that has no body, such as 204
+                // or 304, or give a 304 or a 204 a status that has one.
+                hasBody = !sent.askedForHead && ClientConnectionHandler.statusHasBody(code)
+                if (100..<200).contains(code) || code == 204 {
+                    // A 1xx or a 204 never has a length, whether the server gave the status or a rule did.
+                    head.headers.remove(name: "Content-Length")
+                    head.headers.remove(name: "Transfer-Encoding")
+                } else if hasBody, !serverSendsBody {
+                    // The server's length and encoding are for a body that doesn't come, so the exchange has the
+                    // empty one Reqly has.
+                    head.headers.remove(name: "Transfer-Encoding")
+                    head.headers.replaceOrAdd(name: "Content-Length", value: "0")
+                    serverEncoding?.remove(from: &head.headers, goingWith: Data())
+                }
+            }
+            sent.engine.emit(.responseHead(sent.exchange, ResponseHead(head), at: Date()))
         case .body(let buffer):
             if held != nil {
                 held?.body.append(contentsOf: buffer.readableBytesView)
-            } else {
+            } else if hasBody {
                 sent.engine.emit(.responseBody(sent.exchange, Data(buffer.readableBytesView)))
             }
         case .end(let trailers):
             hasEnded = true
-            if let trailers, !trailers.isEmpty {
+            if let trailers, !trailers.isEmpty, hasBody {
                 sent.trailers = Headers(trailers)
             }
             if let held {
