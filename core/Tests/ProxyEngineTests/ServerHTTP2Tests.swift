@@ -444,17 +444,16 @@ import Testing
             let multiplexer = try await harness.openSecureConnection(inside: .http2)
             let origin = harness.origin.authority
             let size = 4_000_000
-            // A body that stops partway never ends.
-            let response = try #require(
-                try await within(waitLimit) {
-                    switch way {
-                    case .download:
-                        try await sendOverStream(multiplexer, .GET, "/bytes?n=\(size)", authority: origin)
-                    case .upload:
-                        try await sendOverStream(
-                            multiplexer, .POST, "/hello", authority: origin, body: String(repeating: "x", count: size))
-                    }
-                })
+            // A body that stops partway never ends, which the suite's time limit catches, as a busy machine can take
+            // half a minute over one that doesn't.
+            let response =
+                switch way {
+                case .download:
+                    try await sendOverStream(multiplexer, .GET, "/bytes?n=\(size)", authority: origin)
+                case .upload:
+                    try await sendOverStream(
+                        multiplexer, .POST, "/hello", authority: origin, body: String(repeating: "x", count: size))
+                }
             #expect(response.status == 200)
             #expect(response.data.count == (way == .download ? size : 5))
             let events = try await harness.log.wait { $0.contains(where: \.isResponseEnd) }
