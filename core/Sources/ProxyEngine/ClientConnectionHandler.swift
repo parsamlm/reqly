@@ -163,6 +163,9 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
         var heldRequestBody: Data?
         /// The response while it's held, for a breakpoint or a body rewrite.
         var heldResponse: (head: HTTPResponseHead, body: Data)?
+        /// The status the server's response came with, before the rules had their say. None for an answer Reqly
+        /// makes.
+        var serverStatus: UInt?
         /// The server sent all of a held response, so its connection closing doesn't matter.
         var responseComplete = false
         /// Waiting at a breakpoint for you to decide.
@@ -1029,6 +1032,7 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
             forwarding.webSocket = WebSocketSettings(response: head)
             let serverSendsBody = !forwarding.serverAskedForHead && Self.statusHasBody(head.status.code)
             forwarding.serverSendsBody = serverSendsBody
+            forwarding.serverStatus = head.status.code
             let serverEncoding = RuleActions.KeptEncoding(head, body: Data())
             for applied in RuleActions.rewrite(&head, with: forwarding.plan.responseRewrites) {
                 engine.emit(.ruleApplied(forwarding.exchange, applied))
@@ -1041,7 +1045,8 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
             }
             let code = head.status.code
             if !forwarding.switchingProtocols {
-                forwarding.appGetsBody = !forwarding.appAskedForHead && Self.statusHasBody(code)
+                let resets = Self.resetsContent(code, serverStatus: forwarding.serverStatus)
+                forwarding.appGetsBody = !forwarding.appAskedForHead && Self.statusHasBody(code) && !resets
                 // A 304 keeps its length, the one a 200 would have, and the exchange shows it, as an app on HTTP/2
                 // gets it. For an app on HTTP/1, NIO leaves it out as it frames the response, which the exchange
                 // doesn't show, as it doesn't show the chunks NIO may send a body in.
@@ -1051,6 +1056,12 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
                     // is left out.
                     head.headers.remove(name: "Content-Length")
                     head.headers.remove(name: "Transfer-Encoding")
+                } else if resets {
+                    // A rule's 205 has no content, to HEAD too, so the server's body is left out, as for a rule's
+                    // 204, and so are its length and encoding.
+                    head.headers.remove(name: "Transfer-Encoding")
+                    head.headers.replaceOrAdd(name: "Content-Length", value: "0")
+                    serverEncoding?.remove(from: &head.headers, goingWith: Data())
                 } else if forwarding.appGetsBody, !serverSendsBody {
                     // The server's response has no body: a rule gave its 304 or 204 a status that has one,
                     // or a breakpoint or a script sent the app's request as HEAD. Its length and encoding
@@ -1123,6 +1134,13 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
     /// Whether a response with this status can have a body. A 1xx, a 204 and a 304 never have one.
     static func statusHasBody(_ code: UInt) -> Bool {
         code >= 200 && code != 204 && code != 304
+    }
+
+    /// Whether a response with this status is a 205 Reqly gives: a rule's, a script's or a breakpoint's, or its
+    /// own, not the server's own status left as it was, which goes on as it came. A 205 asks the app to reset
+    /// what it shows, and has no content (RFC 9110, section 15.3.6), so Reqly's has a length of 0, and no body.
+    static func resetsContent(_ code: UInt, serverStatus: UInt?) -> Bool {
+        code == 205 && serverStatus != 205
     }
 
     /// The head as the app gets it. HTTP/2 has no connection-level headers; its codec rejects
@@ -1335,7 +1353,8 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
 
     /// Answers the app here, and records the answer the way a server's is recorded, framed as any
     /// whole response is. An answer to HEAD is the head a GET gets, with the length of its body, and
-    /// no body, as a server's is; one with a status that has no body, such as 204 or 304, has none.
+    /// no body, as a server's is; one with a status that has no body, such as 204 or 304, has none,
+    /// and a 205 has a length of 0.
     private func respondLocally(status: Int, contentType: String, body: Data, context: ChannelHandlerContext) {
         var headers = HTTPHeaders()
         headers.add(name: "Content-Type", value: contentType)
@@ -1460,7 +1479,9 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
         // is the unpacked one. A response with no body, to HEAD or a 304, has nothing to unpack, so
         // it keeps the encoding its length is for.
         let code = head.status.code
-        let hasNoBody = forwarding.appAskedForHead || (100..<200).contains(code) || code == 204 || code == 304
+        let hasNoBody =
+            forwarding.appAskedForHead || (100..<200).contains(code) || code == 204 || code == 304
+            || Self.resetsContent(code, serverStatus: forwarding.serverStatus)
         let kept = hasNoBody ? RuleActions.KeptEncoding(head, body: body) : nil
         if !hasNoBody, let encoding = head.headers.first(name: "Content-Encoding"),
             encoding.lowercased() != "identity", let unpacked = BodyDecoder.decode(body, contentEncoding: encoding)
@@ -1529,6 +1550,7 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
     /// a 304 has no body, so it keeps the server's Content-Length, and the Content-Encoding `kept`
     /// names until it goes on with a body. A response to HEAD with no length gets the length of the
     /// body it has, if any: the server's to a GET, one a breakpoint or a script gave it, or Reqly's own.
+    /// A 205 Reqly gives has a length of 0, and no body.
     private func deliver(
         _ head: HTTPResponseHead, body: Data, kept: RuleActions.KeptEncoding? = nil, trailers: HTTPHeaders?,
         context: ChannelHandlerContext
@@ -1537,7 +1559,8 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
         var head = head
         let code = head.status.code
         let hasNoLength = (100..<200).contains(code) || code == 204
-        let statusHasBody = Self.statusHasBody(code)
+        let resets = Self.resetsContent(code, serverStatus: forwarding.serverStatus)
+        let statusHasBody = Self.statusHasBody(code) && !resets
         let hasBody = statusHasBody && !forwarding.appAskedForHead
         // A server's response to HEAD has no body to measure, so one with no length keeps it, as it
         // would going on unheld, unless a breakpoint or a script gave it a body. It ends at its head.
@@ -1553,6 +1576,10 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
         if hasNoLength {
             // A 1xx or a 204 never has a length, and an HTTP/2 app ends the stream over one.
             head.headers.remove(name: "Content-Length")
+        } else if resets {
+            // To HEAD too, and whatever body it was given, which is left out, as a 204's is.
+            head.headers.replaceOrAdd(name: "Content-Length", value: "0")
+            kept?.remove(from: &head.headers, goingWith: Data())
         } else if lengthFromBody {
             head.headers.replaceOrAdd(name: "Content-Length", value: String(body.count))
         }

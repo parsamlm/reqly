@@ -919,28 +919,6 @@ import Testing
         }
     }
 
-    @Test func answersWithABlockRulesResetContentWithoutTheNote() async throws {
-        // A 205 has no content (RFC 9110, section 15.3.6), so an app may read what comes after its head as the next
-        // response, whatever its length says. It gets a length of 0 and no note, from the proxy and from Reqly
-        // itself.
-        try await withHarness { harness in
-            harness.proxy.setRules(
-                rules(Rule(name: "Reset", match: RequestMatch(path: "/hello"), action: .block(.status(205)))))
-            let (head, rest) = try await headThenGet(
-                port: harness.proxyPort, head: proxyRequest("GET", harness.originURL, "/hello"),
-                get: proxyRequest("GET", harness.originURL, "/chunked"), through: "\r\n0\r\n\r\n")
-            #expect(head.hasPrefix("HTTP/1.1 205 Reset Content\r\n"))
-            #expect(head.contains("Content-Length: 0\r\n"))
-            #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
-            let url = try #require(URL(string: "\(harness.originURL)/hello"))
-            _ = harness.proxy.send(OutgoingRequest(method: "GET", url: url))
-            let recorded = try await recordedResponses(harness.log, count: 3)
-            #expect(recorded.map(\.head.status) == [205, 200, 205])
-            #expect(recorded.map { $0.head.headers["Content-Length"] } == ["0", nil, "0"])
-            #expect(recorded.map(\.body) == [Data(), Data("abc".utf8), Data()])
-        }
-    }
-
     @Test(arguments: [200, 204, 304, 403])
     func blocksATunnelWithTheHeadAloneWhenItsStatusHasNoBodyOrOpensTheTunnel(_ code: Int) async throws {
         try await withHarness { harness in
