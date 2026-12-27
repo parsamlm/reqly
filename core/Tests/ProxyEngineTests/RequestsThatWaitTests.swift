@@ -405,6 +405,10 @@ import Testing
         case oldHTTP
         /// It says Connection: close, and waits for the response to the one before it.
         case behindOneThatWaits
+        /// It says Connection: close, and the app sends more behind it only once it has gone, in two writes, which
+        /// Reqly reads one at a time. NIO's decoder says what comes in the first read is after the last request, and
+        /// in each read after that, that it came once that was said.
+        case laterReads
     }
 
     @Test(arguments: [false, true], LastRequest.allCases)
@@ -417,12 +421,21 @@ import Testing
             let closing = "Connection: close\r\n"
             let requests =
                 switch last {
-                case .close: app.request("GET", "/held?id=\(id)", headers: closing)
+                case .close, .laterReads: app.request("GET", "/held?id=\(id)", headers: closing)
                 case .oldHTTP: "GET \(app.origin ?? "")/held?id=\(id) HTTP/1.0\r\nHost: \(app.host)\r\n\r\n"
                 case .behindOneThatWaits:
                     app.request("GET", "/held?id=\(id)") + app.request("GET", "/hello", headers: closing)
                 }
-            try await app.connection.send(requests + app.request("GET", "/hello?behind"))
+            let behind = app.request("GET", "/hello?behind")
+            if last == .laterReads {
+                try await app.connection.send(requests)
+                try await waitUntil { heldResponseCount(id) == 1 }
+                try await app.connection.send(behind)
+                try await Task.sleep(for: .milliseconds(100))
+                try await app.connection.send(behind)
+            } else {
+                try await app.connection.send(requests + behind)
+            }
             try await waitUntil { heldResponseCount(id) == 1 || !app.connection.channel.isActive }
             try await Task.sleep(for: .milliseconds(200))
             #expect(app.connection.channel.isActive)
