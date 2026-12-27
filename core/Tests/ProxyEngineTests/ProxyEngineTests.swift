@@ -85,9 +85,19 @@ import Testing
 
     @Test func answersPipelinedRequestsInOrderWhenOneComesAsAResponseEnds() async throws {
         // The app sends two requests at once, and a third that Reqly reads in the same turn of its event loop as the
-        // end of the first response, which it reads first. Reqly takes the second request once it's done with that
-        // read, and the third after it, so the app gets the responses in the order it asked. On one loop, which the
-        // test holds up while the end and the third request come, Reqly reads both in one turn.
+        // end of the first response. Reqly takes the second request once it's done with that read, and the third
+        // after it, so the app gets the responses in the order it asked. On one loop, which the test holds up until
+        // both are there, the end sent first, Reqly reads both in one turn.
+        //
+        // What it checks is what Reqly does with the third request when it reads the end first, as macOS' and Linux's
+        // event loops do, which go through their sockets in the order they had something to read. Windows' goes
+        // through them in the order they came, so it reads the app's first, which came before Reqly's connection to
+        // the server, and the third request then waits behind the second, as it was read while a response went on.
+        // The app gets the same either way, so the check can't tell from it which Reqly read first, and on Windows it
+        // says what it couldn't check.
+        #if os(Windows)
+            print("Not checked: Windows' event loop reads the app's connection first, not the end of the response")
+        #endif
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         do {
             try await withHarness(group: group) { harness in
@@ -97,11 +107,18 @@ import Testing
                         proxyRequest("GET", harness.originURL, "/held?id=\(id)")
                             + proxyRequest("GET", harness.originURL, "/hello"))
                     try await waitUntil { heldResponseCount(id) == 1 }
-                    group.next().execute { Thread.sleep(forTimeInterval: 0.3) }
-                    try await Task.sleep(for: .milliseconds(50))
-                    releaseHeldResponses(1, of: id)
-                    try await Task.sleep(for: .milliseconds(100))
-                    try await app.send(proxyRequest("GET", harness.originURL, "/chunked"))
+                    let held = try await HeldLoop.holding(group.next())
+                    do {
+                        releaseHeldResponses(1, of: id)
+                        try await waitUntil { heldResponsesSent(id) == 1 }
+                        try await app.send(proxyRequest("GET", harness.originURL, "/chunked"))
+                        // The system takes a moment to bring what was sent to Reqly's side of each connection.
+                        try await Task.sleep(for: .milliseconds(200))
+                    } catch {
+                        held.letGo()
+                        throw error
+                    }
+                    held.letGo()
                     return await app.received.wait {
                         $0.text.contains("\r\n\r\nhello") && $0.text.contains("\r\n0\r\n\r\n")
                     }.text
