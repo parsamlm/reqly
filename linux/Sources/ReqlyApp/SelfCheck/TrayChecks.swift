@@ -487,9 +487,13 @@ extension SelfCheck {
     private func checkTraySetting(
         _ service: String, row: Widget, standIn: TrayStandIn, tray: Tray
     ) async throws {
+        // A run may have files' windows open already: this one is the newest.
+        let files = app.fileWindows.count
         app.open([try Self.macSession()])
-        try await until("Mac 1.0.reqly's window") { self.app.fileWindows.first?.list.total ?? 0 > 0 }
-        let file = app.fileWindows[0]
+        try await until("Mac 1.0.reqly's window") {
+            self.app.fileWindows.count > files && self.app.fileWindows.last?.list.total ?? 0 > 0
+        }
+        let file = try present(app.fileWindows.last, "Mac 1.0.reqly's window didn't open")
         adw_switch_row_set_active(cast(row), 0)
         try await until("Reqly's name to leave the bus", seconds: 2) {
             tray.item == nil && (try? standIn.hasOwner(service)) == false
@@ -510,7 +514,7 @@ extension SelfCheck {
         app.presentLive()
         try await until("the live window to show again") { self.window.isShowing }
         app.closeWindow(file)
-        try await until("the file's window to close") { self.app.fileWindows.isEmpty }
+        try await until("the file's window to close") { self.app.fileWindows.count == files }
         let registered = standIn.registrations.count
         adw_switch_row_set_active(cast(row), 1)
         try await until("Reqly to register again with the setting on", seconds: 2) {
