@@ -481,9 +481,9 @@ extension App {
     var goesOnInPanel: Bool { !isQuitting && tray?.showsIcon == true }
 
     /// The live window hid into the panel: the first time, one notification says so, or a test
-    /// run's log. It says Reqly goes on capturing only while it does, as on Windows. It goes as
-    /// Reqly's other notifications do, to the desktop's server where Reqly sends to it itself, and
-    /// as Reqly quits; its click brings the live window back.
+    /// run's log. It says Reqly goes on capturing only while it does, as on Windows. It's sent as
+    /// Reqly's other notifications are, to the desktop's server where Reqly sends to it itself, and
+    /// withdrawn with them as Reqly quits; its click brings the live window back.
     func sayItGoesOn() {
         guard !model.settings.hasSaidItGoesOn else { return }
         do {

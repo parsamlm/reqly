@@ -515,10 +515,10 @@ extension SelfCheck {
         }
         try require(try await checkmark() == (before ? 1 : 0), "\(name)' checkmark isn't the rule kind's")
         try await click(entry, on: service, standIn: standIn)
-        try await until("\(name) to switch from the menu") { isOn() != before }
+        try await until("\(name) to switch from the menu", seconds: 3) { isOn() != before }
         try require(try await checkmark() == (before ? 0 : 1), "\(name)' checkmark didn't follow")
         try await click(entry, on: service, standIn: standIn)
-        try await until("\(name) to switch back") { isOn() == before }
+        try await until("\(name) to switch back", seconds: 3) { isOn() == before }
         try require(try await checkmark() == (before ? 1 : 0), "\(name)' checkmark didn't follow back")
         note("\(name): switched \(before ? "off" : "on") and back from the menu, with its checkmark")
     }
@@ -713,7 +713,8 @@ extension SelfCheck {
         }
         close(taken.socket)
         let status = try await menuEntries(service, ids: [TrayMenu.status], names: ["label"], standIn: standIn)
-        try require(status.first?.label == "Couldn't Start Capturing", "the status line says \(status)")
+        let says = status.first?.label ?? "nothing"
+        try require(says == "Couldn't Start Capturing", "the status line says \(says)")
         if gdk_display_get_default().map({ typeName(raw($0)) == "GdkX11Display" }) ?? false {
             try require(
                 ActivationToken.kept == failToken, "the failed start kept \(ActivationToken.kept ?? "no token")")
