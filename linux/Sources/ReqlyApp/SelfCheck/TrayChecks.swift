@@ -12,11 +12,14 @@ extension SelfCheck {
         Part(name: "tray", seconds: 120) { try await $0.checkTray() }
     ]
 
-    /// The parts the tray part runs in copies of Reqly started with only a file, while its stand-in
-    /// serves a panel.
+    /// The parts the tray part runs in copies of Reqly: started with only a file, while its
+    /// stand-in serves a panel, or with a stand-in of their own once it has gone; and one under an
+    /// ID of its own, which a later launch hands Start Capturing.
     static let trayCopyParts: [Part] = [
         Part(name: "tray-unseen") { try await $0.checkTrayUnseen() },
         Part(name: "tray-first-showing") { try await $0.checkTrayFirstShowing() },
+        Part(name: "tray-launch") { try await $0.checkTrayLaunch() },
+        Part(name: "tray-no-window") { try await $0.checkTrayNoWindow() },
     ]
 
     /// An entry of the menu as a panel reads it, from the properties it gives.
@@ -77,6 +80,7 @@ extension SelfCheck {
         }
         await settle()
         note("no notification area: Settings › General's switch is on, and says “\(subtitle())”")
+        try await checkStartCapturingWithNoIcon()
 
         // 2. Registration, with the host registered.
         let started = monotonicMicroseconds()
@@ -138,10 +142,11 @@ extension SelfCheck {
         note(
             "Start Capturing, after the token: capturing on \(port), with "
                 + standIn.heard.map(\.name).joined(separator: ", "))
-        try await checkTrayTraffic(service, port: port, standIn: standIn)
+        try await checkTrayTraffic(service, port: port, standIn: standIn, tray: tray)
 
         // 6. As Cinnamon clicks Stop Capturing, by EventGroup, with an id the menu doesn't have,
-        // just after the panel last heard: it hears that capturing stopped at once all the same.
+        // just after the panel last heard: it hears that capturing stops at once all the same, as
+        // it's stopping, however long the stop then takes.
         standIn.forgetHeard()
         let stopping = monotonicMicroseconds()
         let unknown = try await standIn.call(
@@ -150,14 +155,13 @@ extension SelfCheck {
         ) { reply in variantChild(reply, 0) { variantChildren($0) { variantInt32($0) ?? 0 } } }.get()
         try require(unknown == [99], "EventGroup gave \(unknown), not [99]")
         try await until("capturing to stop from the menu") { model.capture == .stopped }
-        try await until("the panel to hear Start Capturing again", seconds: 2) {
-            standIn.heard.contains {
-                $0.name == "ItemsPropertiesUpdated" && $0.parameters.contains("'Start Capturing'")
-            }
+        let heardStop = {
+            standIn.heard.first { $0.name == "ItemsPropertiesUpdated" && $0.parameters.contains("'Start Capturing'") }
         }
-        let toldStop = Double(monotonicMicroseconds() - stopping) / 1000
+        try await until("the panel to hear Start Capturing again", seconds: 2) { heardStop() != nil }
+        let toldStop = Double(try present(heardStop(), "the panel heard no Start Capturing").at - stopping) / 1000
         try require(
-            toldStop < 500, String(format: "the panel heard that capturing stopped %.0f ms after the click", toldStop))
+            toldStop < 500, String(format: "the panel heard that capturing stops %.0f ms after the click", toldStop))
         try require(
             !(try DesktopProxyStandIn(file: standInFile).read().pointsAtReqly(port: port)),
             "stopping from the menu left the stand-in pointing at Reqly")
@@ -202,6 +206,7 @@ extension SelfCheck {
         try require(app.notified.last == noticeSent, "the notice isn't among Reqly's notifications: \(app.notified)")
         note("closed: the live window hid, capturing and the Rules window went on, and the notice said “\(notice)”")
         try await checkFileWindowInPanel()
+        try await checkDevicesInPanel(service, standIn: standIn, rules: rules)
 
         // 9. Coming back: Activate, as Cinnamon's left click; the notice's click; SecondaryActivate,
         // as GNOME's and Plasma's middle click, after a token; then Open Reqly after a token.
@@ -213,10 +218,7 @@ extension SelfCheck {
         gtk_window_close(cast(window.window))
         try await until("the live window to hide again") { !window.isShowing }
         try require(tray.said.count == said + 1, "the notice came again: \(tray.said)")
-        app.runNotificationAction(noticeSent)
-        try await until("the notice's click to bring the live window back", seconds: 3) { window.isShowing }
-        gtk_window_close(cast(window.window))
-        try await until("the live window to hide after the notice's click") { !window.isShowing }
+        try await checkNoticeOverDialog(noticeSent, rules: rules)
         let middleToken = "reqly-self-check-tray-middle_TIME\(xTime(of: rules.window))"
         try await standIn.call(
             "ProvideXdgActivationToken", of: StatusNotifierItem.interface, at: StatusNotifierItem.path, on: service,
@@ -256,7 +258,7 @@ extension SelfCheck {
         try await checkWatcherGoes(standIn, tray: tray, subtitle: subtitle) { try standIn.leave() }
         try await checkWatcherGoes(standIn, tray: tray, subtitle: subtitle) { standIn.vanish() }
         note("the watcher left, then vanished: Reqly stayed in the panel each time, and registered again at once")
-        try await checkWatcherAnswers(standIn, tray: tray)
+        try await checkWatcherAnswers(standIn, bus: bus, tray: tray)
         try await checkLock(standIn, tray: tray)
         app.presentLive()
         try await until("the live window to show after the lock") { window.isShowing }
@@ -283,19 +285,25 @@ extension SelfCheck {
         try await checkTrayCopy(standIn)
 
         // 14. Copies started with only a file, whose live window never showed, or went into the
-        // panel as it first showed.
-        for (part, options) in [("tray-unseen", []), ("tray-first-showing", ["--starts-capturing", "yes"])] {
-            let lines = try await runInCopy([part], options: [try Self.macSession().path] + options)
-            try require(lines.contains { $0.hasPrefix("PASS \(part) ") }, "the copy's \(part): \(lines)")
-            for line in lines where line.hasPrefix(" ") {
-                note("\(part): \(line.trimmingCharacters(in: .whitespaces))")
-            }
+        // panel as it first showed, and one under an ID of its own that a launch hands Start
+        // Capturing to with the desktop's token.
+        let session = try Self.macSession().path
+        let launchID = ["--app-id", "net.reqly.SelfCheck.TrayLaunch\(getpid())"]
+        for (part, options) in [
+            ("tray-unseen", [session]), ("tray-first-showing", [session, "--starts-capturing", "yes"]),
+            ("tray-launch", launchID),
+        ] {
+            try await runTrayCopy(part, options: options)
         }
 
         // As it was, for the parts that follow: the setting off, so the icon's going holds nothing,
         // then on again.
         try model.changeSettings { $0.showsNotificationIcon = false }
         standIn.vanish()
+
+        // 15. A copy started with only a file, with a stand-in of its own, as this one's has gone:
+        // with no window, not capturing, its live window comes back once the watcher has gone.
+        try await runTrayCopy("tray-no-window", options: [session])
         try model.changeSettings {
             $0.showsNotificationIcon = true
             $0.hasSaidItGoesOn = hadSaid
@@ -307,6 +315,31 @@ extension SelfCheck {
         if !window.isShowing {
             app.presentLive()
         }
+    }
+
+    /// With no notification area, the desktop file's Start Capturing, as a later launch hands it
+    /// to the Reqly that runs, brings the live window back, closed while a file's window kept
+    /// Reqly running, and starts capturing.
+    private func checkStartCapturingWithNoIcon() async throws {
+        let files = app.fileWindows.count
+        app.open([try Self.macSession()])
+        try await until("Mac 1.0.reqly's window, with no notification area") {
+            self.app.fileWindows.count > files && self.app.fileWindows.last?.list.total ?? 0 > 0
+        }
+        let file = try present(app.fileWindows.last, "Mac 1.0.reqly's window didn't open")
+        gtk_window_close(cast(window.window))
+        try await until("the live window to hide, with no notification area") { !window.isShowing }
+        try require(!app.isQuitting, "closing the live window quit Reqly, with a file's window open")
+        app.startCapturingFromDesktop()
+        try await until("the desktop file's Start Capturing to capture, with no notification area") {
+            model.capture == .capturing || model.problem != nil
+        }
+        try require(model.isCapturing, model.problem ?? "capturing didn't start")
+        try require(window.isShowing, "with no notification area, the desktop file's Start Capturing left Reqly hidden")
+        await model.setCapturing(false)
+        app.closeWindow(file)
+        try await until("the file's window to close") { self.app.fileWindows.count == files }
+        note("no notification area: the desktop file's Start Capturing brought the live window back, and captured")
     }
 
     // MARK: - What GNOME's extension reads
@@ -463,6 +496,19 @@ extension SelfCheck {
             toggleState: value("toggle-state", variantInt32), childrenDisplay: value("children-display", variantString))
     }
 
+    /// Sends a token for the next click, as GNOME's extension and Plasma do, named for `what`, with
+    /// X's time now, as X11's desktops have it, and gives it.
+    private func provideToken(
+        _ what: String, _ service: String, standIn: TrayStandIn, timeOf other: Widget? = nil
+    ) async throws -> String {
+        let token = "reqly-self-check-tray-\(what)_TIME\(xTime(of: other ?? window.window))"
+        try await standIn.call(
+            "ProvideXdgActivationToken", of: StatusNotifierItem.interface, at: StatusNotifierItem.path, on: service,
+            with: "('\(token)',)"
+        ) { _ in () }.get()
+        return token
+    }
+
     /// Clicks the entry `id`, as GNOME's extension sends a click.
     private func click(_ id: Int32, on service: String, standIn: TrayStandIn) async throws {
         try await standIn.call(
@@ -481,7 +527,8 @@ extension SelfCheck {
     // MARK: - The traffic
 
     /// One request through Reqly, while it captures: the panel hears the traffic line count it.
-    private func checkTrayTraffic(_ service: String, port: Int, standIn: TrayStandIn) async throws {
+    /// Then a burst, a request every 150 ms: the traffic is read at most once a second.
+    private func checkTrayTraffic(_ service: String, port: Int, standIn: TrayStandIn, tray: Tray) async throws {
         let session = try await session()
         let before = await session.trafficSummary().total
         let server = try TestServer()
@@ -496,7 +543,23 @@ extension SelfCheck {
         }
         let line = try await menuEntries(service, ids: [TrayMenu.traffic], names: ["label"], standIn: standIn).first?
             .label
-        note("a request through Reqly: the traffic line says “\(line ?? "nothing")”")
+        let reads = tray.trafficReads
+        let burst = monotonicMicroseconds()
+        for index in 0..<8 {
+            let sent = try await ProxyClient(proxyPort: port).send(server.url(.ok, "tray-burst-\(index)"))
+            try require(sent.status == 200, "a request of the burst through Reqly got \(sent.status)")
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        try await Task.sleep(for: .milliseconds(800))
+        let seconds = Double(monotonicMicroseconds() - burst) / 1_000_000
+        let read = tray.trafficReads - reads
+        try require(
+            read >= 1 && Double(read) <= seconds.rounded(.up) + 1,
+            String(format: "8 requests in %.1f s had the traffic read \(read) times", seconds))
+        note(
+            String(
+                format: "a request through Reqly: the traffic line says “\(line ?? "nothing")”; 8 more in %.1f s "
+                    + "had it read \(read) times", seconds))
     }
 
     // MARK: - Rules
@@ -549,21 +612,40 @@ extension SelfCheck {
     }
 
     /// Decrypt HTTPS… opens Settings on its HTTPS page, Settings… on General, whatever it showed
-    /// last, and Devices… the Devices window. Breakpoints switches with Settings open, as dialogs
-    /// hold up only the keyboard's shortcuts.
+    /// last, without the subpage it showed, and Devices… the Devices window, each with the token
+    /// the panel sent first. Breakpoints switches with Settings open, as dialogs hold up only the
+    /// keyboard's shortcuts.
     private func checkTrayWindows(_ service: String, standIn: TrayStandIn) async throws {
+        let isX11 = gdk_display_get_default().map { typeName(raw($0)) == "GdkX11Display" } ?? false
+        func keptToken(_ token: String, _ entry: String) throws {
+            try require(!isX11 || ActivationToken.kept == token, "\(entry) kept \(ActivationToken.kept ?? "no token")")
+        }
+        let httpsToken = try await provideToken("https", service, standIn: standIn)
         try await click(TrayMenu.decryptHTTPS, on: service, standIn: standIn)
         try await until("Decrypt HTTPS… to open Settings", seconds: 3) { window.settings?.isShowing == true }
+        try keptToken(httpsToken, "Decrypt HTTPS…")
         let settings = try present(window.settings, "Settings didn't open")
         let page = { string(adw_preferences_dialog_get_visible_page_name(cast(settings.dialog))) ?? "" }
         try require(page() == "https", "Decrypt HTTPS… opened Settings on \(page()), not HTTPS")
         await settle()
+        // A subpage, as an editor's, which Settings keeps as it closes.
+        let subpage: Widget = cast(adw_navigation_page_new(gtk_label_new("Self-check"), "Self-check"))
+        g_object_ref_sink(raw(subpage))
+        defer { g_object_unref(raw(subpage)) }
+        adw_preferences_dialog_push_subpage(cast(settings.dialog), cast(subpage))
+        try await until("the subpage to show", seconds: 3) { gtk_widget_get_mapped(subpage) != 0 }
+        await settle()
         adw_dialog_close(cast(settings.dialog))
         try await until("Settings to close", seconds: 5) { !settings.isShowing }
         await settle()
+        let settingsToken = try await provideToken("settings", service, standIn: standIn)
         try await click(TrayMenu.settings, on: service, standIn: standIn)
         try await until("Settings… to open Settings", seconds: 3) { settings.isShowing }
+        try keptToken(settingsToken, "Settings…")
         try require(page() == "general", "Settings… opened Settings on \(page()), not General")
+        try await until("Settings… to leave the subpage Settings showed", seconds: 3) {
+            gtk_widget_get_mapped(subpage) == 0
+        }
         await settle()
 
         // Where GTK takes the live window as the one in front, as the self-check's X screen does.
@@ -578,14 +660,17 @@ extension SelfCheck {
         try await until("Settings to close", seconds: 5) { !settings.isShowing }
         await settle()
 
+        let devicesToken = try await provideToken("devices", service, standIn: standIn)
         try await click(TrayMenu.devices, on: service, standIn: standIn)
         try await until("Devices… to open the Devices window", seconds: 3) {
             app.devicesWindow.map { gtk_widget_get_mapped($0.window) != 0 } ?? false
         }
+        try keptToken(devicesToken, "Devices…")
         try await closeDevicesWindow()
         note(
-            "Decrypt HTTPS… opened Settings on HTTPS, Settings… then on General, Breakpoints switched with it open "
-                + "(a dialog showing: \(dialogShows)), and Devices… opened the Devices window")
+            "Decrypt HTTPS… opened Settings on HTTPS, Settings… then on General, without the subpage it showed, "
+                + "Breakpoints switched with it open (a dialog showing: \(dialogShows)), and Devices… opened the "
+                + "Devices window, each with the panel's token")
     }
 
     /// The update entry, as part D's: it comes with LayoutUpdated, as Quit Reqly's neighbour, and
@@ -603,8 +688,12 @@ extension SelfCheck {
             Array(ids.suffix(3)) == [TrayMenu.update, 14, TrayMenu.quit], "with the update entry, the menu is \(ids)")
         let label = try await menuEntries(service, ids: [TrayMenu.update], names: ["label"], standIn: standIn).first
         try require(label?.label == words, "the update entry says \(label?.label ?? "nothing")")
+        let token = try await provideToken("update", service, standIn: standIn)
         try await click(TrayMenu.update, on: service, standIn: standIn)
         try await until("the update entry to run", seconds: 2) { chosen == 1 }
+        if gdk_display_get_default().map({ typeName(raw($0)) == "GdkX11Display" }) ?? false {
+            try require(ActivationToken.kept == token, "the update entry kept \(ActivationToken.kept ?? "no token")")
+        }
         standIn.forgetHeard()
         tray.update = nil
         try await until("LayoutUpdated without the update entry", seconds: 2) {
@@ -617,7 +706,8 @@ extension SelfCheck {
 
     /// The menu's signals: changes to the traffic alone, three in a moment, go as two
     /// ItemsPropertiesUpdated, the first at once and the last a second later, without the second;
-    /// and AboutToShow reads the traffic again.
+    /// and AboutToShow reads the traffic again, as GNOME's extension and Plasma send it as the menu
+    /// opens, and AboutToShowGroup, as Cinnamon's libdbusmenu sends it, to a menu of version 3.
     private func checkTraySignals(_ service: String, standIn: TrayStandIn, tray: Tray) async throws {
         let item = try present(tray.item, "the tray has no item")
         let original = item.menu.layout
@@ -645,7 +735,17 @@ extension SelfCheck {
         ) { variantChild($0, 0) { variantBool($0) } }.get()
         try require(shown == false, "AboutToShow(0) asks for the layout again")
         try await until("AboutToShow to read the traffic", seconds: 2) { tray.trafficReads > reads }
-        note("three changes to the traffic in a moment went as two ItemsPropertiesUpdated; AboutToShow read it again")
+        let groupReads = tray.trafficReads
+        let group = try await standIn.call(
+            "AboutToShowGroup", of: DBusMenu.interface, at: DBusMenu.path, on: service, with: "([0],)"
+        ) { reply in
+            (0..<2).map { index in variantChild(reply, index) { variantChildren($0) { variantInt32($0) ?? 0 } } }
+        }.get()
+        try require(group == [[], []], "AboutToShowGroup([0]) gave \(group), not ([], [])")
+        try await until("AboutToShowGroup to read the traffic", seconds: 2) { tray.trafficReads > groupReads }
+        note(
+            "three changes to the traffic in a moment went as two ItemsPropertiesUpdated; AboutToShow and "
+                + "AboutToShowGroup read it again")
     }
 
     /// The menu's IDs, as GetLayout gives them.
@@ -684,6 +784,49 @@ extension SelfCheck {
             "closing a file's window while Reqly hid in the panel quit Reqly, stopped capturing or showed the live window"
         )
         note("a file's window, opened and closed while Reqly hid in the panel: Reqly ran on, capturing")
+    }
+
+    /// Devices… while Reqly hides in the panel: the Devices window opens alone, with the token the
+    /// panel sent, as the Mac's and Windows' panels open it, and the live window stays hidden.
+    private func checkDevicesInPanel(_ service: String, standIn: TrayStandIn, rules: RulesWindow) async throws {
+        let token = try await provideToken("devices-in-panel", service, standIn: standIn, timeOf: rules.window)
+        try await click(TrayMenu.devices, on: service, standIn: standIn)
+        try await until("Devices… to open the Devices window, while Reqly hides in the panel", seconds: 3) {
+            app.devicesWindow.map { gtk_widget_get_mapped($0.window) != 0 } ?? false
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        try require(!window.isShowing, "Devices…, while Reqly hid in the panel, brought the live window back")
+        if gdk_display_get_default().map({ typeName(raw($0)) == "GdkX11Display" }) ?? false {
+            try require(ActivationToken.kept == token, "Devices… kept \(ActivationToken.kept ?? "no token")")
+        }
+        try await closeDevicesWindow()
+        try require(
+            !app.isQuitting && model.isCapturing && !window.isShowing,
+            "closing the Devices window, while Reqly hid in the panel, quit Reqly, stopped capturing or showed the "
+                + "live window")
+        note("Devices…, while Reqly hid in the panel: the Devices window opened alone, with the panel's token")
+    }
+
+    /// The notice's click, with a dialog over the Rules window, which is in front: the live window
+    /// comes back all the same, as the click comes from the desktop, not a key in Reqly's windows,
+    /// whose shortcuts wait for a dialog.
+    private func checkNoticeOverDialog(_ notice: Attention, rules: RulesWindow) async throws {
+        gtk_window_present(cast(rules.window))
+        try FakeInput.focus(rules.window)
+        try await until("the Rules window to be in front") { gtk_window_is_active(cast(rules.window)) != 0 }
+        let dialog: Widget = cast(adw_alert_dialog_new("Self-check", "A dialog over the Rules window"))
+        adw_alert_dialog_add_response(cast(dialog), "close", "Close")
+        adw_dialog_present(cast(dialog), rules.window)
+        try await until("the dialog over the Rules window", seconds: 3) { app.dialogShows }
+        app.runNotificationAction(notice)
+        try await until("the notice's click to bring the live window back, with a dialog showing", seconds: 3) {
+            window.isShowing
+        }
+        adw_dialog_force_close(cast(dialog))
+        await settle()
+        gtk_window_close(cast(window.window))
+        try await until("the live window to hide after the notice's click") { !window.isShowing }
+        note("the notice's click brought the live window back, with a dialog over the Rules window in front")
     }
 
     /// Hidden in the panel without capturing: the notice leaves out that Reqly goes on capturing;
@@ -753,21 +896,36 @@ extension SelfCheck {
         try require(tray.absence.due == nil && !window.isShowing, "the icon came back, but the 10 seconds go on")
     }
 
-    /// The watcher comes back slow to answer, as GNOME's extension is until GNOME Shell has
-    /// started: Reqly waits for its answer, past GDBus's usual 5 seconds; then it comes back and
+    /// The watcher comes back, slow to answer, as GNOME's extension is until GNOME Shell has
+    /// started, then goes before it answers, refusing Reqly as it does, while another takes its
+    /// name, as GNOME's waits behind one that had the name first, and answers later still, past
+    /// GDBus's usual 5 seconds and the 10 since the first went: only the second's answer counts,
+    /// and the live window waits for it, as a watcher is back. Then the first comes back and
     /// refuses once: Reqly asks again a few seconds later. The live window stays hidden.
-    private func checkWatcherAnswers(_ standIn: TrayStandIn, tray: Tray) async throws {
+    private func checkWatcherAnswers(_ standIn: TrayStandIn, bus: String, tray: Tray) async throws {
         try standIn.leave()
+        let left = monotonicMicroseconds()
         try await until("Reqly to see the watcher go", seconds: 2) { model.notificationArea == .none }
-        standIn.answersNextLate = 6
-        let back = monotonicMicroseconds()
+        standIn.answersNextLate = 1
+        standIn.refusesNext = true
+        let asked = standIn.asked
         try standIn.comeBack()
-        try await until("the icon to show once the watcher answers, 6 s late", seconds: 9) { tray.showsIcon }
-        let late = Double(monotonicMicroseconds() - back) / 1_000_000
-        try require(late < 7.5, String(format: "the icon showed %.1f s after the watcher came back", late))
-
+        try await until("Reqly to register with the watcher that came back", seconds: 2) { standIn.asked > asked }
         try standIn.leave()
-        try await until("Reqly to see the watcher go again", seconds: 2) { model.notificationArea == .none }
+        let other = try TrayStandIn(address: bus)
+        defer { other.vanish() }
+        other.answersNextLate = IconAbsence.wait + 1 - Double(monotonicMicroseconds() - left) / 1_000_000
+        try await until("the icon to show once the other watcher answers", seconds: 14) { tray.showsIcon }
+        let late = Double(monotonicMicroseconds() - left) / 1_000_000
+        try require(
+            other.registrations.count == 1 && late >= IconAbsence.wait,
+            String(format: "the other watcher took \(other.registrations.count) items, the last %.1f s on", late))
+        try require(
+            !window.isShowing && tray.isHolding && model.isCapturing,
+            "the live window came back while a watcher that was back hadn't answered, or capturing stopped")
+
+        other.vanish()
+        try await until("Reqly to see the other watcher go", seconds: 2) { model.notificationArea == .none }
         standIn.refusesNext = true
         let refused = monotonicMicroseconds()
         try standIn.comeBack()
@@ -778,8 +936,9 @@ extension SelfCheck {
             String(format: "the icon showed %.1f s after a refusal, or the live window came back", again))
         note(
             String(
-                format: "the watcher answered 6 s late: the icon showed after %.1f s; it refused once: Reqly asked "
-                    + "again, and the icon showed after %.1f s", late, again))
+                format: "a watcher that refused late, after another took its name and answered %.1f s after the "
+                    + "first went: only the second's answer counted, and the live window waited; one that refused at "
+                    + "once: Reqly asked again, and the icon showed after %.1f s", late, again))
     }
 
     /// With the stand-in for logind: the watcher goes as the session locks, and Reqly stays in the
@@ -982,7 +1141,16 @@ extension SelfCheck {
                     + "after %.1f s, and put its stand-in's settings back", left, ended))
     }
 
-    // MARK: - Copies started with only a file
+    // MARK: - Copies of Reqly with parts of their own
+
+    /// Runs `part` in a copy of Reqly with `options`, and notes what it noted.
+    private func runTrayCopy(_ part: String, options: [String]) async throws {
+        let lines = try await runInCopy([part], options: options)
+        try require(lines.contains { $0.hasPrefix("PASS \(part) ") }, "the copy's \(part): \(lines)")
+        for line in lines where line.hasPrefix(" ") {
+            note("\(part): \(line.trimmingCharacters(in: .whitespaces))")
+        }
+    }
 
     /// In a copy of Reqly started with only a file, while the tray part's stand-in serves a panel:
     /// Start Capturing from its menu does the live window's first showing's work, which opens the
@@ -1038,6 +1206,81 @@ extension SelfCheck {
         try require(model.isCapturing && !live.isShowing, model.problem ?? "the live window came back")
         note("the live window went into the panel as it first showed, and capturing started all the same")
         await model.setCapturing(false)
+    }
+
+    /// In a copy of Reqly under an ID of its own, while the tray part's stand-in serves a panel: a
+    /// launch with `--start-capturing`, and the token a desktop gives a launch, hands it the action
+    /// with that token, as GtkApplication hands a launch's on, which the display keeps; with the
+    /// icon there, capturing starts, and the desktop hears that the launch is done, as no window
+    /// shows. On X11, GDK takes the time in the token as your last input's, and lets the startup
+    /// ID go once it's done.
+    func checkTrayLaunch() async throws {
+        let tray = try present(app.tray, "Reqly has no notification area icon")
+        let id = try present(app.options.appID, "the copy has no ID of its own")
+        try await until("the icon to show", seconds: 10) { tray.showsIcon }
+        try await until("the session to open", seconds: 10) { model.session != nil && !model.isOpening }
+        try require(!model.isCapturing, "the copy captures as it starts")
+        let token = "reqly-self-check-launch_TIME4242"
+        let files = try ChildFiles("launch", in: scratch)
+        let launch = try ChildRun(
+            files.arguments() + ["--app-id", id, "--start-capturing"],
+            environment: ["DESKTOP_STARTUP_ID": token, "XDG_ACTIVATION_TOKEN": token])
+        defer { launch.stop() }
+        let status = await launch.wait()
+        noteCrash(status, of: files, as: "the launch with --start-capturing")
+        try require(
+            status == 0, "the launch with --start-capturing ended with \(status.map(String.init) ?? "a signal")")
+        try await until("capturing to start as the launch asked") { model.isCapturing || model.problem != nil }
+        try require(model.isCapturing, model.problem ?? "capturing didn't start")
+        guard let display = gdk_display_get_default(), typeName(raw(display)) == "GdkX11Display" else {
+            note("a launch with --start-capturing and a token started capturing; not on X11, so no time to read")
+            await model.setCapturing(false)
+            return
+        }
+        typealias Time = @convention(c) (OpaquePointer?) -> UInt32
+        typealias StartupID = @convention(c) (OpaquePointer?) -> UnsafePointer<CChar>?
+        let userTime = try present(Newer.lookup("gdk_x11_display_get_user_time", as: Time.self), "GDK has no time")
+        let startupID = try present(
+            Newer.lookup("gdk_x11_display_get_startup_notification_id", as: StartupID.self), "GDK has no startup ID")
+        let time = userTime(display)
+        try require(time == 4242, "the launch's token didn't come with Start Capturing: GDK's last input is at \(time)")
+        let kept = startupID(display).map { String(cString: $0) }
+        try require(kept == nil, "the launch isn't done: the display keeps its startup ID, \(kept ?? "")")
+        note("a launch with --start-capturing handed over the desktop's token, and with the icon, the launch was done")
+        await model.setCapturing(false)
+    }
+
+    /// In a copy of Reqly started with only a file, with a stand-in of its own for a panel: once it
+    /// runs with no window, not capturing, as Stop Capturing from its menu leaves it after its only
+    /// window closed, the live window shows 10 seconds after the watcher goes, rather than Reqly
+    /// ending unseen.
+    func checkTrayNoWindow() async throws {
+        let tray = try present(app.tray, "Reqly has no notification area icon")
+        let file = try present(app.fileWindows.first, "there's no file window")
+        let bus = try present(ProcessInfo.processInfo.environment["DBUS_SESSION_BUS_ADDRESS"], "there's no session bus")
+        let standIn = try TrayStandIn(address: bus)
+        defer { standIn.vanish() }
+        try await until("the icon to show", seconds: 10) { tray.showsIcon }
+        try await until("the session to open", seconds: 10) { model.session != nil && !model.isOpening }
+        tray.startCapturing(token: nil)
+        try await until("capturing to start from the menu") { model.isCapturing || model.problem != nil }
+        try require(model.isCapturing, model.problem ?? "capturing didn't start")
+        app.closeWindow(file)
+        await model.setCapturing(false)
+        try require(
+            app.fileWindows.isEmpty && app.liveWindow == nil && model.capture == .stopped && tray.isHolding
+                && !app.isQuitting,
+            "the copy isn't running with no window, not capturing, held by its icon")
+        try standIn.leave()
+        let left = monotonicMicroseconds()
+        try await until("the live window to show once the watcher has gone", seconds: 13) {
+            app.liveWindow?.isShowing == true || app.isQuitting
+        }
+        let waited = Double(monotonicMicroseconds() - left) / 1_000_000
+        try require(!app.isQuitting, String(format: "Reqly quit unseen %.1f s after the watcher went", waited))
+        let after = String(format: "%.1f s after the watcher went", waited)
+        try require(waited >= IconAbsence.wait - 0.5, "the live window showed \(after)")
+        note("with no window, not capturing: the live window showed \(after)")
     }
 
     // MARK: - The glyph

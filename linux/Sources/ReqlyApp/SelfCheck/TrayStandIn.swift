@@ -18,10 +18,12 @@ final class TrayStandIn {
         var sender: String
     }
 
-    /// A signal Reqly's item or menu sent, with its parameters as GLib prints them.
+    /// A signal Reqly's item or menu sent, with its parameters as GLib prints them, and when the
+    /// stand-in heard it, in monotonic microseconds.
     struct Heard {
         var name: String
         var parameters: String
+        var at: Int
     }
 
     /// How a watcher says a host came or went: with a signal for each, as KDE's does, or by
@@ -37,10 +39,12 @@ final class TrayStandIn {
     private(set) var heard: [Heard] = []
     /// Whether a host shows icons, as IsStatusNotifierHostRegistered says.
     private(set) var hostRegistered: Bool
+    /// How many registrations it was asked for, answered or not.
+    private(set) var asked = 0
     /// How long the next registration waits for its answer, as GNOME's extension's does until
     /// GNOME Shell has started, or nil for none.
     var answersNextLate: Double?
-    /// Whether the next registration is refused.
+    /// Whether the next registration is refused, when its answer goes.
     var refusesNext = false
     private let address: String
     private var connection: OpaquePointer?
@@ -68,7 +72,7 @@ final class TrayStandIn {
             self.connection = connection
             let hear: @MainActor (String, OpaquePointer?) -> Void = { [weak self] name, parameters in
                 let printed = parameters.flatMap { takeString(g_variant_print($0, 0)) } ?? ""
-                self?.heard.append(Heard(name: name, parameters: printed))
+                self?.heard.append(Heard(name: name, parameters: printed, at: monotonicMicroseconds()))
             }
             subscriptions = [
                 busSubscribe(to: DBusMenu.interface, at: DBusMenu.path, on: connection, hear),
@@ -95,12 +99,18 @@ final class TrayStandIn {
         }
     }
 
-    /// Lets the watcher's name go, as GNOME's extension does as the screen locks.
+    /// Lets the watcher's name go, as GNOME's extension does as the screen locks, in its order:
+    /// it says no host shows icons while it still has the name, then lets the name go, then stops
+    /// serving the watcher, so a reader that asks it about a host as it hears the signal gets no
+    /// answer.
     func leave() throws {
         guard let connection else { return }
+        busEmit(
+            "StatusNotifierHostUnregistered", of: StatusNotifierItem.watcherName, from: StatusNotifierItem.watcherPath,
+            on: connection)
+        g_variant_unref(try busDaemon("ReleaseName", "('\(StatusNotifierItem.watcherName)',)"))
         busUnregister(objects, on: connection)
         objects = []
-        g_variant_unref(try busDaemon("ReleaseName", "('\(StatusNotifierItem.watcherName)',)"))
     }
 
     /// Goes without a word, as Cinnamon's watcher did as it crashed: its connection closes.
@@ -193,19 +203,18 @@ final class TrayStandIn {
         let name = variantChild(call.parameters, 0) { variantString($0) } ?? ""
         switch call.method {
         case "RegisterStatusNotifierItem":
-            if refusesNext {
-                refusesNext = false
-                call.refuses("The stand-in refuses this one.")
-                return
-            }
+            asked += 1
+            let refuses = refusesNext
+            refusesNext = false
             guard let late = answersNextLate else {
-                register(call, name)
+                answer(call, name, refuses: refuses)
                 return
             }
             answersNextLate = nil
+            // Even once it has left, as its connection stays.
             Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(Int(late * 1000)))
-                self?.register(call, name)
+                self?.answer(call, name, refuses: refuses)
             }
         case "RegisterStatusNotifierHost":
             call.returns()
@@ -215,8 +224,12 @@ final class TrayStandIn {
         }
     }
 
-    /// Takes the item `name`, as the watcher does, and says so.
-    private func register(_ call: BusCall, _ name: String) {
+    /// Refuses the item `name`, or takes it, as the watcher does, and says so.
+    private func answer(_ call: BusCall, _ name: String, refuses: Bool) {
+        guard !refuses else {
+            call.refuses("The stand-in refuses this one.")
+            return
+        }
         registrations.append(Registration(service: name, sender: call.sender))
         call.returns()
         if let connection {
