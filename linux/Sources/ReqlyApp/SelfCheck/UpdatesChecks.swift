@@ -20,9 +20,11 @@ extension SelfCheck {
     /// states of apt's source, and what Settings shows for each; a newer version installed under
     /// this copy; the schedule, and nothing fetched with the switch off or `--checks-for-updates
     /// no`; a status other than 200, a feed nobody answers at, and a certificate nothing but the
-    /// throwaway authority trusts. Never apt.reqly.net itself.
+    /// throwaway authority trusts. Then the app's own check, pointed at the stand-in, as the app
+    /// shows what it finds, and put back. Never apt.reqly.net itself.
     func checkUpdates() async throws {
         try await checkOwnUpdates()
+        let ownSetup = model.updates.setup
         let folder = try scratchFolder("updates")
         let feed = try await FeedStandIn.start(
             answer: .answer(status: 200, body: Self.list(["1.0.0-1"])), folder: folder)
@@ -34,8 +36,13 @@ extension SelfCheck {
             throw error
         }
         await feed.stop()
-        try require(model.updates.fetches == 0, "this run's own check fetched \(model.updates.fetches) times")
-        note("this run's own check fetched nothing, and the stand-in heard \(feed.requests.count) requests")
+        let own = model.updates
+        let words = App.isDevelopmentBuild ? UpdateWords.developmentBuild : UpdateWords.testRun
+        try require(
+            own.setup == ownSetup && own.words == words && !own.isScheduled && app.tray?.update == nil,
+            "this run's own check wasn't put back: it says “\(own.words)”, and the panel "
+                + "“\(app.tray?.update?.words ?? "")”")
+        note("this run's own check is a test run's again, and the stand-in heard \(feed.requests.count) requests")
     }
 
     /// This run's own: a test run with no feed, which never checks, nor shows Check Now, with the
@@ -149,6 +156,186 @@ extension SelfCheck {
         try await checkSchedule(checker: { try checker("1.0.0", given) }, feed: feed)
         try await checkInstalled(checker: { try checker("1.0.0", given) }, record: record, link: link, feed: feed)
         try await checkFailures(checker: checker, given: given, feed: feed)
+        try await checkAppsOwn(given: given, feed: feed, sources: sources, record: record, link: link)
+    }
+
+    /// The app's own check, as the app shows what it finds, pointed at the stand-in for a
+    /// package's build of 1.0.0 that checks by itself, at times the part sets, then put back as
+    /// this run's: "Last checked" before a check; after a scheduled check, the panel's entry and
+    /// one notification, which says whether apt's source is on; the notification's action opening
+    /// Settings on General; Check Now there, its row saying Checking… and then what it found while
+    /// Settings shows, with the keyboard's focus back on Check Now and the words heard; a newer
+    /// version installed under this copy as Settings opens, then removed; the switch, saved, which
+    /// stops and starts the schedule; and Check for Updates…, which checks. Quitting stops the
+    /// check too, which the part can't see, as Reqly ends then.
+    private func checkAppsOwn(given: [String], feed: FeedStandIn, sources: URL, record: URL, link: URL) async throws {
+        let own = model.updates
+        let ownSetup = own.setup
+        let kept = model.settings
+        var setup = UpdatesSetup(options: try Options(given), version: "1.0.0", isDevelopmentBuild: false)
+        setup.isTestRun = false
+        setup.programLink = link.path
+        var clock = Date()
+        own.standIn(setup) { clock }
+        defer {
+            if let settings = window.settings, settings.isShowing {
+                adw_dialog_close(cast(settings.dialog))
+            }
+            own.standIn(ownSetup, now: Date.init)
+            own.start()
+            try? model.changeSettings {
+                $0.checksForUpdates = kept.checksForUpdates
+                $0.lastCheckedForUpdates = kept.lastCheckedForUpdates
+                $0.notifiedUpdate = kept.notifiedUpdate
+            }
+            app.notified.removeAll { $0.id == "update" }
+        }
+        let before = clock - 2 * 86_400
+        try model.changeSettings {
+            $0.checksForUpdates = true
+            $0.lastCheckedForUpdates = before
+            $0.notifiedUpdate = nil
+        }
+        try require(own.words == UpdateWords.lastChecked(before), "before a check, it says “\(own.words)”")
+
+        // A scheduled check, with apt's source on, then a day later with it off.
+        let tray = try present(app.tray, "Reqly has no notification area icon")
+        let notified = app.notified.count
+        try writeSource(.on, in: sources)
+        feed.answer = .answer(status: 200, body: Self.list(["1.0.0-1", "1.1.0-1"]))
+        own.start(waits: false)
+        clock += 31
+        try require(await own.checkIfDue(), "the app's own didn't check 30 seconds after opening")
+        try require(
+            tray.update?.words == "Reqly 1.1.0 Is Available…", "the panel's entry is “\(tray.update?.words ?? "none")”")
+        try writeSource(.off, in: sources)
+        feed.answer = .answer(status: 200, body: Self.list(["1.0.0-1", "1.1.0-1", "1.2.0-1"]))
+        clock += 86_401
+        try require(await own.checkIfDue(), "the app's own didn't check a day later")
+        let out = app.notified.dropFirst(notified).map { "\($0.title). \($0.body)" }
+        let expected = [
+            "Reqly 1.1.0 is out. \(UpdateWords.outBody(sourceIsOn: true))",
+            "Reqly 1.2.0 is out. \(UpdateWords.outBody(sourceIsOn: false))",
+        ]
+        try require(out == expected, "the notifications are \(out)")
+        try require(
+            tray.update?.words == "Reqly 1.2.0 Is Available…", "the panel's entry is “\(tray.update?.words ?? "none")”")
+        note(
+            "the app's own: “Last checked”, then scheduled, “\(expected.joined(separator: "”, “"))”, and the "
+                + "panel's entry")
+
+        // The notification's action, show-updates, opens Settings on General, which shows it.
+        if let settings = window.settings {
+            adw_preferences_dialog_set_visible_page_name(cast(settings.dialog), "https")
+        }
+        activate("show-updates")
+        try await until("the notification's action to open Settings") { window.settings?.isShowing == true }
+        let settings = try present(window.settings, "Settings didn't open")
+        let page = string(adw_preferences_dialog_get_visible_page_name(cast(settings.dialog))) ?? ""
+        try require(page == "general", "the notification's action opened Settings on \(page)")
+        let group = try present(settings.updatesGroup, "Settings › General has no Updates")
+        try require(
+            subtitle(group.versionRow) == "Reqly 1.2.0 is available." && isVisible(group.offRow),
+            "Settings says “\(subtitle(group.versionRow))”, its source off: \(isVisible(group.offRow))")
+        await settle()
+
+        try await checkCheckNow(own, group: group, settings: settings, feed: feed, sources: sources)
+        try await checkInstalledAsSettingsOpens(
+            group: group, settings: settings, tray: tray, record: record, link: link)
+
+        // The switch, saved, stops checking by itself, and starts it again.
+        own.start()
+        try require(own.isScheduled, "the app's own doesn't wait to check by itself")
+        adw_switch_row_set_active(cast(group.switchRow), 0)
+        try require(!model.settings.checksForUpdates && !own.isScheduled, "the switch didn't turn the check off")
+        adw_switch_row_set_active(cast(group.switchRow), 1)
+        try require(model.settings.checksForUpdates && own.isScheduled, "the switch didn't turn the check on")
+        own.stop()
+        adw_dialog_close(cast(settings.dialog))
+        try await until("Settings to close") { !settings.isShowing }
+
+        // Check for Updates…, where this copy checks.
+        let fetches = own.fetches
+        activate("check-for-updates")
+        try await until("Check for Updates… to open Settings and check") {
+            settings.isShowing && own.fetches == fetches + 1 && !own.isChecking
+        }
+        note("show-updates and Check for Updates… open Settings on General; the switch saves and reschedules")
+    }
+
+    /// Check Now from the keyboard, with Settings showing: its row says Checking…, then what the
+    /// check found, and the focus, which GTK gave to nothing as the button turned insensitive,
+    /// comes back to it, as screen readers hear the words.
+    private func checkCheckNow(
+        _ own: UpdatesModel, group: UpdatesGroup, settings: SettingsDialog, feed: FeedStandIn, sources: URL
+    ) async throws {
+        try writeSource(.on, in: sources)
+        feed.answer = .answer(status: 200, body: Self.list(["1.0.0-1", "1.3.0-1"]))
+        var seen: [String] = []
+        let watching = model.observe { [weak self] in
+            guard let self else { return }
+            let words = subtitle(group.versionRow)
+            if seen.last != words { seen.append(words) }
+        }
+        defer { model.stopObserving(watching) }
+        let root = try present(gtk_widget_get_root(settings.dialog), "Settings has no window")
+        gtk_widget_grab_focus(group.checkNow)
+        try require(gtk_root_get_focus(root) == group.checkNow, "Check Now didn't take the focus")
+        let fetches = own.fetches
+        let found = "Reqly 1.3.0 is available."
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 3) {
+            gtk_widget_activate(group.checkNow)
+            try? await self.until("Check Now's check") { own.fetches == fetches + 1 && !own.isChecking }
+            try? await self.until("the focus back on Check Now", seconds: 2) {
+                gtk_root_get_focus(root) == group.checkNow
+            }
+        }
+        try require(own.fetches == fetches + 1, "Check Now fetched \(own.fetches - fetches) times")
+        try require(
+            seen.contains(UpdateWords.checking) && seen.last == found && subtitle(group.versionRow) == found,
+            "as Check Now checked, the row said \(seen)")
+        try require(isVisible(group.systemRow), "with the source on, Settings doesn't say the system's updates do")
+        let focus = gtk_root_get_focus(root).map { typeName(raw($0)) } ?? "nothing"
+        try require(gtk_root_get_focus(root) == group.checkNow, "after Check Now, the focus is on \(focus)")
+        let said = heard.compactMap(\.detail)
+        try require(said.contains(found), "screen readers heard \(said), not “\(found)”")
+        note("Check Now: “\(seen.joined(separator: "”, “"))”, the focus back on it, and “\(found)” heard")
+    }
+
+    /// A newer version installed under this copy, read as Settings opens, then removed under it.
+    private func checkInstalledAsSettingsOpens(
+        group: UpdatesGroup, settings: SettingsDialog, tray: Tray, record: URL, link: URL
+    ) async throws {
+        func reopen() async throws {
+            adw_dialog_close(cast(settings.dialog))
+            try await until("Settings to close") { !settings.isShowing }
+            activate("settings")
+            try await until("Settings to open") { settings.isShowing }
+        }
+        try Data("Package: reqly\nStatus: install ok installed\nVersion: 1.3.0-1\n".utf8).write(to: record)
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(
+            atPath: link.path, withDestinationPath: "/usr/lib/reqly/reqly (deleted)")
+        defer {
+            try? FileManager.default.removeItem(at: link)
+            try? FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/usr/lib/reqly/reqly")
+            try? FileManager.default.removeItem(at: record)
+        }
+        try await reopen()
+        let installed = "Reqly 1.3.0 is installed. Quit Reqly and open it again to use it."
+        try require(
+            subtitle(group.versionRow) == installed && !isVisible(group.checkNow),
+            "with 1.3.0 installed, Settings says “\(subtitle(group.versionRow))”")
+        try require(
+            tray.update?.words == "Reqly 1.3.0 Is Installed…", "the panel's entry is “\(tray.update?.words ?? "none")”")
+        try Data("Package: reqly\nStatus: deinstall ok config-files\nVersion: 1.3.0-1\n".utf8).write(to: record)
+        try await reopen()
+        try require(
+            subtitle(group.versionRow) == "Reqly 1.3.0 is available." && isVisible(group.checkNow),
+            "with 1.3.0 removed, Settings says “\(subtitle(group.versionRow))”")
+        try require(
+            tray.update?.words == "Reqly 1.3.0 Is Available…", "the panel's entry is “\(tray.update?.words ?? "none")”")
+        note("as Settings opened: “\(installed)”, then, removed, “Reqly 1.3.0 is available.” again")
     }
 
     /// The three states of apt's source, as Settings › General shows each with the version found:

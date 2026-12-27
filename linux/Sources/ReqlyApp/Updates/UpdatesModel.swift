@@ -152,7 +152,7 @@ final class UpdatesModel {
         case answered(Int)
     }
 
-    let setup: UpdatesSetup
+    private(set) var setup: UpdatesSetup
     private unowned let store: any UpdateSettings
     private(set) var status = Status.notChecked
     /// The newest version, newer than this copy, that the latest check to reach the list found.
@@ -273,6 +273,21 @@ final class UpdatesModel {
         waiting?.cancel()
         waiting = nil
         openedAt = nil
+    }
+
+    /// Points this checker at `setup` from now on, with the time from `now`, as it was before any
+    /// check, and stopped: for the self-check, which checks the app's own, as the app shows what
+    /// it finds, against a stand-in, then puts this run's setup back.
+    func standIn(_ setup: UpdatesSetup, now: @escaping () -> Date) {
+        stop()
+        self.setup = setup
+        self.now = now
+        status = .notChecked
+        available = nil
+        installed = nil
+        source = .missing
+        lastFailed = nil
+        onChange?()
     }
 
     // MARK: - Checking

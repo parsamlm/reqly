@@ -293,9 +293,22 @@ final class UpdatesGroup {
         updates.reschedule()
     }
 
-    /// Check Now.
+    /// Check Now. The button turns insensitive while the check runs, which gives the keyboard's
+    /// focus to nothing, so once the check is done the focus goes back to it, or to its row once
+    /// the button has gone, as when a newer version is installed, unless it has moved elsewhere
+    /// meanwhile. Screen readers hear what the check found, which only the row's words show.
     func check() {
-        Task { await updates.check() }
+        let root = gtk_widget_get_root(checkNow)
+        let hadFocus = root.map { gtk_root_get_focus($0) == checkNow } ?? false
+        Task { [weak self, updates] in
+            await updates.check()
+            guard let self else { return }
+            if hadFocus, let dialog = gtk_widget_get_ancestor(group, adw_dialog_get_type()), !hasFocus(inside: dialog) {
+                let canFocus = gtk_widget_get_visible(checkNow) != 0 && gtk_widget_get_sensitive(checkNow) != 0
+                refocus(canFocus ? checkNow : versionRow, in: dialog)
+            }
+            announce(versionRow, updates.words)
+        }
     }
 
     /// Opens `address` in your browser, as GTK's launcher does: through the portal, or GIO.
