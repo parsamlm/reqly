@@ -463,7 +463,9 @@ extension SelfCheck {
     ///   whether the session may end at once, and keeps capturing, so a logout called off, as
     ///   Cancel in the confirmation does, leaves it as it was. At the session's end, it closes
     ///   before it answers, which gnome-session waits for. Once more with a close of 1.5 s, which
-    ///   it waits for too. From GTK 4.18, also with a portal beside it, which GTK 4.22 follows,
+    ///   it waits for too, and a panel's stand-in, so Reqly's icon shows: it leaves the bus within
+    ///   a second of the session's end, as the close starts, not once it ends. From GTK 4.18, also
+    ///   with a portal beside it, which GTK 4.22 follows,
     ///   whose word that the session ends doesn't end Reqly, and with a portal left from an
     ///   earlier session, which says so as GTK starts, and never asks.
     /// - With the portal's stand-in alone, from GTK 4.18, GTK follows the session, and Reqly
@@ -541,6 +543,10 @@ extension SelfCheck {
             try portal == .absent
             ? nil : SessionStandIn(.portal, address: bus.firstLine, firstState: portal == .leftOver ? 3 : 1)
         defer { portals?.stop() }
+        // With the slow close, a panel's stand-in too, so the copy's icon shows: it must leave the
+        // bus as the close starts, not once the close ends.
+        let panel = slowly ? try TrayStandIn(address: bus.firstLine) : nil
+        defer { panel?.vanish() }
         let appID = "net.reqly.SelfCheck.Logout\(getpid())"
         let child = try ChildRun(
             files.arguments() + ["--app-id", appID, "--starts-capturing", "yes", "--port", "0"]
@@ -552,6 +558,13 @@ extension SelfCheck {
             manager.client != nil
         }
         try await until("Reqly \(child.identifier) to capture", seconds: 20) { capturingPort(files) != nil }
+        var icon: String?
+        if let panel {
+            try await until("Reqly \(child.identifier) to register its icon", seconds: 20) {
+                !panel.registrations.isEmpty
+            }
+            icon = panel.registrations[0].service
+        }
         let stillCaptures = { [unowned self] in !manager.clientLeft && capturingPort(files) != nil }
         // GTK 4.22 follows the portal whatever an app does, and 4.18 only for one that registers
         // with GTK, which Reqly doesn't.
@@ -609,6 +622,12 @@ extension SelfCheck {
         }
         let ending = monotonicMicroseconds()
         manager.end()
+        if let panel, let icon {
+            try await until("Reqly's icon to leave the bus as the session ends", seconds: 1) {
+                (try? panel.hasOwner(icon)) == false
+            }
+            note("    its icon left the bus \((monotonicMicroseconds() - ending) / 1000) ms after the session's end")
+        }
         try await until("Reqly's answer to the session's end", seconds: 10) { manager.answered != nil }
         let closed = ((manager.answered ?? ending) - ending) / 1000
         let open = manager.foundAtAnswer

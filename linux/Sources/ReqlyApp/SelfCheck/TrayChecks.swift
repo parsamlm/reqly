@@ -781,8 +781,8 @@ extension SelfCheck {
         try await Task.sleep(for: .milliseconds(300))
         try require(
             !app.isQuitting && model.isCapturing && !window.isShowing,
-            "closing a file's window while Reqly hid in the panel quit Reqly, stopped capturing or showed the live window"
-        )
+            "closing a file's window while Reqly hid in the panel quit Reqly, stopped capturing or showed the "
+                + "live window")
         note("a file's window, opened and closed while Reqly hid in the panel: Reqly ran on, capturing")
     }
 
@@ -871,8 +871,8 @@ extension SelfCheck {
         try require(!window.isShowing, "the desktop file's Start Capturing showed the live window, with the icon there")
         note(
             "hidden without capturing: the notice said “\(quiet)”; a start on a port in use brought the live window "
-                + "forward, the menu saying “Couldn't Start Capturing”; the desktop file's Start Capturing left it hidden"
-        )
+                + "forward, the menu saying “Couldn't Start Capturing”; the desktop file's Start Capturing left it "
+                + "hidden")
     }
 
     // MARK: - The watcher and the lock
@@ -944,8 +944,9 @@ extension SelfCheck {
     /// With the stand-in for logind: the watcher goes as the session locks, and Reqly stays in the
     /// panel while it's locked; once it's unlocked, the live window shows after 10 seconds with no
     /// watcher, and Reqly registers once one comes. logind says so from the session's own path,
-    /// not the one Reqly reads. A lock that comes without a word, Reqly reads as the icon goes.
-    /// With no logind, the session counts as unlocked.
+    /// not the one Reqly reads. A lock that comes without a word as those 10 seconds run, Reqly
+    /// reads as they end, asking logind once more, and stays in the panel; one that comes as the
+    /// icon goes, Reqly reads then. With no logind, the session counts as unlocked.
     private func checkLock(_ standIn: TrayStandIn, tray: Tray) async throws {
         let bus = try await ChildServer.bus(in: try scratchFolder("logind"), activatable: [])
         defer { bus.kill() }
@@ -960,10 +961,26 @@ extension SelfCheck {
         try await Task.sleep(for: .seconds(1))
         try require(!window.isShowing && tray.absence.due == nil, "with the session locked, the 10 seconds started")
 
+        // Unlocked, then locked again without a word as the 10 seconds run: Reqly asks logind once
+        // more as they end, and stays in the panel.
         logind.setLocked(false)
-        let unlocked = monotonicMicroseconds()
+        let firstUnlock = monotonicMicroseconds()
         try await until("Reqly to hear the unlock", seconds: 2) { !tray.lock.isLocked }
         try require(tray.absence.due != nil, "with the session unlocked, the 10 seconds didn't start")
+        logind.setLocked(true, says: false)
+        try await Task.sleep(for: .seconds(IconAbsence.wait / 2))
+        try require(!tray.lock.isLocked, "Reqly read the lock that came without a word before the 10 seconds ended")
+        try await until("Reqly to ask logind as the 10 seconds ended", seconds: 8) { tray.lock.isLocked }
+        let reread = Double(monotonicMicroseconds() - firstUnlock) / 1_000_000
+        try await Task.sleep(for: .milliseconds(300))
+        try require(
+            !window.isShowing && tray.absence.due == nil,
+            "locked without a word as the 10 seconds ran, the live window showed, or the 10 seconds went on")
+
+        logind.setLocked(false)
+        let unlocked = monotonicMicroseconds()
+        try await until("Reqly to hear the unlock again", seconds: 2) { !tray.lock.isLocked }
+        try require(tray.absence.due != nil, "with the session unlocked again, the 10 seconds didn't start")
         try await until("the live window to show, 10 seconds after the unlock", seconds: 13) { window.isShowing }
         let waited = Double(monotonicMicroseconds() - unlocked) / 1_000_000
         try require(waited >= IconAbsence.wait - 0.5, String(format: "the live window showed after %.1f s", waited))
@@ -980,7 +997,7 @@ extension SelfCheck {
         try await until("Reqly to ask logind as the icon went", seconds: 2) { tray.lock.isLocked }
         try require(tray.absence.due == nil, "with the session locked as the icon went, the 10 seconds started")
         logind.setLocked(false)
-        try await until("Reqly to hear the unlock again", seconds: 2) { !tray.lock.isLocked }
+        try await until("Reqly to hear the last unlock", seconds: 2) { !tray.lock.isLocked }
         try standIn.comeBack()
         try await until("the icon to show after the unlock", seconds: 2) { tray.showsIcon && tray.absence.due == nil }
 
@@ -995,8 +1012,9 @@ extension SelfCheck {
         note(
             String(
                 format:
-                    "the lock, said from \(LogindStandIn.ownPath): hidden while locked, the live window back %.1f s "
-                    + "after the unlock; a lock without a word, read as the icon went; no logind, unlocked", waited))
+                    "the lock, said from \(LogindStandIn.ownPath): hidden while locked; locked without a word as "
+                    + "the 10 seconds ran, read after %.1f s, hidden; the live window back %.1f s after the unlock; "
+                    + "a lock without a word, read as the icon went; no logind, unlocked", reread, waited))
     }
 
     // MARK: - The setting
