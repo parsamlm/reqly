@@ -9,8 +9,8 @@
 #   it's installed over, and its warning when the subkey ends within a year with no later one, and
 #   a run by hand's, with the throwaway key and with Reqly's;
 # - release-draft.sh, with a stand-in for gh that keeps what it's asked: the files it checks, the
-#   keyring its packages carry against the release before's, the release it drafts, and what it
-#   refuses;
+#   keyring its packages carry against the release before's, that the tag still names the run's
+#   commit, the release it drafts, and what it refuses;
 # - apt-publish.sh's steps, with that stand-in for gh: what gate decides for each event, release's
 #   refusal of a draft, of a release that's the latest, and of a Linux latest release, for a release
 #   and by hand, with the command it prints; key's refusals of a secret with the main key's secret
@@ -497,8 +497,9 @@ done
 # --- release-draft.sh, with a stand-in for gh -------------------------------------------------------
 
 # A stand-in for gh: it keeps each call's arguments, a line each, in $GH_STAND_IN/calls, and answers
-# from $GH_STAND_IN's files: api <path> from api/<path with each / as _>, or with its .error as an
-# error, or GitHub's 404; release view <tag> from release-<tag>, or its .error, or gh's "release not
+# from $GH_STAND_IN's files: api <path> from api/<path with each / as _>, through --jq's filter when
+# it's given, or with its .error as an error, or GitHub's 404; release view <tag> from release-<tag>,
+# or its .error, or gh's "release not
 # found"; release download <tag> by copying the files in download-<tag> that a --pattern matches
 # into its --dir, or with "release not found"; and release create, whose files must be there, by
 # keeping its arguments in create.
@@ -509,8 +510,11 @@ printf '%s\n' "$*" >>"$GH_STAND_IN/calls"
 if [[ $1 == api ]]; then
     shift
     [[ $1 != --paginate ]] || shift
-    file=$GH_STAND_IN/api/${1//\//_}
-    if [[ -f $file ]]; then
+    file=$GH_STAND_IN/api/${1//\//_} filter=
+    [[ ${2:-} != --jq ]] || filter=$3
+    if [[ -f $file && -n $filter ]]; then
+        jq -r "$filter" "$file"
+    elif [[ -f $file ]]; then
         cat "$file"
     elif [[ -f $file.error ]]; then
         cat "$file.error" >&2
@@ -603,8 +607,17 @@ releaseFiles() {
 }
 draft() { PATH=$work/bin:$PATH bash "$repo/linux/scripts/release-draft.sh" "$@"; }
 export GH_REPO=parsamlm/reqly
+# The commit the run built, and the one a tag names, as GitHub's API says it.
+commitOf() { printf '%s' "$1" | sha1sum | cut -d ' ' -f 1; }
+export GITHUB_SHA
+GITHUB_SHA=$(commitOf built)
+tagged() {
+    jq -n --arg sha "$2" '{sha: $sha, commit: {message: "A stand-in"}}' \
+        >"$GH_STAND_IN/api/repos_parsamlm_reqly_commits_refs_tags_$1"
+}
 
 standIn draft
+tagged linux-v1.0.0 "$GITHUB_SHA"
 folder=$(draftFolder 1.0.0 1.0.0-1)
 TAG=linux-v1.0.0 VERSION=1.0.0 DEBIAN=1.0.0-1 PREVIOUS= PRERELEASE=false passes "a release's draft" draft "$folder"
 [[ $(<"$GH_STAND_IN/create") == "release
@@ -624,9 +637,33 @@ SHA256SUMS" ]] || bad "A release's draft: gh was asked $(<"$GH_STAND_IN/create")
     bad "A release's draft: SHA256SUMS names $(cut -d ' ' -f 3 "$folder/SHA256SUMS")"
 grep -qx 'release view linux-v1.0.0 --json tagName,isDraft' "$GH_STAND_IN/calls" ||
     bad "A release's draft: it didn't look for the release first: $(<"$GH_STAND_IN/calls")"
-ok "a release's draft: SHA256SUMS, never the latest, the tag GitHub has, with GitHub's notes"
+asked='api repos/parsamlm/reqly/commits/refs/tags/linux-v1.0.0 --jq .sha'
+[[ $(tail -n 2 "$GH_STAND_IN/calls" | head -n 1) == "$asked" ]] ||
+    bad "A release's draft: it didn't look for the tag's commit just before it drafted: $(<"$GH_STAND_IN/calls")"
+ok "a release's draft: SHA256SUMS, never the latest, the tag GitHub has, on the commit the run built, with GitHub's" \
+    "notes"
+
+# A run for a tag that has moved since it started, or one re-run after the move, which GitHub runs
+# with the commit it started with: its packages aren't the tag's.
+export TAG=linux-v1.0.0 VERSION=1.0.0 DEBIAN=1.0.0-1 PREVIOUS= PRERELEASE=false
+standIn moved
+tagged linux-v1.0.0 "$(commitOf moved)"
+folder=$(draftFolder 1.0.0 1.0.0-1)
+refuses "a draft whose tag has moved since the run started" \
+    "The tag linux-v1.0.0 names $(commitOf moved) now, but this run built $GITHUB_SHA: the tag has moved" \
+    draft "$folder"
+standIn unnamed
+folder=$(draftFolder 1.0.0 1.0.0-1)
+refuses "a draft whose tag gh can't find" "gh couldn't say which commit linux-v1.0.0 names" draft "$folder"
+folder=$(draftFolder 1.0.0 1.0.0-1)
+GITHUB_SHA= refuses "a draft with no commit" "GITHUB_SHA isn't set" draft "$folder"
+GITHUB_SHA=main refuses "a draft whose commit isn't one" "GITHUB_SHA is main, not a commit" draft "$folder"
+[[ ! -f $GH_STAND_IN/create ]] || bad "release-draft.sh drafted a release for a tag that has moved."
+ok "a draft whose tag has moved since the run started, or whose commit gh can't say, is never made"
+unset TAG VERSION DEBIAN PREVIOUS PRERELEASE
 
 standIn beta
+tagged linux-v1.0.0-beta.2 "$GITHUB_SHA"
 releaseFiles linux-v1.0.0-beta.1 1.0.0~beta.1-1 "$stampOld"
 folder=$(draftFolder 1.0.0-beta.2 1.0.0~beta.2-1)
 TAG=linux-v1.0.0-beta.2 VERSION=1.0.0-beta.2 DEBIAN=1.0.0~beta.2-1 PREVIOUS=linux-v1.0.0-beta.1 PRERELEASE=true \
@@ -649,6 +686,7 @@ for case in "$stampNew:" "$stampSame:but the same time, 2020-09-13 12:26:40" \
     "$stampOlder:but older: its time is 2017-07-14 02:40:00, and that one's 2020-09-13 12:26:40"; do
     stamp=${case%%:*} text=${case#*:}
     standIn keyring
+    tagged linux-v1.0.1 "$GITHUB_SHA"
     releaseFiles linux-v1.0.0 1.0.0-1 "$stampOld"
     folder=$(draftFolder 1.0.1 1.0.1-1 "$stamp")
     if [[ -z $text ]]; then

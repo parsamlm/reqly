@@ -2,7 +2,8 @@
 # Checks linux/scripts/apt-repository.sh with stand-in packages of a few KB, made here, and keys
 # made here and thrown away: which releases each suite takes, from a folder, from GitHub's list read
 # from a file, with file: addresses, and from GitHub's pages and files through a stand-in for curl,
-# with a stand-in for gh's attestations, so nothing reaches the network; that build --github stops
+# with a stand-in for gh's attestations and the commits tags name, so nothing reaches the network,
+# with a tag that has moved since its release was built; that build --github stops
 # before it downloads anything with a gh like Ubuntu's and Debian's own, which has no gh
 # attestation; what it refuses; the keyrings the packages carry, with a subkey revoked, and that a
 # .deb left out for its keyring isn't in the pool either; the time and sum beside them, two keyrings
@@ -248,8 +249,9 @@ printf 'null\n' >"$work/pages/2.json"
 refuses "a page of GitHub's that's null" "answer for page 2 of owner/reqly's releases isn't a list" fromPages
 
 # gh attestation verify, as a stand-in, which takes a file as attested when its sum is in $ATTESTED
-# with the tag's ref, and the attestation was asked for as build asks for it. Its help lists the
-# flags build gives it, as GitHub's own gh does.
+# with the tag's ref and the commit it was built from, and the attestation was asked for as build
+# asks for it. Its help lists the flags build gives it, as GitHub's own gh does. And gh api for the
+# commit a tag names, which is commitOf's for the tag, unless $MOVED says the tag names another.
 cat >"$work/bin/gh" <<'EOF'
 #!/bin/bash
 if [[ $1 == --version ]]; then
@@ -268,26 +270,35 @@ FLAGS
       --deny-self-hosted-runners          Fail verification for attestations generated on self-hosted runners
   -R, --repo string                       Repository name in the format <owner>/<repo>
       --signer-workflow string            Enforce that the workflow that signed the attestation matches
+      --source-digest string              Enforce that the digest associated with the source repository matches
       --source-ref string                 Enforce that the git ref associated with the source matches
 HELP
     exit 0
 fi
 printf '%s\n' "$*" >>"$GH_LOG"
+if [[ $1 == api && $2 =~ ^repos/owner/reqly/commits/refs/tags/(linux-v[^/]+)$ && $3 == --jq && $4 == .sha ]]; then
+    tag=${BASH_REMATCH[1]}
+    commit=$(awk -v tag="$tag" '$1 == tag { print $2 }' "${MOVED:-/dev/null}")
+    [[ -n $commit ]] || commit=$(printf '%s' "$tag" | sha1sum | cut -d' ' -f1)
+    echo "$commit"
+    exit 0
+fi
 [[ $1 == attestation && $2 == verify ]] || exit 2
-file=$3 repo= workflow= ref= hosted=
+file=$3 repo= workflow= ref= digest= hosted=
 shift 3
 while (($#)); do
     case $1 in
         --repo) repo=$2; shift 2 ;;
         --signer-workflow) workflow=$2; shift 2 ;;
         --source-ref) ref=$2; shift 2 ;;
+        --source-digest) digest=$2; shift 2 ;;
         --deny-self-hosted-runners) hosted=denied; shift ;;
         *) echo "unknown flag: $1"; exit 2 ;;
     esac
 done
 sum=$(sha256sum "$file" | cut -d' ' -f1)
 if [[ $repo == owner/reqly && $workflow == owner/reqly/.github/workflows/linux-release.yml && $hosted == denied ]] &&
-    grep -qxF "$sum $ref" "$ATTESTED"; then
+    grep -qxF "$sum $ref $digest" "$ATTESTED"; then
     echo "Loaded 1 attestation from GitHub API"
     exit 0
 fi
@@ -303,18 +314,22 @@ httpsPages() {
     sed -n 1p "$2/all.json" >"$2/1.json"
     sed -n 2p "$2/all.json" >"$2/2.json"
 }
+# The commit a tag names, as the stand-in for gh says it, which its release was built from.
+commitOf() { printf '%s' "$1" | sha1sum | cut -d' ' -f1; }
 attest() {
-    local dir deb
+    local dir deb tag
     for dir in "$1"/linux-v*; do
+        tag=$(basename "$dir")
         for deb in "$dir"/*.deb; do
-            echo "$(sha256sum "$deb" | cut -d' ' -f1) refs/tags/$(basename "$dir")"
+            echo "$(sha256sum "$deb" | cut -d' ' -f1) refs/tags/$tag $(commitOf "$tag")"
         done
     done
 }
 fromGitHub() {
     : >"$work/gh.log"
     env PATH="$work/bin:$PATH" PAGES="$2" ASSETS="$1" ATTESTED="$3" GH_LOG="$work/gh.log" GNUPGHOME="$work/gnupg" \
-        bash "$script" build --github owner/reqly --keyring "$work/keyring.pgp" --signing-key "$subkey" "$4"
+        MOVED="${MOVED:-}" bash "$script" build --github owner/reqly --keyring "$work/keyring.pgp" \
+        --signing-key "$subkey" "$4"
 }
 # Only the 10 .debs it serves: it reads the two betas outside both suites for their keyrings alone.
 httpsPages "$A" "$work/pages-https"
@@ -324,9 +339,12 @@ fromGitHub "$A" "$work/pages-https" "$work/attested" "$work/tree-attested" >"$wo
 [[ $(grep -c '^attestation verify ' "$work/gh.log") == 10 ]] ||
     bad "build asked gh for attestations: $(cat "$work/gh.log")"
 asked="--repo owner/reqly --signer-workflow owner/reqly/.github/workflows/linux-release.yml"
-asked+=" --source-ref refs/tags/linux-v1.1.0 --deny-self-hosted-runners"
+asked+=" --source-ref refs/tags/linux-v1.1.0 --source-digest $(commitOf linux-v1.1.0) --deny-self-hosted-runners"
 grep -q -- "/reqly-1.1.0-arm64.deb $asked\$" "$work/gh.log" || bad "build asked gh otherwise: $(cat "$work/gh.log")"
-ok "build --github has gh check each .deb's attestation from linux-release.yml, for its own tag"
+grep -qx 'api repos/owner/reqly/commits/refs/tags/linux-v1.1.0 --jq .sha' "$work/gh.log" ||
+    bad "build didn't ask gh for the commit linux-v1.1.0 names: $(cat "$work/gh.log")"
+ok "build --github has gh check each .deb's attestation from linux-release.yml, for its own tag and the commit it" \
+    "names"
 # A release published by something else, which no attestation covers, and a .deb attested for
 # another tag.
 copyOf "$A" "$work/assets-extra"
@@ -335,14 +353,21 @@ httpsPages "$work/assets-extra" "$work/pages-extra"
 refuses "a release no attestation covers" "The release linux-v9.9.9's reqly-9.9.9-amd64.deb has no attestation" \
     fromGitHub "$work/assets-extra" "$work/pages-extra" "$work/attested" "$work/out"
 sum=$(sha256sum "$A/linux-v1.0.1/reqly-1.0.1-arm64.deb" | cut -d' ' -f1)
-sed "s|^$sum refs/tags/linux-v1.0.1\$|$sum refs/heads/main|" "$work/attested" >"$work/attested-elsewhere"
+sed "s|^$sum refs/tags/linux-v1.0.1 |$sum refs/heads/main |" "$work/attested" >"$work/attested-elsewhere"
 ! cmp -s "$work/attested" "$work/attested-elsewhere" || bad "The attestation's ref didn't change."
 refuses "a .deb attested for another ref" "The release linux-v1.0.1's reqly-1.0.1-arm64.deb has no attestation" \
     fromGitHub "$A" "$work/pages-https" "$work/attested-elsewhere" "$work/out"
+# A tag moved since its release was built, as when a run for the tag's old commit drafted it: its
+# .debs were built from another commit than the one it names now.
+printf 'linux-v1.0.1 %s\n' "$(commitOf moved)" >"$work/moved"
+text="for linux-v1.0.1, from $(commitOf moved), the commit its tag names now, so nothing says it's Reqly's own"
+text+=" build. If the tag has moved since the release was built, make the release a draft"
+MOVED=$work/moved refuses "a release whose tag has moved since it was built" "$text" \
+    fromGitHub "$A" "$work/pages-https" "$work/attested" "$work/out"
 # gh as Ubuntu 24.04, Ubuntu 26.04 and Debian 13 have it, 2.45 or 2.46, with no gh attestation, and
 # a gh whose gh attestation verify lacks one of build's flags: build says what gh it found, and
 # what to install, before it downloads anything.
-mkdir -p "$work/debian-gh" "$work/older-gh"
+mkdir -p "$work/debian-gh" "$work/older-gh" "$work/no-digest-gh"
 cat >"$work/debian-gh/gh" <<'EOF'
 #!/bin/bash
 if [[ $1 == --version ]]; then
@@ -354,7 +379,9 @@ exit 1
 EOF
 sed '/^      --source-ref string /d' "$work/bin/gh" >"$work/older-gh/gh"
 ! cmp -s "$work/bin/gh" "$work/older-gh/gh" || bad "The stand-in gh without --source-ref still has it."
-chmod 0755 "$work/debian-gh/gh" "$work/older-gh/gh"
+sed '/^      --source-digest string /d' "$work/bin/gh" >"$work/no-digest-gh/gh"
+! cmp -s "$work/bin/gh" "$work/no-digest-gh/gh" || bad "The stand-in gh without --source-digest still has it."
+chmod 0755 "$work/debian-gh/gh" "$work/older-gh/gh" "$work/no-digest-gh/gh"
 tooOld() {
     local what=$1 folder=$2 version=$3 text
     text="this is $version, which hasn't them. Ubuntu's and Debian's own gh is too old: install GitHub's own"
@@ -367,6 +394,8 @@ tooOld() {
 tooOld "build --github with Ubuntu's and Debian's own gh, which has no gh attestation" "$work/debian-gh" \
     'gh version 2.46.0 (2025-01-13 Debian 2.46.0-3)'
 tooOld "build --github with a gh whose gh attestation verify has no --source-ref" "$work/older-gh" \
+    "gh version 0.0.0 (check-apt-repository.sh's stand-in)"
+tooOld "build --github with a gh whose gh attestation verify has no --source-digest" "$work/no-digest-gh" \
     "gh version 0.0.0 (check-apt-repository.sh's stand-in)"
 
 # --- What it builds -------------------------------------------------------------------------------

@@ -4,20 +4,23 @@
 #   linux/scripts/release-draft.sh <folder>
 # <folder> holds the release's files, reqly-<version>-amd64.deb and reqly-<version>-arm64.deb, and
 # nothing else. It reads TAG, VERSION, DEBIAN, PREVIOUS and PRERELEASE, as release-version.sh says
-# them, and GH_REPO, the repository, such as parsamlm/reqly. Each package's Package must be reqly,
-# its Version DEBIAN and its Architecture the one its name says. It checks with gh that no release
-# has the tag, not even a draft, which only a token that can push sees. Then, when there's a Linux
-# release before, PREVIOUS, the newest published, it downloads its packages with gh, checks them
-# against its SHA256SUMS, and holds the keyring each package carries to that release's, by the time
-# and sum beside it, reqly-archive-keyring.time, as apt-repository.sh holds every published
-# release's: with other bytes, it must be newer, or linux-apt.yml would stop on this release once
-# it's published, and the release's packages would be out on its page but not on apt.reqly.net. A
-# keyring isn't newer when its revocation or subkey was made on a computer whose clock was behind,
-# or when a subkey, a user ID or a signature was taken out rather than revoked. It writes SHA256SUMS
-# beside the packages, and then drafts the release with gh: titled "Reqly for Linux <version>",
-# never the latest release, a prerelease for a beta, and with the notes GitHub writes from what's
-# changed since PREVIOUS. It never makes a tag: gh release create --verify-tag stops when the tag
-# isn't on GitHub. It uses bash, dpkg-deb, tar, sha256sum and gh.
+# them, GH_REPO, the repository, such as parsamlm/reqly, and GITHUB_SHA, the commit the run built,
+# which GitHub sets. Each package's Package must be reqly, its Version DEBIAN and its Architecture
+# the one its name says. It checks with gh that no release has the tag, not even a draft, which only
+# a token that can push sees. Then, when there's a Linux release before, PREVIOUS, the newest
+# published, it downloads its packages with gh, checks them against its SHA256SUMS, and holds the
+# keyring each package carries to that release's, by the time and sum beside it,
+# reqly-archive-keyring.time, as apt-repository.sh holds every published release's: with other
+# bytes, it must be newer, or linux-apt.yml would stop on this release once it's published, and the
+# release's packages would be out on its page but not on apt.reqly.net. A keyring isn't newer when
+# its revocation or subkey was made on a computer whose clock was behind, or when a subkey, a user
+# ID or a signature was taken out rather than revoked. It writes SHA256SUMS beside the packages, and
+# checks with gh that the tag still names GITHUB_SHA: a run for a tag that has moved since it
+# started, or a run re-run after the move, which GitHub runs with the commit it started with, built
+# its packages from another commit than the tag's. Then it drafts the release with gh: titled
+# "Reqly for Linux <version>", never the latest release, a prerelease for a beta, and with the notes
+# GitHub writes from what's changed since PREVIOUS. It never makes a tag: gh release create
+# --verify-tag stops when the tag isn't on GitHub. It uses bash, dpkg-deb, tar, sha256sum and gh.
 set -euo pipefail
 
 fail() {
@@ -29,11 +32,12 @@ if [[ $# -ne 1 || $1 == -* ]]; then
     exit 2
 fi
 folder=$1
-for name in TAG VERSION DEBIAN PRERELEASE GH_REPO; do
+for name in TAG VERSION DEBIAN PRERELEASE GH_REPO GITHUB_SHA; do
     [[ -n ${!name:-} ]] || fail "$name isn't set."
 done
 PREVIOUS=${PREVIOUS:-}
 [[ $TAG == "linux-v$VERSION" ]] || fail "TAG is $TAG, but VERSION is $VERSION."
+[[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]] || fail "GITHUB_SHA is $GITHUB_SHA, not a commit."
 [[ $PRERELEASE == true || $PRERELEASE == false ]] || fail "PRERELEASE is $PRERELEASE, not true or false."
 [[ $VERSION != *-* || $PRERELEASE == true ]] || fail "$VERSION is a beta's version, but PRERELEASE is false."
 [[ $VERSION == *-* || $PRERELEASE == false ]] || fail "$VERSION is a release's version, but PRERELEASE is true."
@@ -113,6 +117,14 @@ fi
 
 sha256sum "${files[@]}" >SHA256SUMS
 cat SHA256SUMS
+
+# Last, as close to the draft as it can be: the tag must still name the commit this run built.
+named=$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha 2>&1) ||
+    fail "gh couldn't say which commit $TAG names: $named"
+[[ $named == "$GITHUB_SHA" ]] ||
+    fail "The tag $TAG names $named now, but this run built $GITHUB_SHA: the tag has moved since the run started," \
+        "so this run's packages aren't the tag's. Let the run that started after the move draft it, as" \
+        "private/releasing.md says."
 
 options=(--draft --latest=false --verify-tag --title "Reqly for Linux $VERSION" --generate-notes)
 [[ -z $PREVIOUS ]] || options+=(--notes-start-tag "$PREVIOUS")

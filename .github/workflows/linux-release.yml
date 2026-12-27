@@ -15,7 +15,8 @@ on:
 permissions:
   contents: read
 
-# A tag's runs, one at a time, each to the end.
+# A tag's runs, one at a time, each to the end. A run for a tag that has moved since it started
+# drafts nothing: release-draft.sh checks the tag still names the commit it built.
 concurrency:
   group: linux-release-${{ github.ref }}
   cancel-in-progress: false
@@ -73,7 +74,8 @@ jobs:
   # As CI's linux-app-release builds it, with only the versions linux/Package.resolved pins, then
   # packed by package.sh as an ordinary account, with the committed keyring, or for a run by hand
   # before Reqly's key is committed, a throwaway key's. Each .deb gets GitHub's attestation that
-  # this workflow built it, for this tag, which linux-apt.yml checks before it signs anything.
+  # this workflow built it, for this tag and its commit, which linux-apt.yml checks before it signs
+  # anything.
   build:
     name: Build (${{ matrix.arch }})
     needs: version
@@ -302,7 +304,8 @@ jobs:
 
   # Only for a tag, once every check has passed: linux/scripts/release-draft.sh holds the keyring
   # the packages carry to the last Linux release's, as linux-apt.yml would once it's published,
-  # writes SHA256SUMS and drafts the release, with GitHub's own token, never as the latest release.
+  # writes SHA256SUMS, checks the tag still names this run's commit, and drafts the release, with
+  # GitHub's own token, never as the latest release.
   draft:
     name: Draft the release
     needs: [version, build, check]
