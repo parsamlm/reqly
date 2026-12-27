@@ -404,8 +404,9 @@ extension SelfCheck {
     /// window, which shows behind it, to the front, with a token asked for first, as GNOME's
     /// Wayland wants: here on the X screen, where GTK and GLib must take the calls without a word,
     /// though only Wayland's display keeps the token. The file's window comes back to the front. A
-    /// notification's action, run as the desktop runs it, brings the live window forward with the
-    /// desktop's own token, which GtkApplication gives the display: none is asked for. A
+    /// notification's action, a paused request's or the one-time notice's, run as the desktop runs
+    /// it, brings the live window forward with the desktop's own token, which GtkApplication gives
+    /// the display: none is asked for. A
     /// notification Reqly sends to the desktop's server itself comes forward with the token that
     /// server sent, or on X11, when there's none X11 can take, with X's time: see
     /// ``checkDesktopNotifications``.
@@ -454,6 +455,19 @@ extension SelfCheck {
         let asks = ActivationToken.asked - beforeNotification
         try require(asks == 0, "the notification's action asked for \(asks) tokens, not the desktop's")
         note("a notification's action, the file's window in front: the live window came to the front, no token asked")
+        gtk_window_present(cast(file.window))
+        try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
+        await settle()
+
+        // The one-time notice's, which says Reqly is still running in the panel.
+        let beforeNotice = ActivationToken.asked
+        app.runNotificationAction(Attention(.stillRunning(isCapturing: true)))
+        try await until("the notice's action to bring the live window to the front") {
+            gtk_window_is_active(cast(window.window)) != 0
+        }
+        let noticeAsks = ActivationToken.asked - beforeNotice
+        try require(noticeAsks == 0, "the notice's action asked for \(noticeAsks) tokens, not the desktop's")
+        note("the notice's action, the file's window in front: the live window came to the front, no token asked")
         gtk_window_present(cast(file.window))
         try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
         await settle()
