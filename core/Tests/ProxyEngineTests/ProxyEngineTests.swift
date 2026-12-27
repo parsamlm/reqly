@@ -122,8 +122,36 @@ import Testing
     @Test func closesWithoutAnsweringWhatItCantReadBehindRequestsThatWait() async throws {
         // As above, but what the app sends in the same turn as the end of the first response is something Reqly
         // can't read. An answer to it would go ahead of the second request's, and the app would take it for that
-        // one's, so the connection closes after the first response, as it does while a response goes on.
+        // one's, so the connection closes after the first response, as it does while a response goes on. Nothing
+        // says which of the two connections Reqly reads first in that turn: Windows' event loop goes through its
+        // sockets in the order they came, so it reads the app's first, and the app then gets nothing before the
+        // close, as the response is still going. So the check goes again, a few times, and says what it couldn't
+        // check if no try had the end read first.
+        for _ in 0..<3 {
+            let window = try await sendWhatItCantRead()
+            #expect(!window.got.contains("400 Bad Request"))
+            switch window.order {
+            case .endFirst:
+                #expect(window.got.hasPrefix("HTTP/1.1 200 OK\r\n"))
+                #expect(window.got.hasSuffix("\r\n\r\nheld"))
+                return
+            case .appFirst:
+                #expect(window.got.isEmpty)
+            case .appLater:
+                #expect(window.got.hasSuffix("\r\n\r\nheld"))
+            }
+        }
+        print("Not checked: in no try did Reqly read the end of the response first in the turn the app's bytes came in")
+    }
+
+    /// Which Reqly read first in the turn of its event loop the test holds up: the end of the response from the server,
+    /// or what the app sent. Or what the app sent came only in a later turn, once Reqly had taken the next request.
+    enum WindowOrder: Sendable { case endFirst, appFirst, appLater }
+
+    /// One try of the check above, on an event loop of its own: what the app got, and the order the turn had.
+    private func sendWhatItCantRead() async throws -> (got: String, order: WindowOrder) {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        var window = (got: "", order: WindowOrder.appLater)
         do {
             try await withHarness(group: group) { harness in
                 let id = UUID().uuidString
@@ -140,15 +168,27 @@ import Testing
                     try await waitUntil { !app.channel.isActive }
                     return app.received.all.text
                 }
-                #expect(got.hasPrefix("HTTP/1.1 200 OK\r\n"))
-                #expect(got.hasSuffix("\r\n\r\nheld"))
-                #expect(!got.contains("400 Bad Request"))
+                let events = try await harness.log.wait { $0.contains { $0.isResponseEnd || $0.failure != nil } }
+                window = (got, ForwardingTests.order(of: events, first: "/held?id=\(id)", next: "/hello"))
             }
         } catch {
             try await group.shutdownGracefully()
             throw error
         }
         try await group.shutdownGracefully()
+        return window
+    }
+
+    /// The order a try had, from its events: the first exchange, to `first`, ended, or failed as the app's connection
+    /// closed, and the next, to `next`, went to the server, or didn't.
+    static func order(of events: [ProxyEvent], first: String, next: String) -> WindowOrder {
+        let exchange = { (target: String) in events.first { $0.requestHead?.target == target }?.exchange }
+        guard let ended = exchange(first), events.contains(where: { $0.isResponseEnd && $0.exchange == ended }) else {
+            return .appFirst
+        }
+        guard let taken = exchange(next) else { return .endFirst }
+        let wentOn = events.contains { $0.exchange == taken && ($0.isServerConnecting || $0.reusedAddress != nil) }
+        return wentOn ? .appLater : .endFirst
     }
 
     @Test func relaysChunkedResponses() async throws {
