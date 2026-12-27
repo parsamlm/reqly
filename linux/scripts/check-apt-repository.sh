@@ -749,6 +749,23 @@ ok "an older .deb whose .time is another keyring's is left out, and one with mor
 odd linux-v1.1.0 1.1.0-1 none
 refuses "a suite's newest .deb with no .time" "its reqly-archive-keyring.time isn't its keyring's time and sum" \
     build --folder "$work/odd" "$work/out"
+# The keyring's own sum, but another time, or neither as postinst reads them: a second later, a time
+# with a 0 before it, the sum in capitals, two spaces between them, or the line second.
+stamp=$(stampOf "$work/keyring.pgp")
+made=${stamp%% *} sum=${stamp#* }
+odd linux-v1.1.0 1.1.0-1 ''
+for line in "$((made + 1)) $sum" "0$made $sum" "$made $(tr a-f A-F <<<"$sum")" "$made  $sum" $'\n'"$stamp"; do
+    odd linux-v1.0.0 1.0.0-1 "$line"
+    build --folder "$work/odd" "$work/tree-odd" >"$work/said" 2>&1 || bad "build failed: $(cat "$work/said")"
+    grep -qF "Leaving reqly 1.0.0-1 for amd64 out of stable: its reqly-archive-keyring.time isn't its keyring's" \
+        "$work/said" || bad "build served a .deb whose .time is '$line': $(cat "$work/said")"
+    [[ $(poolOf "$work/tree-odd") != *reqly_1.0.0-1_* ]] || bad "The pool has $(poolOf "$work/tree-odd")"
+    rm -rf "$work/tree-odd"
+done
+ok "an older .deb whose .time has its keyring's sum but another time, or isn't as postinst reads it, is left out"
+odd linux-v1.1.0 1.1.0-1 "$((made - 1)) $sum"
+refuses "a suite's newest .deb whose .time has its keyring's sum but another time" \
+    "its reqly-archive-keyring.time isn't its keyring's time and sum" build --folder "$work/odd" "$work/out"
 
 mkdir -p "$work/full" && touch "$work/full/file"
 refuses "an out-dir that isn't empty" "isn't empty" build --folder "$A" "$work/full"

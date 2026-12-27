@@ -10,12 +10,12 @@
 # one version higher, 1.0.0~~ci42.1-1, with a second subkey made as if on 2026-01-01, as the real
 # key's next one is shipped, each with the time and sum package.sh would write; and as it is with
 # the keyring as new as the first, with other bytes, a user ID added as if on 2025-01-01, and one
-# version higher with the newer keyring, but beside it another keyring's time and sum, or none. It
-# builds a repository from the first two with apt-repository.sh, signed with the first subkey, and
-# another with the higher one alone, signed only with the second, which only the newer keyring
-# reads, and checks that apt reads each through a file: source, with --verifier: gpgv on Ubuntu,
-# sqv on Debian 13. Then the cases, each from a system without Reqly, all of them unless some are
-# named:
+# version higher with the newer keyring, but beside it another keyring's time and sum, its own in a
+# form postinst doesn't read, or none. It builds a repository from the first two with
+# apt-repository.sh, signed with the first subkey, and another with the higher one alone, signed
+# only with the second, which only the newer keyring reads, and checks that apt reads each through
+# a file: source, with --verifier: gpgv on Ubuntu, sqv on Debian 13. Then the cases, each from a
+# system without Reqly, all of them unless some are named:
 #   opt-out      with add_repository=no in /etc/default/reqly, installs the package from the
 #                repository, as a source of the job's own, and upgrades it through apt: no source
 #                is written, the key is, and noted, and purge takes the key out and leaves the file
@@ -43,9 +43,10 @@
 #                the carried keyring's bytes is noted as the package's; with no note, or one
 #                postinst can't read, the carried keyring is copied, as on a first install; and a
 #                note with more after its time and sum, on its line or after it, is read by those two
-#   damaged      the next version, with another keyring's time and sum beside its keyring or with
-#                none, fails as it's configured, saying the package is damaged, and leaves the key
-#                and the note as they were
+#   damaged      the next version, with another keyring's time and sum beside its keyring, its own
+#                but not as postinst reads them, in capitals, with a 0 before the time or on the
+#                second line, or none, fails as it's configured, saying the package is damaged, and
+#                leaves the key and the note as they were
 #   deleted      over a source exactly as a release's package wrote it, a beta's writes its own;
 #                once you delete it, the next version doesn't add it again, and replaces a key
 #                changed by other hands with its newer one
@@ -425,6 +426,12 @@ repack "$next" "$work/next.deb" "$newer"
 repack "$version" "$work/same-time.deb" "$sameTime"
 repack "$next" "$work/damaged-sum.deb" "$newer" "$(stampOf "$keyring")"
 repack "$next" "$work/damaged-none.deb" "$newer" none
+# Its own time and sum, but not as postinst reads them: the sum in capitals, a 0 before the time,
+# or the line second.
+newerStamp=$(stampOf "$newer")
+repack "$next" "$work/damaged-capitals.deb" "$newer" "${newerStamp%% *} $(tr a-f A-F <<<"${newerStamp#* }")"
+repack "$next" "$work/damaged-zero.deb" "$newer" "0$newerStamp"
+repack "$next" "$work/damaged-second.deb" "$newer" $'\n'"$newerStamp"
 # A release for each, and the next one alone, for the repository only the second subkey signs: the
 # package's keyring hasn't that subkey, so apt-repository.sh would leave it out, with a warning.
 releases=$work/releases
@@ -682,7 +689,7 @@ keyChanged() {
 
 damaged() {
     local file before
-    for file in damaged-sum damaged-none; do
+    for file in damaged-sum damaged-none damaged-capitals damaged-zero damaged-second; do
         fresh
         run apt-get install -y --no-install-recommends "$deb"
         before=$(snapshot)
