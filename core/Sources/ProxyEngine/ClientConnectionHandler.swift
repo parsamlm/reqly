@@ -943,6 +943,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             let code = head.status.code
             if !forwarding.switchingProtocols {
                 forwarding.appGetsBody = !forwarding.appAskedForHead && Self.statusHasBody(code)
+                // A 304 keeps its length, the one a 200 would have, and the exchange shows it, as an app on HTTP/2
+                // gets it. For an app on HTTP/1, NIO leaves it out as it frames the response, which the exchange
+                // doesn't show, as it doesn't show the chunks NIO may send a body in.
                 if (100..<200).contains(code) || code == 204 {
                     // A 1xx or a 204 never has a length, whether the server gave the status or a rule did.
                     head.headers.remove(name: "Content-Length")
