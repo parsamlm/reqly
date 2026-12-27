@@ -70,10 +70,12 @@
 #   by-hand      beside a source you wrote, in reqly.sources, another .sources, a .list or
 #                sources.list, and a reqly.sources of yours for another address, the package adds
 #                nothing, and purge keeps that source and its key, and the note beside the key, so
-#                an older version installed by hand after the purge leaves the newer key there. Nor
-#                does it write over a reqly.sources that's a link, to a file exactly as Reqly writes
-#                it or to nothing, which purge leaves too. A source that's only a comment doesn't
-#                count
+#                an older version installed by hand after the purge leaves the newer key there.
+#                Beside a .list of yours for another address that names the key, it adds its own
+#                source, and purge takes that out, and the release it noted, but keeps the key and
+#                the note beside it. Nor does it write over a reqly.sources that's a link, to a file
+#                exactly as Reqly writes it or to nothing, which purge leaves too. A source that's
+#                only a comment doesn't count
 #   arguments    postinst's and postrm's other arguments change nothing, even with no source, key
 #                or settings, and ones they don't know fail; a release's postinst moves the beta
 #                source to stable, but not one you changed to beta
@@ -945,6 +947,23 @@ byHand() {
     keyIs "$keyring" "beside a .list you wrote"
     run apt-get purge -y reqly
     keyIs "$keyring" "after purge, as your .list names it"
+    leftovers "$installed" /var/lib/reqly
+    rm -r "$byHand" "$installed" /var/lib/reqly
+
+    # A .list of yours for another address, such as a mirror's, that names the key: the package adds
+    # its own source beside it, and notes the system's release. Purge takes out the source and that
+    # note, and keeps the key, which your .list names, and the note beside it.
+    printf 'deb [signed-by=%s] https://mirror.invalid/reqly stable main\n' "$installed" >"$byHand"
+    run apt-get install -y --no-install-recommends "$deb"
+    written beta | holds "$source" "beside a .list of yours for another address that names the key"
+    holds "$noted" "beside a .list of yours for another address, with the source on" <<<"$(codename)"
+    keyIs "$keyring" "beside a .list of yours for another address that names the key"
+    run apt-get purge -y reqly
+    gone "$source" "after purge, beside a .list of yours for another address"
+    gone "$settings" "after purge, beside a .list of yours for another address"
+    gone "$noted" "after purge, which keeps only the key's note beside the key it keeps"
+    keyIs "$keyring" "after purge, as your .list for another address names it"
+    noteIs "$keyring" "after purge, which keeps the note beside the key it keeps"
     leftovers "$installed" /var/lib/reqly
     rm -r "$byHand" "$installed" /var/lib/reqly
 
