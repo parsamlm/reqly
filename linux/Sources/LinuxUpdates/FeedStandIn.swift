@@ -131,7 +131,8 @@ private final class Responder: ChannelInboundHandler {
         switch unwrapInboundIn(data) {
         case .head(let head):
             request = FeedStandIn.Request(
-                path: head.uri, host: head.headers.first(name: "Host"), userAgent: head.headers.first(name: "User-Agent"))
+                path: head.uri, host: head.headers.first(name: "Host"),
+                userAgent: head.headers.first(name: "User-Agent"))
         case .body:
             break
         case .end:
@@ -143,7 +144,8 @@ private final class Responder: ChannelInboundHandler {
             guard case .answer(let status, let text) = answer else { return }
             let body = ByteBuffer(string: text)
             let headers: HTTPHeaders = ["Content-Length": String(body.readableBytes), "Content-Type": "text/plain"]
-            let head = HTTPResponseHead(version: .http1_1, status: HTTPResponseStatus(statusCode: status), headers: headers)
+            let head = HTTPResponseHead(
+                version: .http1_1, status: HTTPResponseStatus(statusCode: status), headers: headers)
             context.write(wrapOutboundOut(.head(head)), promise: nil)
             context.write(wrapOutboundOut(.body(.byteBuffer(body))), promise: nil)
             context.writeAndFlush(wrapOutboundOut(.end(nil))).assumeIsolated().whenComplete { _ in

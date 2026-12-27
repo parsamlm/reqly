@@ -7,7 +7,9 @@ public enum AptPackages {
     /// The newest version of `package` the list has, or nil when it has none. A release of Reqly
     /// leaves out betas and other versions before a release, with a tilde in them, as it does on
     /// Windows; a beta, `includesPrereleases`, counts them too.
-    public static func newest(of package: String = "reqly", in text: String, includesPrereleases: Bool) -> DebianVersion? {
+    public static func newest(of package: String = "reqly", in text: String, includesPrereleases: Bool)
+        -> DebianVersion?
+    {
         var newest: DebianVersion?
         for paragraph in Deb822.paragraphs(text) where paragraph["package"] == package {
             guard let version = paragraph["version"].flatMap({ DebianVersion($0) }),

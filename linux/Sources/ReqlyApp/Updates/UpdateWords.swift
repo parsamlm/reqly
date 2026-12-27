@@ -38,7 +38,9 @@ enum UpdateWords {
     static func answered(_ status: Int) -> String { "apt.reqly.net answered with \(status). Try again later." }
 
     /// Before any check in this run, the last one that reached apt.reqly.net, as Windows says it.
-    static func lastChecked(_ date: Date, locale: Locale = TimeLocale.current, timeZone: TimeZone = .current) -> String {
+    static func lastChecked(
+        _ date: Date, locale: Locale = TimeLocale.current, timeZone: TimeZone = .current
+    ) -> String {
         let style = Date.FormatStyle(
             date: .abbreviated, time: .shortened, locale: TimeLocale.gregorian(locale), calendar: TimeLocale.calendar,
             timeZone: timeZone)

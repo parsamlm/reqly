@@ -106,8 +106,8 @@ extension SelfCheck {
         let dev = UpdatesSetup(options: try Options([]), version: "1.0.0-dev", isDevelopmentBuild: false)
         try require(!dev.checksAutomatically(settingIsOn: true) && dev.refusal == nil, "a -dev build's rules")
         note(
-            "feeds: \(release.feed.path) for a release, \(beta.feed.path) for a beta; a -dev build checks on Check Now only"
-        )
+            "feeds: \(release.feed.path) for a release, \(beta.feed.path) for a beta; "
+                + "a -dev build checks on Check Now only")
 
         // Up to date, over HTTPS, with Reqly's User-Agent, and the time saved.
         try writeSource(.on, in: sources)
@@ -199,9 +199,9 @@ extension SelfCheck {
             try require(shown.opened == [command.joined(separator: " ")], "the button opened \(shown.opened)")
         }
         note(
-            "source on: “\(UpdateWords.systemInstalls) \(UpdateWords.orRun)”, Copy, and \(updater?.first ?? "no updater"); "
-                + "Open Software Updater starts update-manager, or else gnome-software --mode=updates"
-        )
+            "source on: “\(UpdateWords.systemInstalls) \(UpdateWords.orRun)”, Copy, and "
+                + "\(updater?.first ?? "no updater"); Open Software Updater starts update-manager, or else "
+                + "gnome-software --mode=updates")
 
         for state in [AptSource.off, .missing] {
             try writeSource(state, in: sources)

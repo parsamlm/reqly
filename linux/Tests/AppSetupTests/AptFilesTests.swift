@@ -39,7 +39,8 @@ import Testing
     @Test func readsTheNewestInAList() {
         #expect(AptPackages.newest(in: Self.list, includesPrereleases: true)?.description == "1.1.0~beta.2-1")
         #expect(AptPackages.newest(in: Self.list, includesPrereleases: false)?.description == "1.0.1-1")
-        #expect(AptPackages.newest(of: "reqly-other", in: Self.list, includesPrereleases: false)?.description == "5.0.0-1")
+        #expect(
+            AptPackages.newest(of: "reqly-other", in: Self.list, includesPrereleases: false)?.description == "5.0.0-1")
         #expect(AptPackages.newest(in: "", includesPrereleases: true) == nil)
         #expect(AptPackages.newest(in: "<html>Not Found</html>", includesPrereleases: true) == nil)
         // With a Windows line end, and no blank line at its end.
@@ -93,14 +94,17 @@ import Testing
 
             """
         try write(ubuntu, to: folder, "sources.list.d/ubuntu.sources")
-        try write("deb [signed-by=/k.pgp] https://apt.reqly.net stable main\n", to: folder, "sources.list.d/a.list.save")
+        try write(
+            "deb [signed-by=/k.pgp] https://apt.reqly.net stable main\n", to: folder, "sources.list.d/a.list.save")
         try write("deb https://apt.reqly.net stable main\n", to: folder, "sources.list.d/reqly.sources.distUpgrade")
         try write("deb https://apt.reqly.net stable main\n", to: folder, "sources.list.d/reqly~.list")
-        try write("Types: deb-src\nURIs: https://apt.reqly.net\nSuites: stable\n", to: folder, "sources.list.d/src.sources")
+        try write(
+            "Types: deb-src\nURIs: https://apt.reqly.net\nSuites: stable\n", to: folder, "sources.list.d/src.sources")
         try write("deb https://apt.reqly.net.example.com stable main\n", to: folder, "sources.list")
         #expect(AptSources.reqlys(in: folder.path) == .missing)
 
-        try write("# deb https://apt.reqly.net/ stable main # disabled on upgrade to noble\n", to: folder, "sources.list")
+        try write(
+            "# deb https://apt.reqly.net/ stable main # disabled on upgrade to noble\n", to: folder, "sources.list")
         #expect(AptSources.reqlys(in: folder.path) == .off)
         try write("#deb [arch=amd64 signed-by=/k.pgp] https://APT.reqly.net stable main\n", to: folder, "sources.list")
         #expect(AptSources.reqlys(in: folder.path) == .off)
@@ -144,9 +148,10 @@ import Testing
             """
         }
         #expect(InstalledVersion.recorded(statusFile: record.path) == nil)
-        for state in ["install ok installed", "install ok unpacked", "install ok half-configured",
-            "install ok triggers-pending", "install ok triggers-awaited", "hold ok installed"]
-        {
+        for state in [
+            "install ok installed", "install ok unpacked", "install ok half-configured",
+            "install ok triggers-pending", "install ok triggers-awaited", "hold ok installed",
+        ] {
             try Data(status(state).utf8).write(to: record)
             #expect(InstalledVersion.recorded(statusFile: record.path)?.description == "1.1.0-1", "\(state)")
         }

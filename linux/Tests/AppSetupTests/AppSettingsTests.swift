@@ -146,10 +146,10 @@ import Testing
         let first = AppSettings()
         #expect(first.checksForUpdates && first.lastCheckedForUpdates == nil && first.notifiedUpdate == nil)
 
-        try Data(
-            #"{"checksForUpdates": false, "lastCheckedForUpdates": "2026-10-16T09:41:00.1234567Z", "notifiedUpdate": "1.1.0"}"#
-                .utf8
-        ).write(to: file)
+        let asWindowsSaves =
+            #"{"checksForUpdates": false, "lastCheckedForUpdates": "2026-10-16T09:41:00.1234567Z", "#
+            + #""notifiedUpdate": "1.1.0"}"#
+        try Data(asWindowsSaves.utf8).write(to: file)
         let read = AppSettings.load(from: file)
         #expect(!read.checksForUpdates && read.notifiedUpdate == "1.1.0")
         let windows = try #require(read.lastCheckedForUpdates)
