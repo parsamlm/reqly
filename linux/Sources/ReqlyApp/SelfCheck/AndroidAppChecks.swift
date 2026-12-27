@@ -399,7 +399,7 @@ extension SelfCheck {
     }
 
     /// Whether all of `widget` shows in `scroller`'s view.
-    private func isInView(_ widget: Widget, in scroller: Widget) -> Bool {
+    func isInView(_ widget: Widget, in scroller: Widget) -> Bool {
         var bounds = graphene_rect_t()
         guard gtk_widget_get_mapped(widget) != 0, gtk_widget_compute_bounds(widget, scroller, &bounds) != 0 else {
             return false

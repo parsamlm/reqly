@@ -36,12 +36,12 @@ extension App {
                 }
             }
         }
-        // As the Mac's: Settings on General, and a check, where this copy checks.
+        // As the Mac's: Settings on General, and a check, where this copy checks, with the focus
+        // on Updates, and its end heard.
         add("check-for-updates", waitsForDialogs: false) { [weak self] in
             self?.forLive { window in
                 window.showGeneralSettings()
-                guard let updates = self?.model.updates, updates.canCheck else { return }
-                Task { await updates.check() }
+                window.settings?.updatesGroup?.checkFromMenu()
             }
         }
         add("welcome") { [weak self] in self?.forLive { $0.showWelcome() } }

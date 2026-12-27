@@ -311,6 +311,28 @@ final class UpdatesGroup {
         }
     }
 
+    /// Check for Updates…, as Settings opens on General: the keyboard's focus goes to this copy's
+    /// version row, which brings Updates into view in a short window, and screen readers start
+    /// there, once the dialog has its own focus, which libadwaita gives it in its second frame or a
+    /// frame or two later; and it checks, where this copy does, as Check Now does, so they hear
+    /// what the check found. The row, rather than Check Now, as the button is insensitive while the
+    /// check runs.
+    func checkFromMenu() {
+        if let dialog = gtk_widget_get_ancestor(group, adw_dialog_get_type()) {
+            var frames = 0
+            tick(dialog) { [weak self] in
+                frames += 1
+                guard let self, frames <= 60 else { return false }
+                guard frames >= 3, hasFocus(inside: dialog) else { return true }
+                refocus(versionRow, in: dialog)
+                return false
+            }
+        }
+        if updates.canCheck {
+            check()
+        }
+    }
+
     /// Opens `address` in your browser, as GTK's launcher does: through the portal, or GIO.
     private func open(_ address: String) {
         guard opensLinks else {

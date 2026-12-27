@@ -47,7 +47,8 @@ extension SelfCheck {
 
     /// This run's own, which the app started as it opened: a test run with no feed, which never
     /// checks, nor shows Check Now, with the words of a development build, or a test run's, for
-    /// the package's build. Check for Updates… opens Settings on General, and checks nothing.
+    /// the package's build. Check for Updates… opens Settings on General, with the keyboard's focus
+    /// on the version row, and checks nothing.
     private func checkOwnUpdates() async throws {
         let own = model.updates
         try require(own.hasStarted, "the app didn't start its update check as it opened")
@@ -70,13 +71,17 @@ extension SelfCheck {
         try require(
             subtitle(group.switchRow) == UpdateWords.switchSubtitle, "the switch says “\(subtitle(group.switchRow))”")
         try require(!isVisible(group.systemRow) && !isVisible(group.offRow), "Settings shows a version found")
+        let root = try present(gtk_widget_get_root(settings.dialog), "Settings has no window")
+        try await until("the focus on this copy's version row", seconds: 5) {
+            gtk_root_get_focus(root) == group.versionRow
+        }
         await settle()
         try require(own.fetches == 0 && !own.isChecking, "Check for Updates… checked in a test run")
         adw_dialog_close(cast(settings.dialog))
         try await until("Settings to close") { !settings.isShowing }
         note(
             "this run, started as the app opened: “\(words)”, with no Check Now; Check for Updates… opened Settings "
-                + "on General and fetched nothing")
+                + "on General, with the focus on the version row, and fetched nothing")
     }
 
     private func checkUpdates(feed: FeedStandIn, folder: URL) async throws {
@@ -167,7 +172,8 @@ extension SelfCheck {
     /// Settings on General; Check Now there, its row saying Checking… and then what it found while
     /// Settings shows, with the keyboard's focus back on Check Now and the words heard; a newer
     /// version installed under this copy as Settings opens, then removed; the switch, saved, which
-    /// stops and starts the schedule; Check for Updates…, which checks; and a failed check, which
+    /// stops and starts the schedule; Check for Updates…, which checks, with the focus on Updates
+    /// and its end heard; and a failed check, which
     /// keeps what the one before found. Quitting stops the check too, which the part can't see, as
     /// Reqly ends then.
     private func checkAppsOwn(given: [String], feed: FeedStandIn, sources: URL, record: URL, link: URL) async throws {
@@ -256,13 +262,8 @@ extension SelfCheck {
         adw_dialog_close(cast(settings.dialog))
         try await until("Settings to close") { !settings.isShowing }
 
-        // Check for Updates…, where this copy checks.
-        let fetches = own.fetches
-        activate("check-for-updates")
-        try await until("Check for Updates… to open Settings and check") {
-            settings.isShowing && own.fetches == fetches + 1 && !own.isChecking
-        }
-        note("show-updates and Check for Updates… open Settings on General; the switch saves and reschedules")
+        note("show-updates opens Settings on General; the switch saves and reschedules")
+        try await checkCheckForUpdates(own, group: group, settings: settings, feed: feed)
 
         // A check that fails once one found 1.3.0 keeps it, before the failure, with the row
         // that says what installs it.
@@ -322,6 +323,60 @@ extension SelfCheck {
         let said = heard.compactMap(\.detail)
         try require(said.contains(found), "screen readers heard \(said), not “\(found)”")
         note("Check Now: “\(seen.joined(separator: "”, “"))”, the focus back on it, and “\(found)” heard")
+    }
+
+    /// Check for Updates…, where this copy checks, in a window too short to show Updates as
+    /// Settings opens: Settings on General, with the keyboard's focus on this copy's version row,
+    /// in view, and screen readers hear what the check found. The stand-in holds its answer until
+    /// the reader has read Settings, as GTK tells it of an element only once it has.
+    private func checkCheckForUpdates(
+        _ own: UpdatesModel, group: UpdatesGroup, settings: SettingsDialog, feed: FeedStandIn
+    ) async throws {
+        var width: Int32 = 0
+        var height: Int32 = 0
+        gtk_window_get_default_size(cast(window.window), &width, &height)
+        defer { gtk_window_set_default_size(cast(window.window), width, height) }
+        gtk_window_set_default_size(cast(window.window), width, 490)
+        try await until("the window to be 490 pixels tall", seconds: 5) {
+            gtk_widget_get_height(self.window.window) <= 500
+        }
+        let fetches = own.fetches
+        let requests = feed.requests.count
+        feed.holds = true
+        defer { feed.holds = false }
+        activate("check-for-updates")
+        try await until("Check for Updates… to open Settings and check") {
+            settings.isShowing && feed.requests.count > requests
+        }
+        let page = string(adw_preferences_dialog_get_visible_page_name(cast(settings.dialog))) ?? ""
+        try require(page == "general", "Check for Updates… opened Settings on \(page)")
+        let root = try present(gtk_widget_get_root(settings.dialog), "Settings has no window")
+        let found = "Reqly 1.3.0 is available."
+        _ = try await AccessibilityTree.read(depth: 60, children: 60)
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 5) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
+            feed.holds = false
+            try? await self.until("Check for Updates…' check") { own.fetches == fetches + 1 && !own.isChecking }
+            try? await self.until("the focus on this copy's version row", seconds: 2) {
+                gtk_root_get_focus(root) == group.versionRow
+            }
+        }
+        try require(own.fetches == fetches + 1, "Check for Updates… fetched \(own.fetches - fetches) times")
+        let words = subtitle(group.versionRow)
+        try require(words == found, "after Check for Updates…, Settings says “\(words)”")
+        let focus = gtk_root_get_focus(root).map { typeName(raw($0)) } ?? "nothing"
+        try require(gtk_root_get_focus(root) == group.versionRow, "after Check for Updates…, the focus is on \(focus)")
+        let scroller = try present(
+            gtk_widget_get_ancestor(group.group, gtk_scrolled_window_get_type()), "Updates isn't in a scroller")
+        try require(
+            isInView(group.versionRow, in: scroller),
+            "in a window \(gtk_widget_get_height(window.window)) pixels tall, the version row is out of view")
+        let said = heard.compactMap(\.detail)
+        try require(said.contains(found), "after Check for Updates…, screen readers heard \(said), not “\(found)”")
+        note(
+            "Check for Updates…, 490 pixels tall: Settings on General, the focus on the version row, in view, and "
+                + "“\(found)” heard")
     }
 
     /// A newer version installed under this copy, read as Settings opens, then removed under it.
