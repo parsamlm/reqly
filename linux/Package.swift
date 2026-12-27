@@ -144,7 +144,7 @@ let package = Package(
         .testTarget(
             name: "ReqlyAppTests",
             dependencies: [
-                "ReqlyApp", "AppSetup", "LinuxDesktop", "LinuxApps", "LinuxTrust", "ReqlyBuild",
+                "ReqlyApp", "AppSetup", "LinuxDesktop", "LinuxApps", "LinuxTrust", "LinuxUpdates", "ReqlyBuild",
                 .product(name: "CoreInterface", package: "core-interface"),
                 .product(name: "BodyKit", package: "core"),
                 .product(name: "DeviceBridge", package: "core"),

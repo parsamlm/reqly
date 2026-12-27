@@ -287,11 +287,14 @@ final class UpdatesModel {
         return UpdateSchedule.wait(until: due, now: now)
     }
 
-    /// Stops checking, as Reqly quits.
+    /// Stops checking, as Reqly quits: a check under way then ends with nothing saved or said, as
+    /// Reqly's notifications have gone.
     func stop() {
         waiting?.cancel()
         waiting = nil
         openedAt = nil
+        running?.cancel()
+        running = nil
     }
 
     /// Points this checker at `setup` from now on, with the time from `now`, as it was before any
@@ -325,7 +328,9 @@ final class UpdatesModel {
         let task = Task { [self] in await fetch(automatic: automatic) }
         running = task
         await task.value
-        running = nil
+        if running == task {
+            running = nil
+        }
     }
 
     /// As Settings opens: whether a newer version has been installed since, and whether apt's
@@ -361,6 +366,10 @@ final class UpdatesModel {
         onChange?()
         fetches += 1
         let fetched = await UpdateFetch.fetch(setup.feed, userAgent: "Reqly/\(setup.version)", trust: setup.trust)
+        guard !Task.isCancelled else {
+            AppLog.write("a check for updates ended once Reqly had stopped checking, so it changes nothing")
+            return
+        }
         if showInstalled() {
             status = .notChecked
             onChange?()
@@ -400,9 +409,13 @@ final class UpdatesModel {
     }
 
     /// Says a version once: a notification after an automatic check, or Settings itself after
-    /// Check Now, which shows it already.
+    /// Check Now, which shows it already. Not once the switch has turned checking by itself off
+    /// during the check, which then leaves it to a later one.
     private func say(_ version: DebianVersion, automatic: Bool) {
         guard store.settings.notifiedUpdate != version.appVersion else { return }
+        if automatic, !setup.checksAutomatically(settingIsOn: store.settings.checksForUpdates) {
+            return
+        }
         do {
             try store.changeSettings { $0.notifiedUpdate = version.appVersion }
         } catch {

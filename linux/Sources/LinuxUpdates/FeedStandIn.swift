@@ -7,9 +7,9 @@ import NIOSSL
 import Synchronization
 
 /// A stand-in for apt.reqly.net, for the tests and the self-check: an HTTPS server on 127.0.0.1,
-/// on a port of its own, that answers every request with the same answer, which can change, and
-/// keeps what each asked. Its certificate, for 127.0.0.1, or a name a test gives, comes from a
-/// throwaway authority made as it starts, which nothing trusts but a fetch given
+/// on a port of its own, that answers every request with the same answer, which can change and
+/// can wait, and keeps what each asked. Its certificate, for 127.0.0.1, or a name a test gives,
+/// comes from a throwaway authority made as it starts, which nothing trusts but a fetch given
 /// ``authorityFile``, as a test run's `--updates-trust` names it. It never listens beyond this
 /// computer.
 public final class FeedStandIn: Sendable {
@@ -43,6 +43,13 @@ public final class FeedStandIn: Sendable {
     public var answer: Answer {
         get { state.state.withLock { $0.answer } }
         set { state.state.withLock { $0.answer = newValue } }
+    }
+
+    /// Whether it holds each answer, as a slow server would, until this is false again, so a test
+    /// can act while a check waits for it. It keeps the requests as they come.
+    public var holds: Bool {
+        get { state.state.withLock { $0.holds } }
+        set { state.state.withLock { $0.holds = newValue } }
     }
 
     /// The requests it was sent, in order.
@@ -107,6 +114,7 @@ public final class FeedStandIn: Sendable {
     fileprivate final class Shared: Sendable {
         struct State {
             var answer: Answer
+            var holds = false
             var requests: [Request] = []
         }
 
@@ -118,7 +126,8 @@ public final class FeedStandIn: Sendable {
     }
 }
 
-/// One connection's requests, each answered with the stand-in's answer, then the connection closes.
+/// One connection's requests, each answered with the stand-in's answer, once it doesn't hold it,
+/// then the connection closes.
 private final class Responder: ChannelInboundHandler {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
@@ -140,20 +149,29 @@ private final class Responder: ChannelInboundHandler {
             break
         case .end:
             guard let request else { return }
-            let answer = state.state.withLock { state in
-                state.requests.append(request)
-                return state.answer
+            state.state.withLock { $0.requests.append(request) }
+            answer(context: context)
+        }
+    }
+
+    /// Answers with the stand-in's answer, once it doesn't hold it, while the connection is open.
+    private func answer(context: ChannelHandlerContext) {
+        guard context.channel.isActive else { return }
+        let (holds, answer) = state.state.withLock { ($0.holds, $0.answer) }
+        if holds {
+            context.eventLoop.assumeIsolated().scheduleTask(in: .milliseconds(10)) { [self] in
+                self.answer(context: context)
             }
-            guard case .answer(let status, let text) = answer else { return }
-            let body = ByteBuffer(string: text)
-            let headers: HTTPHeaders = ["Content-Length": String(body.readableBytes), "Content-Type": "text/plain"]
-            let head = HTTPResponseHead(
-                version: .http1_1, status: HTTPResponseStatus(statusCode: status), headers: headers)
-            context.write(wrapOutboundOut(.head(head)), promise: nil)
-            context.write(wrapOutboundOut(.body(.byteBuffer(body))), promise: nil)
-            context.writeAndFlush(wrapOutboundOut(.end(nil))).assumeIsolated().whenComplete { _ in
-                context.close(promise: nil)
-            }
+            return
+        }
+        guard case .answer(let status, let text) = answer else { return }
+        let body = ByteBuffer(string: text)
+        let headers: HTTPHeaders = ["Content-Length": String(body.readableBytes), "Content-Type": "text/plain"]
+        let head = HTTPResponseHead(version: .http1_1, status: HTTPResponseStatus(statusCode: status), headers: headers)
+        context.write(wrapOutboundOut(.head(head)), promise: nil)
+        context.write(wrapOutboundOut(.body(.byteBuffer(body))), promise: nil)
+        context.writeAndFlush(wrapOutboundOut(.end(nil))).assumeIsolated().whenComplete { _ in
+            context.close(promise: nil)
         }
     }
 

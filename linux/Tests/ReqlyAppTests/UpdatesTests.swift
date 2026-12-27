@@ -1,5 +1,6 @@
 import AppSetup
 import Foundation
+import LinuxUpdates
 import Testing
 
 @testable import ReqlyApp
@@ -117,10 +118,15 @@ import Testing
     }
 
     /// A checker of a package's build of 1.0.0 that checks by itself, at times the test sets, of a
-    /// list in a file, with stand-ins in `folder` for apt's sources, dpkg's record and the link
-    /// that says whether the program was replaced, which starts as the program's own.
-    func checker(in folder: URL) throws -> (UpdatesModel, UpdatesStandInSettings) {
-        var setup = try self.setup(["--updates-feed", folder.appending(path: "Packages").path])
+    /// list in a file, or at `feed`, with stand-ins in `folder` for apt's sources, dpkg's record
+    /// and the link that says whether the program was replaced, which starts as the program's own.
+    func checker(in folder: URL, feed: FeedStandIn? = nil) throws -> (UpdatesModel, UpdatesStandInSettings) {
+        let given =
+            feed.map { ["--updates-feed", $0.address().absoluteString, "--updates-trust", $0.authorityFile] }
+            ?? ["--updates-feed", folder.appending(path: "Packages").path]
+        var setup = try self.setup(given)
+        // A package's build's, which --updates-trust would make a test run's.
+        setup.isTestRun = false
         setup.sourcesFolder = folder.appending(path: "apt").path
         setup.statusFile = folder.appending(path: "status").path
         setup.programLink = folder.appending(path: "exe").path
@@ -134,6 +140,63 @@ import Testing
         let folder = URL(filePath: NSTemporaryDirectory()).appending(path: "reqly-updates-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
+    }
+
+    /// Waits until `condition` holds, for 10 seconds at most.
+    func until(_ what: String, _ condition: () -> Bool) async throws {
+        for _ in 0..<1_000 where !condition() {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(condition(), "waited 10 seconds for \(what)")
+    }
+
+    /// A check by itself under way, which a slow server holds up, as Reqly quits, which stops it,
+    /// or as the switch turns checking by itself off: once the answer comes, with a newer version,
+    /// it sends no notification, nor notes the version as said, so a later check by itself says
+    /// it. A check stopped meanwhile changes nothing at all, as Reqly is quitting.
+    @Test func saysNothingOnceStoppedDuringACheck() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let feed = try await FeedStandIn.start(
+            answer: .answer(status: 200, body: "Package: reqly\nVersion: 1.1.0-1\n"), folder: folder)
+        for stops in [true, false] {
+            let place = folder.appending(path: stops ? "stopped" : "switched")
+            try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+            let (updates, store) = try checker(in: place, feed: feed)
+            var said: [String] = []
+            updates.onNewVersion = { version, _ in said.append(version.appVersion) }
+            var clock = Date(timeIntervalSince1970: 1_800_000_000)
+            updates.now = { clock }
+            updates.start(waits: false)
+            clock += 31
+            feed.holds = true
+            let requests = feed.requests.count
+            let checking = Task { await updates.checkIfDue() }
+            try await until("the check's request") { feed.requests.count > requests }
+            if stops {
+                updates.stop()
+            } else {
+                try store.changeSettings { $0.checksForUpdates = false }
+                updates.reschedule()
+            }
+            feed.holds = false
+            #expect(await checking.value)
+            let way = stops ? "stopped" : "switched off"
+            #expect(said.isEmpty, "\(way) during the check, it said \(said)")
+            #expect(store.settings.notifiedUpdate == nil, "\(way) during the check, it noted the version as said")
+            if stops {
+                #expect(
+                    store.settings.lastCheckedForUpdates == nil && updates.available == nil,
+                    "stopped during the check, it found \(updates.available?.description ?? "nothing") and saved it")
+            } else {
+                #expect(updates.available?.appVersion == "1.1.0", "switched off during the check, it found nothing")
+                try store.changeSettings { $0.checksForUpdates = true }
+                clock += 86_401
+                #expect(await updates.checkIfDue())
+                #expect(said == ["1.1.0"] && store.settings.notifiedUpdate == "1.1.0", "switched on, it said \(said)")
+            }
+        }
+        await feed.stop()
     }
 
     /// A check that fails, as with no network, waits an hour before the next, rather than trying
