@@ -142,7 +142,9 @@ let package = Package(
         ),
         .testTarget(
             name: "LinuxDesktopTests",
-            dependencies: ["LinuxDesktop", "CLinux", "ReqlyBuild", .product(name: "ReqlyModel", package: "core")]
+            dependencies: [
+                "LinuxDesktop", "CGio", "CLinux", "ReqlyBuild", .product(name: "ReqlyModel", package: "core"),
+            ]
         ),
         .testTarget(
             name: "LinuxTrustTests",

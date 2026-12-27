@@ -1,9 +1,10 @@
+import CGio
 import LinuxDesktop
 import Testing
 
 /// The notification area's menu as DBusMenu's methods read it, without a bus: the properties each
 /// entry gives, the ids, names and depth the methods honour, the changes the signals carry, and
-/// how often they may go.
+/// how often they may go; and on the tests' own bus, the signals the menu sends.
 @Suite struct DBusMenuTests {
     static let menu = DBusMenuLayout([
         .entry(1, "Capturing on Port 9090", isEnabled: false),
@@ -96,6 +97,50 @@ import Testing
         var reordered = Self.menu
         reordered.entries.swapAt(0, 1)
         #expect(reordered.changes(since: Self.menu) == nil)
+    }
+
+    /// As an entry comes, the changes to the entries the menu keeps, by their IDs, with what went
+    /// back to its default, which LayoutUpdated alone doesn't carry to GNOME's extension or Plasma.
+    @Test func saysWhatChangedInTheEntriesKeptAsOthersCome() {
+        var after = Self.menu
+        after.entries[0].label = "Not Capturing"
+        after.entries[4].isEnabled = true
+        after.entries.insert(.entry(6, "Reqly 1.1.0 Is Available…"), at: 4)
+        #expect(after.changes(since: Self.menu) == nil)
+        let kept = after.changesToKept(since: Self.menu)
+        #expect(kept.updated == [DBusMenuLayout.Group(id: 1, properties: ["label": .string("Not Capturing")])])
+        #expect(kept.removed == [DBusMenuLayout.Removed(id: 5, names: ["enabled"])])
+        #expect(Self.menu.changesToKept(since: after).isEmpty == false)
+        #expect(after.changesToKept(since: after).isEmpty)
+    }
+
+    /// On the bus: an update that brings an entry, with changes to entries the menu keeps, sends
+    /// ItemsPropertiesUpdated with those first, then LayoutUpdated; one with only an entry gone,
+    /// LayoutUpdated alone.
+    @MainActor @Test func sendsTheKeptEntriesChangesBeforeLayoutUpdated() throws {
+        let address = try #require(TestEnvironment.sessionBus)
+        let flags = GDBusConnectionFlags(
+            rawValue: G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT.rawValue
+                | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION.rawValue)
+        let connection = try #require(g_dbus_connection_new_for_address_sync(address, flags, nil, nil, nil))
+        defer {
+            g_dbus_connection_close_sync(connection, nil, nil)
+            g_object_unref(UnsafeMutableRawPointer(connection))
+        }
+        let menu = DBusMenu(connection: connection, layout: Self.menu)
+        try menu.register()
+        defer { menu.unregister() }
+        var after = Self.menu
+        after.entries[0].label = "Not Capturing"
+        after.entries[4].isEnabled = true
+        after.entries.append(.entry(6, "Reqly 1.1.0 Is Available…"))
+        menu.update(after)
+        #expect(menu.signalsSent == ["ItemsPropertiesUpdated", "LayoutUpdated"])
+        #expect(menu.revision == 2)
+        var shorter = after
+        shorter.entries.removeLast()
+        menu.update(shorter, atOnce: true)
+        #expect(menu.signalsSent == ["ItemsPropertiesUpdated", "LayoutUpdated", "LayoutUpdated"])
     }
 
     /// At most one signal a second: the first goes at once, one that comes sooner waits for the

@@ -15,8 +15,10 @@ import Foundation
 /// brings forward.
 ///
 /// It follows the watcher: it registers as soon as one is on the bus, again each time one comes
-/// back, as GNOME's does after each lock of the screen, and the icon shows only while the watcher
-/// says a host, a panel, shows icons. Every call is asynchronous.
+/// back, as GNOME's does after each lock of the screen, and again a few seconds after a watcher
+/// that's still there didn't take it. The icon shows only while the watcher says a host, a panel,
+/// shows icons, with a signal of its own, as KDE's does, or by the property's change alone, as
+/// Cinnamon's does. Every call is asynchronous.
 @MainActor
 public final class StatusNotifierItem {
     /// Where the icon is.
@@ -35,6 +37,11 @@ public final class StatusNotifierItem {
     public static let interface = "org.kde.StatusNotifierItem"
     public static let watcherName = "org.kde.StatusNotifierWatcher"
     public static let watcherPath = "/StatusNotifierWatcher"
+    /// How long the watcher may take to answer: GNOME's extension answers only once GNOME Shell
+    /// has started, as after a restart of the shell on X11, or a slow login.
+    public static let registrationSeconds = 25.0
+    /// How long Reqly waits before it asks a watcher that didn't take the item again.
+    public static let retrySeconds = 3.0
 
     /// KDE's interface, which the spec's page lacks parts of: `IconThemePath` and
     /// `ProvideXdgActivationToken`. Only what Reqly gives is here, so `GetAll` lists no property
@@ -125,6 +132,9 @@ public final class StatusNotifierItem {
     private var ownership: UInt32 = 0
     private var watch: UInt32 = 0
     private var hostSignals: UInt32 = 0
+    private var hostProperty: UInt32 = 0
+    /// The watcher there now, by its unique name, while there's one.
+    private var watcher: String?
     /// Counts each start and stop, so an answer that comes after the item stopped, or started
     /// again, changes nothing.
     private var generation = 0
@@ -170,6 +180,16 @@ public final class StatusNotifierItem {
             guard let self, self.generation == generation, name.hasPrefix("StatusNotifierHost") else { return }
             readHost()
         }
+        // Cinnamon's watcher only changes the property as its last panel applet goes, which its
+        // GDBus skeleton says with PropertiesChanged.
+        hostProperty = busSubscribe(
+            to: "org.freedesktop.DBus.Properties", at: Self.watcherPath, arg0: Self.watcherName, on: connection
+        ) { [weak self] name, parameters in
+            guard let self, self.generation == generation, name == "PropertiesChanged",
+                Self.namesHost(parameters)
+            else { return }
+            readHost()
+        }
         ownership = busOwn(busName, on: connection) { [weak self] owned in
             guard let self, self.generation == generation else { return }
             guard owned != nil else {
@@ -181,6 +201,7 @@ public final class StatusNotifierItem {
             if watch == 0 {
                 watch = busWatch(Self.watcherName, on: connection) { [weak self] owner in
                     guard let self, self.generation == generation else { return }
+                    watcher = owner
                     if owner != nil {
                         register()
                     } else {
@@ -201,10 +222,12 @@ public final class StatusNotifierItem {
             g_bus_unwatch_name(watch)
             watch = 0
         }
-        if hostSignals != 0 {
-            g_dbus_connection_signal_unsubscribe(connection, hostSignals)
-            hostSignals = 0
+        for subscription in [hostSignals, hostProperty] where subscription != 0 {
+            g_dbus_connection_signal_unsubscribe(connection, subscription)
         }
+        hostSignals = 0
+        hostProperty = 0
+        watcher = nil
         if ownership != 0 {
             g_bus_unown_name(ownership)
             ownership = 0
@@ -216,14 +239,17 @@ public final class StatusNotifierItem {
         state = .off
     }
 
-    /// Registers with the watcher that's on the bus, by the item's name.
+    /// Registers with the watcher that's on the bus, by the item's name. When it doesn't take the
+    /// item, or doesn't answer in time, Reqly asks it again a few seconds later, for as long as
+    /// it's there.
     private func register() {
         let generation = generation
+        let watcher = watcher
         isTaken = false
         state = .registering
         busCall(
             "RegisterStatusNotifierItem", of: Self.watcherName, at: Self.watcherPath, on: Self.watcherName,
-            with: variantTuple([g_variant_new_string(busName)]), over: connection
+            with: variantTuple([g_variant_new_string(busName)]), over: connection, seconds: Self.registrationSeconds
         ) { [weak self] answer in
             guard let self, self.generation == generation, state == .registering else { return }
             switch answer {
@@ -235,8 +261,27 @@ public final class StatusNotifierItem {
             case .failure(let error):
                 problem = error.message
                 state = .noWatcher
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(Self.retrySeconds))
+                    guard let self, self.generation == generation, state == .noWatcher, watcher != nil,
+                        self.watcher == watcher
+                    else { return }
+                    register()
+                }
             }
         }
+    }
+
+    /// Whether PropertiesChanged, (sa{sv}as), says IsStatusNotifierHostRegistered changed, with its
+    /// value or without.
+    private static func namesHost(_ parameters: OpaquePointer?) -> Bool {
+        guard variantType(parameters) == "(sa{sv}as)" else { return false }
+        let name = "IsStatusNotifierHostRegistered"
+        let changed = variantChild(parameters, 1) { changed in
+            variantChildren(changed) { entry in variantChild(entry, 0) { variantString($0) } }
+        }
+        let invalidated = variantChild(parameters, 2) { names in variantChildren(names) { variantString($0) } }
+        return changed.contains(name) || invalidated.contains(name)
     }
 
     /// Reads whether a host shows icons, once the watcher has taken the item. A watcher that

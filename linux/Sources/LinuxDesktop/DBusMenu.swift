@@ -140,8 +140,18 @@ public struct DBusMenuLayout: Equatable, Sendable {
     public func changes(since old: DBusMenuLayout) -> Changes? {
         guard entries.map(\.id) == old.entries.map(\.id), entries.map(\.isSeparator) == old.entries.map(\.isSeparator)
         else { return nil }
+        return changesToKept(since: old)
+    }
+
+    /// What changed from `old` in the entries both menus have, by their IDs, as
+    /// `ItemsPropertiesUpdated` says it, whether or not other entries came or went. GNOME's
+    /// AppIndicator extension reads only the kinds of the entries it has again after
+    /// `LayoutUpdated`, and Plasma only the properties an entry has, not those that went back to
+    /// their defaults, so these go first, as their own signal.
+    public func changesToKept(since old: DBusMenuLayout) -> Changes {
         var changes = Changes(updated: [], removed: [])
-        for (new, before) in zip(entries, old.entries) where new != before {
+        for new in entries {
+            guard let before = old.entries.first(where: { $0.id == new.id }), new != before else { continue }
             let properties = new.properties
             let previous = before.properties
             let updated = properties.filter { previous[$0.key] != $0.value }
@@ -195,8 +205,9 @@ public struct RateLimit: Equatable, Sendable {
 /// libdbusmenu serves menus, and Plasma, GNOME's AppIndicator extension and Cinnamon read them.
 /// Its methods honour the ids, names and depth asked for; `Event` and `EventGroup` are taken
 /// alike, as Cinnamon sends the second. A change to the menu goes out as
-/// `ItemsPropertiesUpdated`, or as `LayoutUpdated` when its entries change, at most once a
-/// second, so a burst of traffic can't flood the bus.
+/// `ItemsPropertiesUpdated`, and as `LayoutUpdated` when its entries change, at once, or at most
+/// once a second for those that can come in a burst, such as the traffic's, so it can't flood the
+/// bus.
 @MainActor
 public final class DBusMenu {
     public static let path = "/MenuBar"
@@ -265,6 +276,8 @@ public final class DBusMenu {
     /// The layout's revision, which goes up as its entries change.
     public private(set) var revision: UInt32 = 1
     private var limit = RateLimit(seconds: 1)
+    /// What tells the panels once the second has passed, while a change waits.
+    private var waiting: Task<Void, Never>?
     private var registrations: [UInt32] = []
     /// Each signal sent, by its name, for the self-check.
     public private(set) var signalsSent: [String] = []
@@ -295,44 +308,61 @@ public final class DBusMenu {
 
     /// Takes the menu off the bus. A signal that waited doesn't go.
     public func unregister() {
+        waiting?.cancel()
+        waiting = nil
         busUnregister(registrations, on: connection)
         registrations = []
     }
 
-    /// Changes the menu, and tells the panels, now or once a second has passed since they last
-    /// heard.
-    public func update(_ new: DBusMenuLayout) {
+    /// Changes the menu, and tells the panels, `atOnce`, as a panel open on the menu should show
+    /// what you chose there, or else now or once a second has passed since they last heard, as for
+    /// the traffic, which changes with each request.
+    public func update(_ new: DBusMenuLayout, atOnce: Bool = false) {
         guard new != layout else { return }
         if new.changes(since: layout) == nil {
             revision += 1
         }
         layout = new
-        guard isRegistered, let wait = limit.changed(at: Self.now()) else { return }
+        guard isRegistered else { return }
+        guard !atOnce else {
+            tell()
+            return
+        }
+        guard let wait = limit.changed(at: Self.now()) else { return }
         guard wait > 0 else {
             tell()
             return
         }
-        Task { [weak self] in
+        waiting = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(Int(wait * 1000)))
+            guard !Task.isCancelled else { return }
             self?.tell()
         }
     }
 
-    /// Tells the panels what changed since they last heard: the properties, or else that the
-    /// entries changed, so they read the layout again.
+    /// Tells the panels what changed since they last heard: the properties of the entries they
+    /// know, then, if the entries changed, that they should read the layout again. A change that
+    /// waited goes with it.
     private func tell() {
+        waiting?.cancel()
+        waiting = nil
         limit.sent(at: Self.now())
         guard isRegistered else { return }
         let before = told
         told = layout
-        guard let changes = layout.changes(since: before) else {
+        let changes = layout.changesToKept(since: before)
+        if !changes.isEmpty {
+            sendChanges(changes)
+        }
+        if layout.changes(since: before) == nil {
             busEmit(
                 "LayoutUpdated", of: Self.interface, from: Self.path,
                 with: variantTuple([g_variant_new_uint32(revision), g_variant_new_int32(0)]), on: connection)
             signalsSent.append("LayoutUpdated")
-            return
         }
-        guard !changes.isEmpty else { return }
+    }
+
+    private func sendChanges(_ changes: DBusMenuLayout.Changes) {
         let updated = changes.updated.map { Self.group($0) }
         let removed = changes.removed.map { removed in
             variantTuple([
