@@ -267,6 +267,48 @@ import Testing
         }
     }
 
+    /// As above, with the clock 3.5 hours ahead until it's put back a minute after opening, as on
+    /// a computer whose clock keeps local time in a zone 3.5 hours ahead of UTC, and every check
+    /// after the first failing, as offline: the check saved while it was ahead is forgotten as
+    /// soon as Reqly sees the clock put back, so the failed checks go on coming an hour apart past
+    /// the time saved, rather than stop once the clock passes it, until a day after it.
+    @Test func forgetsACheckSavedAheadWhileLaterChecksFail() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let list = folder.appending(path: "Packages")
+        try Data("Package: reqly\nVersion: 1.0.0-1\n".utf8).write(to: list)
+        let (updates, store) = try checker(in: folder)
+        let ahead: TimeInterval = 12_600
+        let putBack: TimeInterval = 60
+        var waited: TimeInterval = 0
+        let real = Date(timeIntervalSince1970: 1_800_000_000)
+        updates.now = { real + waited + (waited < putBack ? ahead : 0) }
+        updates.start(waits: false)
+        var checks: [TimeInterval] = []
+        while waited < 2 * 86_400 {
+            let wait = try #require(updates.dueIn())
+            if waited >= putBack {
+                let saved = store.settings.lastCheckedForUpdates
+                #expect(saved == nil, "at \(waited) s, with the clock put back, it kept \(String(describing: saved))")
+            }
+            if wait > 0 {
+                waited += wait
+                continue
+            }
+            #expect(await updates.checkIfDue())
+            checks.append(waited)
+            if checks.count == 1 {
+                #expect(store.settings.lastCheckedForUpdates == real + 30 + ahead && updates.status == .upToDate)
+                try FileManager.default.removeItem(at: list)
+            }
+        }
+        let gaps = zip(checks.dropFirst(), checks).map { $0 - $1 }
+        #expect(checks.first == 30 && updates.status == .unreachable)
+        #expect(
+            gaps.allSatisfy { $0 <= 3_630 } && (checks.last ?? 0) > ahead + 30,
+            "with the checks after the first failing, checks at \(checks)")
+    }
+
     /// A newer version apt installs under this copy while a check waits for its answer: dpkg's
     /// record is read again once the answer comes, so the version is never said, by a notification
     /// or as available, nor offered with an apt upgrade that would do nothing: it's installed.
