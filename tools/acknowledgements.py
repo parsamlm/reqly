@@ -310,11 +310,15 @@ ICU = "76.1"
 
 
 LLVM_EXCEPTIONS = "LLVM's exceptions to the Apache License 2.0"
+# uuid.c's license is the BSD 3-Clause License in words of its own, so Linux's copyright file gives it a name
+# and a paragraph of its own, apart from BSD-3-clause, which has the usual words, from ICU's parts.
+UUID_BSD = "BSD-3-clause-uuid"
 # The parts of a text that holds other projects' licenses, as swift-foundation's NOTICE.txt and ICU's
 # LICENSE do, for Linux's copyright file, which names each license they're under. A part starts after a
 # line of dashes, and is the one `part` matches. Its licenses, or None for one whose code isn't in the
 # runtime Reqly carries, with `left_out` naming that code; and with `text`, where in it a
-# license's own text starts and ends, for that license's paragraph. A part no spec matches stops the
+# license's own text starts and ends, for that license's paragraph, with `plain` when its lines aren't
+# quoted as comments, so they're kept as they are, bullets and all. A part no spec matches stops the
 # script, so that a person checks what it covers, and so does one without its licenses' words.
 FOUNDATION_NOTICE_PARTS = [
     {"part": r"derivation of Fabian Fett's 'Base64\.swift'", "licenses": [APACHE]},
@@ -352,7 +356,12 @@ ICU_LICENSE_PARTS = [
         "licenses": [PUBLIC_DOMAIN],
         "text": (PUBLIC_DOMAIN, r"^ICU uses the public domain data", r"Database section 7\.$"),
     },
-    {"part": r"^Google double-conversion$", "licenses": [BSD]},
+    {
+        "part": r"^Google double-conversion$",
+        "licenses": [BSD],
+        "text": (BSD, r"^Redistribution and use in source and binary forms", r"SUCH DAMAGE\.$"),
+        "plain": True,
+    },
     {
         "part": r"^JSON parsing library \(nlohmann/json\)$",
         "licenses": None,
@@ -409,6 +418,7 @@ def swift_runtime(version, about):
                 f"swift-{version}-RELEASE/Sources/CoreFoundation/uuid.c, uncommented, without its"
                 " %Begin-Header% and %End-Header% lines",
                 "license": BSD,
+                "dep5": UUID_BSD,
             },
             {
                 "title": LLVM_EXCEPTIONS,
@@ -434,6 +444,17 @@ ICU_RUNTIME = {
             "parts": ICU_LICENSE_PARTS,
         }
     ],
+    # For Linux's copyright file, whose paragraph for lib_FoundationICU.a comes after Swift's: that file also
+    # has swift-foundation-icu's own code, such as Apple's ualoc.cpp, and icu_packaged_data.cpp, which holds
+    # ICU's data, under swift-foundation-icu's LICENSE.md, Swift's license. The list has them in Swift's entry.
+    "also": {
+        "license": APACHE_RLE,
+        "holders": ["Apple Inc. and the Swift project authors"],
+        "comment": "Swift's Foundation carries ICU in lib_FoundationICU.a, built from swift-foundation-icu. That"
+        " file also has swift-foundation-icu's own code, such as Apple's additions to ICU and the file that"
+        " holds ICU's data, which is under Swift's license, the Apache License 2.0 with the Runtime Library"
+        " Exception.",
+    },
 }
 # Each runtime's license and notices, saved in tools/licenses, and where they come from.
 RUNTIMES = [
@@ -522,9 +543,10 @@ def uncomment(line):
     return re.sub(r"\s*\*/\s*$", "", line).rstrip()
 
 
-def cut(text, start, end, origin):
-    """The lines of `text` from the one matching `start` to the next one matching `end`, uncommented."""
-    lines = [uncomment(line) for line in text.split("\n")]
+def cut(text, start, end, origin, plain=False):
+    """The lines of `text` from the one matching `start` to the next one matching `end`, uncommented, or with
+    `plain`, as they are."""
+    lines = text.split("\n") if plain else [uncomment(line) for line in text.split("\n")]
     first = next((i for i, line in enumerate(lines) if re.search(start, line)), None)
     if first is None:
         raise Problem(f"{origin} has no line matching {start!r}. Check what it copies now.")
@@ -1245,6 +1267,7 @@ RUNTIME_EXCEPTION = (r"^As an exception, if you use this Software", r"4\(d\) of 
 # the license's own paragraph has them, as well as the notice.
 DEP5_LICENSE_CUTS = {
     "BSD-3-clause": (r"^Redistribution and use in source and binary forms", r"^DAMAGE\.$"),
+    UUID_BSD: (r"^Redistribution and use in source and binary forms", r"^DAMAGE\.$"),
     "Brian-Gladman-3-Clause": (r"^LICENSE TERMS$", r"fitness for purpose\.$"),
 }
 # The notices whose text is a license paragraph of its own, so it's there once. LLVM's exceptions follow the
@@ -1273,6 +1296,7 @@ DEP5_LICENSE_ORDER = [
     DEP5_NAMES[APACHE_LLVM],
     "BSD-2-clause",
     "BSD-3-clause",
+    UUID_BSD,
     "Brian-Gladman-3-Clause",
     "CC0-1.0",
     "ICU",
@@ -1338,7 +1362,7 @@ def license_of_notice(package, spec, notice):
     parts = spec.get("copied", []) + spec.get("missing", []) + texts
     part = next((part for part in parts if part["title"] == title), None)
     if part:
-        return [DEP5_NAMES[part["license"]]]
+        return [part.get("dep5", DEP5_NAMES[part["license"]])]
     if title == "BoringSSL":
         return [DEP5_NAMES[kind] for kind, introduction in BORINGSSL_INTRODUCTIONS.items() if introduction in text]
     if title == "BoringSSL's LICENSE":
@@ -1438,7 +1462,7 @@ def copyright_file(packages):
                 if "text" in part:
                     license, start, end = part["text"]
                     origin = f"{package['name']}'s {notice['title']}"
-                    text = textwrap.dedent(cut(piece, start, end, origin))
+                    text = textwrap.dedent(cut(piece, start, end, origin, part.get("plain", False)))
                     licenses.setdefault(DEP5_NAMES[license], []).append(text)
                 if part["licenses"] is None:
                     left_out.append(part["left_out"])
@@ -1457,6 +1481,11 @@ def copyright_file(packages):
             if notice["title"] == "BoringSSL" and BORINGSSL_INTRODUCTIONS["isc"] in notice["text"]:
                 origin = f"{package['name']}'s BoringSSL notice"
                 licenses.setdefault("ISC", []).append(cut(notice["text"], *BORINGSSL_LICENSES["isc"], origin))
+        # A license and holders the file Reqly carries has besides its texts', as lib_FoundationICU.a has.
+        also = spec.get("also", {})
+        if also and DEP5_NAMES[also["license"]] not in names:
+            names.append(DEP5_NAMES[also["license"]])
+        holders += [line for line in also.get("holders", []) if line not in holders]
         if not holders:
             raise Problem(f"{package['name']}'s texts name no one who holds its copyright. Add its holders.")
         where = DEP5_FILES.get(package["name"], f"linux/.build/checkouts/{package['name']}/*")
@@ -1467,6 +1496,8 @@ def copyright_file(packages):
         else:
             carried = "resolved with SwiftNIO, but not linked into usr/lib/reqly/reqly"
         about = prose(f"{package['name']} {package['version']}, from {package['url']}, {carried}.")
+        if "comment" in also:
+            about += "\n\n" + prose(also["comment"])
         if left_out:
             code = ", ".join(left_out[:-1]) + " and " + left_out[-1] if len(left_out) > 1 else left_out[0]
             about += "\n\n" + prose(

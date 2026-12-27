@@ -1025,7 +1025,7 @@ Copyright: Apple Inc. and the Swift project authors
  Copyright (c) 2015-2016, Wojciech Muła, Alfred Klomp, Daniel Lemire
  Copyright (c) 2016 Nick Galbreath
  Copyright (c) 2004 Apple Computer, Inc. All rights reserved.
-License: Apache-2.0 with Swift exception and Apache-2.0 and BSD-2-clause and Expat and BSD-3-clause and Apache-2.0 with LLVM exception
+License: Apache-2.0 with Swift exception and Apache-2.0 and BSD-2-clause and Expat and BSD-3-clause-uuid and Apache-2.0 with LLVM exception
 Comment: Swift 6.4.1, from https://www.swift.org, linked into usr/lib/reqly/reqly, with its backtracer as
  usr/lib/reqly/swift-backtrace.
  .
@@ -1360,8 +1360,14 @@ Copyright: Copyright © 2016-2024 Unicode, Inc.
  Copyright (c) 2014 International Business Machines Corporation and others. All Rights Reserved.
  Copyright (c) 2013, LeRoy Benjamin Sharon
  Copyright 2006-2011, the V8 project authors. All rights reserved.
-License: Unicode-3.0 and ICU and BSD-3-clause and NAIST-2003 and BSD-2-clause and public-domain
+ Apple Inc. and the Swift project authors
+License: Unicode-3.0 and ICU and BSD-3-clause and NAIST-2003 and BSD-2-clause and public-domain and Apache-2.0 with Swift exception
 Comment: ICU 76.1, from https://icu.unicode.org, linked into usr/lib/reqly/reqly.
+ .
+ Swift's Foundation carries ICU in lib_FoundationICU.a, built from swift-foundation-icu. That file
+ also has swift-foundation-icu's own code, such as Apple's additions to ICU and the file that holds
+ ICU's data, which is under Swift's license, the Apache License 2.0 with the Runtime Library
+ Exception.
  .
  Its texts below also have the licenses of code that isn't in ICU as Reqly carries it:
  nlohmann/json, aclocal.m4, config.guess and install-sh.
@@ -1987,6 +1993,33 @@ License: BSD-2-clause
  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 License: BSD-3-clause
+ Redistribution and use in source and binary forms, with or without
+ modification, are permitted provided that the following conditions are
+ met:
+ .
+     * Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+     * Redistributions in binary form must reproduce the above
+       copyright notice, this list of conditions and the following
+       disclaimer in the documentation and/or other materials provided
+       with the distribution.
+     * Neither the name of Google Inc. nor the names of its
+       contributors may be used to endorse or promote products derived
+       from this software without specific prior written permission.
+ .
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+ A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+ OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+ SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+ LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+License: BSD-3-clause-uuid
  Redistribution and use in source and binary forms, with or without
  modification, are permitted provided that the following conditions
  are met:

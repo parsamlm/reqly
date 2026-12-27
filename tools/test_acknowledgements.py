@@ -1,10 +1,11 @@
 """Tests of tools/acknowledgements.py: its check of a package's sources for Linux's list, check_grants(), which
 stops at a file with a license of its own or someone else's copyright, unless the list has it; how it finds
-the licenses of the parts of Swift's and ICU's texts for Linux's copyright file; which app has which copied
-code; and the libraries Linux's list names from your system:
+the licenses of the parts of Swift's and ICU's texts for Linux's copyright file, and what that file says of ICU
+and the BSD licenses; which app has which copied code; and the libraries Linux's list names from your system:
 
     python3 tools/test_acknowledgements.py
 """
+import itertools
 import os
 import shutil
 import sys
@@ -161,7 +162,7 @@ class LicensePartsTests(unittest.TestCase):
                 "Apache-2.0",
                 "BSD-2-clause",
                 "Expat",
-                "BSD-3-clause",
+                "BSD-3-clause-uuid",
                 "Apache-2.0 with LLVM exception",
             ],
         )
@@ -201,6 +202,44 @@ class LicensePartsTests(unittest.TestCase):
         end = words.index("Google double-conversion")
         with self.assertRaises(acknowledgements.Problem):
             acknowledgements.license_parts(words[:start] + words[end:], text["parts"], "ICU's LICENSE")
+
+
+class CopyrightFileTests(unittest.TestCase):
+    """Linux's copyright file, as the writer makes it from the runtimes and QuickJS-ng, whose texts are in the
+    repository, with the paragraphs found by their first lines."""
+
+    @classmethod
+    def setUpClass(cls):
+        packages = acknowledgements.runtimes(acknowledgements.LINUX_RUNTIMES, [], True) + [acknowledgements.quickjs()]
+        written = acknowledgements.copyright_file(packages)
+        cls.paragraphs = {paragraph.split("\n")[0]: paragraph for paragraph in written.split("\n\n")}
+
+    def field(self, paragraph, name):
+        """A field's value, its lines after the first without the space they start with."""
+        lines = self.paragraphs[paragraph].split("\n")
+        first = next(i for i, line in enumerate(lines) if line.startswith(f"{name}: "))
+        rest = [line[1:] for line in itertools.takewhile(lambda line: line.startswith(" "), lines[first + 1 :])]
+        return "\n".join([lines[first][len(name) + 2 :]] + rest)
+
+    def test_icus_paragraph_has_swift_foundation_icus_own_code(self):
+        """lib_FoundationICU.a's paragraph, which a file matches rather than Swift's, names Swift's license and
+        Apple, for the code swift-foundation-icu adds to ICU."""
+        icu = "Files: usr/lib/swift_static/linux/lib_FoundationICU.a"
+        self.assertIn("Apache-2.0 with Swift exception", self.field(icu, "License").split(" and "))
+        self.assertIn("Apple Inc. and the Swift project authors", self.field(icu, "Copyright").split("\n"))
+        self.assertIn("swift-foundation-icu's own code", " ".join(self.field(icu, "Comment").split()))
+
+    def test_each_bsd_license_has_its_own_words(self):
+        """BSD-3-clause, which ICU's parts are under, has the usual words, and uuid.c's own words have a name of
+        their own, which only Swift's paragraph gives."""
+        usual = " ".join(self.field("License: BSD-3-clause", "License").split())
+        uuid = " ".join(self.field(f"License: {acknowledgements.UUID_BSD}", "License").split())
+        self.assertIn("Neither the name of Google Inc. nor the names of its contributors", usual)
+        self.assertNotIn("entire permission notice", usual)
+        self.assertIn("the entire permission notice in its entirety", uuid)
+        swift = next(line for line in self.paragraphs if line.startswith("Files: usr/lib/swift_static/*"))
+        self.assertIn(acknowledgements.UUID_BSD, self.field(swift, "License").split(" and "))
+        self.assertNotIn("BSD-3-clause", self.field(swift, "License").split(" and "))
 
 
 class AppsTests(unittest.TestCase):
