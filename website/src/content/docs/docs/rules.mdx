@@ -56,10 +56,6 @@ A rule matches a **Host**, a **Path** and a **Method**. Leave a field empty to m
 
 Rules match the request as the app sent it. They act on requests you [send from Reqly](/docs/sending/) too. Of an encrypted connection, which Reqly doesn't decrypt, only the host is known, so only a Block rule for any path acts on it.
 
-:::note
-A 205 has no body, so a 205 a rule gives, or you give at a breakpoint, goes without one, from the versions after Reqly 1.0.1 for Mac and Reqly for Windows 1.0.0-beta.2, and in Reqly for Linux. A server's own 205 goes on as it came.
-:::
-
 ## Breakpoints
 
 A breakpoint pauses a matching request, its response, or both, so you can change it before it goes on. Turn breakpoints on from the toolbar, or with **Rules › Breakpoints** (⇧⌘B on the Mac, Ctrl+Shift+B on Windows).
@@ -85,6 +81,10 @@ When something pauses, Reqly's taskbar button flashes. If you closed Reqly's win
 </Tabs>
 
 A pause lasts until you decide. Reqly lays out JSON bodies for editing, and sets Content-Length from the body.
+
+:::note
+A 205 has no body, so a response you give a 205 at a breakpoint goes without one, from the versions after Reqly 1.0.1 for Mac and Reqly for Windows 1.0.0-beta.2, and in Reqly for Linux. One the server sent with a 205 keeps its body.
+:::
 
 ## Map Local
 
@@ -134,6 +134,10 @@ Replacing body text replaces every match, and matches case exactly.
 ## Block
 
 Stops matching requests, so the server never sees them: **With a status** (403 to begin with), or **By closing the connection, as a failing network would**. For a host Reqly doesn't decrypt, a Block rule for any path blocks the whole host.
+
+:::note
+A 205 has no body, so a 205 a Block, Map Local or Rewrite rule gives goes without one, from the versions after Reqly 1.0.1 for Mac and Reqly for Windows 1.0.0-beta.2, and in Reqly for Linux. A server's own 205 keeps its body.
+:::
 
 ## Scripts
 
