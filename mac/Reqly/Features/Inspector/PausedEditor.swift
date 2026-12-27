@@ -117,8 +117,9 @@ struct PausedDraft {
             problem = nil
             return .request(edited, body: editedBody)
         case .response(let response, _):
-            guard let code = Int(status.trimmingCharacters(in: .whitespaces)), (100...599).contains(code) else {
-                problem = "Enter a status from 100 to 599."
+            // A 1xx can't end a response: it's an interim one, which the final one follows.
+            guard let code = Int(status.trimmingCharacters(in: .whitespaces)), (200...599).contains(code) else {
+                problem = "Enter a status from 200 to 599."
                 return nil
             }
             var edited = response

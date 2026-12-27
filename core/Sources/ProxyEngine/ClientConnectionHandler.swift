@@ -661,6 +661,11 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         engine.emit(.requestEnd(exchange, at: Date()))
         switch block {
         case .status(let code):
+            if let refused = RuleActions.refusing(code, of: rule) {
+                engine.emit(.ruleApplied(exchange, refused.applied))
+                respond(.internalServerError, refused.note, context: context, close: true, recordingAs: exchange)
+                return
+            }
             engine.emit(
                 .ruleApplied(exchange, AppliedRule(name: rule.name, kind: .block, detail: "Answered with \(code).")))
             let note = "Reqly blocked this connection with the rule “\(rule.name)”."

@@ -189,7 +189,7 @@ final class RuleEditor {
     }
 
     private static func statusRow(_ title: String = "Status") -> Widget {
-        let row = spinRow(100, 599, step: 1)
+        let row = spinRow(200, 599, step: 1)
         adw_preferences_row_set_title(cast(row), title)
         adw_spin_row_set_numeric(cast(row), 1)
         nameNumberField(of: row)

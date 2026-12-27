@@ -81,7 +81,7 @@ public struct PausedEdit: Sendable {
         public var message: String {
             switch self {
             case .url: "Enter a URL that starts with http:// or https://."
-            case .status: "Enter a status from 100 to 599."
+            case .status: RuleDraft.statusProblem
             }
         }
     }
@@ -129,7 +129,7 @@ public struct PausedEdit: Sendable {
             edited.headers = fields
             return .request(edited, body: editedBody)
         case .response(let response, _):
-            guard let code = Int(status.trimmingCharacters(in: .whitespaces)), (100...599).contains(code) else {
+            guard let code = Int(status.trimmingCharacters(in: .whitespaces)), RuleDraft.statuses.contains(code) else {
                 throw .status
             }
             var edited = response

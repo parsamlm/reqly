@@ -41,8 +41,13 @@ import Testing
         #expect(throws: PausedEdit.Problem.url) { try edit.edited() }
         let head = ResponseHead(status: 200, reason: "OK")
         var response = PausedEdit(.response(head, body: Data()), breakpoint: "Reports")
-        response.status = "600"
-        #expect(throws: PausedEdit.Problem.status) { try response.edited() }
-        #expect(PausedEdit.Problem.status.message == "Enter a status from 100 to 599.")
+        // A 1xx can't end a response, and 600 and up aren't statuses.
+        for status in ["600", "100", "101", "199"] {
+            response.status = status
+            #expect(throws: PausedEdit.Problem.status) { try response.edited() }
+        }
+        #expect(PausedEdit.Problem.status.message == "Enter a status from 200 to 599.")
+        response.status = "204"
+        #expect(throws: Never.self) { try response.edited() }
     }
 }

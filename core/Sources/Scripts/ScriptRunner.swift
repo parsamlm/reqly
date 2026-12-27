@@ -234,7 +234,9 @@ public final class ScriptRunner: Sendable {
 
     private static func response(_ object: [String: Any], original: ScriptResponse?) -> ScriptResponse {
         var response = original ?? ScriptResponse(status: 200, reason: "", headers: Headers(), body: Data())
-        if let status = object["status"] as? Int, (100...999).contains(status) {
+        // A 1xx can't end a response, as it's an interim one, so a script's is left out, as a number that isn't a
+        // status is: the response keeps its own, and an answer gets 200.
+        if let status = object["status"] as? Int, (200...999).contains(status) {
             response.status = status
         }
         response.reason = object["reason"] as? String ?? response.reason
