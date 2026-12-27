@@ -867,9 +867,24 @@ import Testing
             case .serverEndsItsBodyByClosing: [.replaceBody(.response, find: "zzz", replace: "zzz")]
             }
         }
+
+        /// The ways tested on this system. Windows takes all of a send into its own buffer, however large,
+        /// while the socket has no more waiting there than its send buffer's size, as Microsoft's KB 214397
+        /// says. So there, Reqly's one write of the held request goes at once, and Reqly never stops reading
+        /// from the app. The app's next request then goes over the connection the server keeps after its
+        /// response, but never reads from again, and fails as the server closes it, as it does on the Mac and
+        /// Linux with a request small enough for their buffers. The other ways close that connection before
+        /// the next request, so on Windows they check only that the next request gets its answer.
+        static var onThisSystem: [Self] {
+            #if os(Windows)
+                allCases.filter { $0 != .serverCloses && $0 != .serverHalfCloses }
+            #else
+                allCases
+            #endif
+        }
     }
 
-    @Test(arguments: DoneWithASlowServer.allCases)
+    @Test(arguments: DoneWithASlowServer.onThisSystem)
     func readsTheAppsNextRequestOnceDoneWithAServerThatWasSlowToTakeTheLastOne(_ way: DoneWithASlowServer)
         async throws
     {
@@ -885,7 +900,7 @@ import Testing
             harness.proxy.setRules(
                 rules(Rule(name: "Held", match: RequestMatch(path: "/upload"), action: .rewrite(steps))))
             let origin = "http://127.0.0.1:\(server.port)"
-            // More than the system's buffers on the way to the server hold.
+            // More than the Mac's and Linux's buffers on the way to the server hold: see `onThisSystem`.
             let size = 24 << 20
             let got = try await withCollectingConnection(port: harness.proxyPort) { app in
                 try await app.send(proxyRequest("POST", origin, "/upload", headers: "Content-Length: \(size)\r\n"))
