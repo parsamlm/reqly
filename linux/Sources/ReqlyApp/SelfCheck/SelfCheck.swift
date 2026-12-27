@@ -36,13 +36,13 @@ final class SelfCheck {
     /// open-files, composer and resend (opening, saving and sending); breakpoints, rules and
     /// slow-network; scripts; connections and protobuf; devices and emulators; messages, welcome
     /// and frame. Step 6's Your Android App…, android-app, follows the emulators', build, the
-    /// names and folders of the build this is, the window's, and tray, the notification area's
-    /// icon, the frame's.
+    /// names and folders of the build this is, the window's, tray, the notification area's icon,
+    /// the frame's, and updates, the update check, the tray's.
     static var parts: [Part] {
         windowParts + buildParts + captureParts + httpsParts + findParts + toolParts + trafficParts + detailsParts
             + bodyParts + inspectParts + filesParts + composerParts + resendParts + breakpointsParts + rulesParts
             + scriptsParts + slowNetworkParts + connectionsParts + protobufParts + devicesParts + emulatorsParts
-            + androidAppParts + messagesParts + welcomeParts + frameParts + trayParts + openFilesParts
+            + androidAppParts + messagesParts + welcomeParts + frameParts + trayParts + updatesParts + openFilesParts
     }
 
     /// Parts that run only when `--smoke-parts` names them, never in the whole self-check.
