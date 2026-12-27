@@ -394,6 +394,15 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
     }
 
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
+        if Self.comesAfterTheLastRequest(error) {
+            // The app sent more behind a request it said was its last, which isn't HTTP Reqly reads, as nothing after
+            // the last request on a connection is. Reqly answers the requests up to that one, as a server would, and
+            // leaves out the rest: the connection closes once the last response has gone, as for any last request.
+            if case .idle = state, queued.isEmpty {
+                closeConnection(context: context)
+            }
+            return
+        }
         // A request Reqly can't read gets an answer that says so only when Reqly waits for the next one, with none
         // waiting. Otherwise the connection only closes, as it does on any other error: in the middle of a request,
         // while a response goes on, or with requests that wait, which Reqly takes once it's done with the read a
@@ -404,6 +413,17 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
             respond(.badRequest, "Reqly couldn't read this request.", context: context, close: true)
         } else {
             closeConnection(context: context)
+        }
+    }
+
+    /// Whether `error` says the app sent more behind a request that said it was the last on the connection, with
+    /// Connection: close or as HTTP/1.0, which NIO's decoder reads no more of, in the read the request came in or a
+    /// later one.
+    private static func comesAfterTheLastRequest(_ error: any Error) -> Bool {
+        switch error {
+        case HTTPParserError.closedConnection: true
+        case ByteToMessageDecoderError.dataReceivedInErrorState(let first, _): comesAfterTheLastRequest(first)
+        default: false
         }
     }
 

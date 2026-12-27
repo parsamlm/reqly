@@ -363,21 +363,46 @@ import Testing
         }
     }
 
-    @Test(arguments: [false, true]) func takesNothingAnAppSendsBehindItsLastRequest(decrypted: Bool) async throws {
-        // The app said its first request was its last, then sent more, which isn't HTTP Reqly reads, as nothing after
-        // the last request on a connection is: the connection only closes, as it does when the app sends something
-        // Reqly can't read while a response goes on.
+    /// How an app says which request is its last on the connection.
+    enum LastRequest: CaseIterable, Sendable {
+        /// It says Connection: close.
+        case close
+        /// It's HTTP/1.0, which closes unless it says otherwise.
+        case oldHTTP
+        /// It says Connection: close, and waits for the response to the one before it.
+        case behindOneThatWaits
+    }
+
+    @Test(arguments: [false, true], LastRequest.allCases)
+    func answersAnAppsLastRequestAndLeavesOutWhatComesBehindIt(decrypted: Bool, last: LastRequest) async throws {
+        // The app said a request was its last, then sent more, which isn't HTTP Reqly reads, as nothing after the last
+        // request on a connection is. Reqly answers the requests up to that one, as a server would, leaves out the
+        // rest, and closes the connection once the last response has gone.
         try await withWaitingApp(decrypted: decrypted) { app in
             let id = UUID().uuidString
-            try await app.connection.send(
-                app.request("GET", "/held?id=\(id)", headers: "Connection: close\r\n") + app.request("GET", "/hello"))
-            try await waitUntil { !app.connection.channel.isActive }
-            let first = await failedRecord(of: "/held?id=\(id)", in: app.log)
-            #expect(first.compactMap(\.failure) == [.appClosed()])
+            let closing = "Connection: close\r\n"
+            let requests =
+                switch last {
+                case .close: app.request("GET", "/held?id=\(id)", headers: closing)
+                case .oldHTTP: "GET \(app.origin ?? "")/held?id=\(id) HTTP/1.0\r\nHost: \(app.host)\r\n\r\n"
+                case .behindOneThatWaits:
+                    app.request("GET", "/held?id=\(id)") + app.request("GET", "/hello", headers: closing)
+                }
+            try await app.connection.send(requests + app.request("GET", "/hello?behind"))
+            try await waitUntil { heldResponseCount(id) == 1 || !app.connection.channel.isActive }
             try await Task.sleep(for: .milliseconds(200))
-            #expect(app.log.events.compactMap(\.requestHead).map(\.target) == ["/held?id=\(id)"])
-            #expect(app.connection.received.all.isEmpty)
+            #expect(app.connection.channel.isActive)
             releaseHeldResponses(1, of: id)
+            try await waitUntil { !app.connection.channel.isActive }
+            let got = app.connection.received.all.text
+            #expect(got.hasSuffix(last == .behindOneThatWaits ? "\r\n\r\nhello" : "\r\n\r\nheld"))
+            let targets = last == .behindOneThatWaits ? ["/held?id=\(id)", "/hello"] : ["/held?id=\(id)"]
+            _ = try? await app.log.wait(timeout: .seconds(5)) { $0.filter(\.isResponseEnd).count == targets.count }
+            try await Task.sleep(for: .milliseconds(200))
+            let events = app.log.events
+            #expect(events.compactMap(\.requestHead).map(\.target) == targets)
+            #expect(events.filter(\.isResponseEnd).count == targets.count)
+            #expect(events.compactMap(\.failure).isEmpty)
         }
     }
 
