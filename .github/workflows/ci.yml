@@ -689,9 +689,10 @@ jobs:
   # once they're on main, so this checks them here, with keys made and thrown away, stand-ins for
   # gh and ssh, and a local bare repository in place of reqly-apt (linux/scripts/check-release-scripts.sh):
   # release-version.sh against made-up lists of releases, each refusal and each pass, for a tag and
-  # a run by hand; release-draft.sh; and apt-publish.sh's steps, with the subkey's end, a release
-  # that's a draft or the latest, and the deploy, as one commit with no history. About half a
-  # minute, after the packages it uses.
+  # a run by hand; release-draft.sh, with the keyring's time against the release before's; and
+  # apt-publish.sh's steps, with the subkey's end, a release that's a draft or the latest, a suite's
+  # newest going back, and the deploy, as one commit with no history. About 40 seconds, after the
+  # packages it uses.
   linux-release-scripts:
     name: Linux release scripts on ${{ matrix.system.name }}
     strategy:
