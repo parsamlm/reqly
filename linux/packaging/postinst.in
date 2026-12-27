@@ -16,12 +16,15 @@
 # keyring, it notes that line in /var/lib/reqly/keyring, and it copies only when the carried
 # keyring is at least as new as the one it noted. So an upgrade always brings a newer key, and an
 # older package installed by hand never brings back a key or subkey that a newer keyring dropped or
-# revoked, as long as no two keyrings with other bytes have the same time, which apt-repository.sh
-# refuses. postinst reads the first line of each, the time in seconds since 1970, a space and the
-# sum, and ignores anything after the sum, on that line or after it. Computers keep the note an
-# older version wrote, and every Reqly package can be installed by hand later, so those two fields
-# stay as Reqly 1.0 writes them: a later version may add to the line, or add lines, but must still
-# start it with them. postinst can't count on gpg to read a keyring, so it goes by the note:
+# revoked, as long as each version whose keyring has other bytes than a lower version's carries a
+# newer one, which apt-repository.sh checks across every release. A keyring isn't newer when a
+# subkey, a user ID or a signature is only taken out of it, or when its revocation or new subkey is
+# made with a clock behind: so a subkey is revoked, never deleted. postinst reads the first line of
+# each, the time in seconds since 1970, a space and the sum, and ignores anything after the sum, on
+# that line or after it. Computers keep the note an older version wrote, and every Reqly package
+# can be installed by hand later, so those two fields stay as Reqly 1.0 writes them: a later
+# version may add to the line, or add lines, but must still start it with them. postinst can't
+# count on gpg to read a keyring, so it goes by the note:
 # - A key with the carried keyring's bytes is the carried keyring, so postinst notes it, if it
 #   hasn't: one it copied just before it stopped, or one put there by hand.
 # - A missing key is put back, unless the one noted is newer than the carried one: putting back

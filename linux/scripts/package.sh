@@ -17,12 +17,14 @@
 # future, as from a computer whose clock was ahead, is refused: it would keep every later one out.
 # A new subkey or a revocation raises the time only when it's newer than all the keyring had, so
 # make it on a computer whose clock is right: one made with a clock behind leaves the time as it
-# was, and an older package installed by hand would then bring the older keyring back, which
-# apt-repository.sh stops by refusing two packages whose keyrings have other bytes and the same
-# time. A subkey taken out of the keyring without a revocation doesn't raise it, so to stop apt
-# trusting one, revoke it, as compromised or with no reason: a keyring that revokes one as
-# superseded, no longer used or for another reason is refused, as Debian 13's apt still takes a
-# list that subkey signed if the list says it was signed before the revocation.
+# was, and an older package installed by hand would then bring the older keyring back. A subkey, a
+# user ID or a signature taken out of the keyring leaves the time as it was, with the same result,
+# or lowers it, and then an upgrade wouldn't even bring the keyring. apt-repository.sh stops both,
+# by refusing a package whose keyring has other bytes than a lower version's but isn't newer. So to
+# stop apt trusting a subkey, revoke it, never delete it, and revoke it as compromised or with no
+# reason: a keyring that revokes one as superseded, no longer used or for another reason is
+# refused, as Debian 13's apt still takes a list that subkey signed if the list says it was signed
+# before the revocation.
 # <out-dir> gets reqly_<version>_<arch>.deb, and beside it reqly_<version>_<arch>.debug, the
 # program's debug information, which the package leaves out: keep it to read crash reports from
 # this build, which name its build ID.

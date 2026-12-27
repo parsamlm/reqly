@@ -33,11 +33,16 @@
 # postinst would fail. An older version whose keyring won't do is left out of the indexes and the
 # pool, with a warning, so the tree doesn't serve it at all, and a suite's newest for an
 # architecture stops the run. So does a .deb whose pool file in --previous has other bytes, since
-# apt would then refuse it, and two .debs whose keyrings have other bytes but the same time, as
-# when the newer one's revocation or subkey was made on a computer whose clock was behind: postinst
-# copies a keyring as new as the one it noted, so either installed by hand over the other would
-# bring its keyring back, and trust again what the other revoked. With --github, build also asks gh
-# attestation verify for each .deb it takes: GitHub's attestation must say that the repository's
+# apt would then refuse it, and a .deb whose keyring has other bytes than a lower version's but
+# isn't newer, or the same time as another's: postinst copies a keyring only when it's at least as
+# new as the one it noted, so an upgrade from the lower version wouldn't bring it, or the lower
+# version installed by hand over it would bring its own back, and trust again what it revoked or
+# dropped. A keyring isn't newer when its revocation or subkey was made on a computer whose clock
+# was behind, or when a subkey, a user ID or a signature was taken out rather than revoked. That
+# counts every published release's .debs, not only the ones served, as each stays on its page, and
+# can be installed by hand. So build downloads them all, a release at a time, and reads those it
+# doesn't serve for their keyrings' times alone. With --github, build also asks gh attestation
+# verify for each .deb it serves: GitHub's attestation must say that the repository's
 # .github/workflows/linux-release.yml built it, for the release's tag, on one of GitHub's own
 # runners, or the run stops. So a release that anything else published, such as another workflow
 # with the repository's token, never gets signed. That needs GitHub's own gh, from
@@ -271,13 +276,16 @@ listReleases() {
     fi
 }
 
-# Chooses each suite's newest versions. Sets chosen, newest first, and suitesOf[tag].
+# Chooses each suite's newest versions. Sets chosen, newest first, and suitesOf[tag], and for
+# every release, rankOf[tag], its place by Debian version: 0 for the newest.
 chosen=()
-declare -A suitesOf=()
+declare -A suitesOf=() rankOf=()
 chooseReleases() {
-    local tag stable=0 beta=0
+    local tag stable=0 beta=0 rank=0
     while read -r tag; do
         [[ -n $tag ]] || continue
+        rankOf[$tag]=$rank
+        rank=$((rank + 1))
         local in=
         if ! isBeta "$tag" && ((stable < keep)); then
             in=stable
@@ -385,6 +393,7 @@ laterSubkeys() {
         $1 == "sub" && $3 ~ /s/ && $5 !~ /[re]/ && ($4 == "never" || $4 + 0 > ends + 0) { print $2 }'
 }
 day() { date -u -d "@$1" +%F; }
+moment() { date -u -d "@$1" '+%F %T'; }
 
 # The subkey that signs: in the keyring, able to sign, and not ending within 14 days, nor its main
 # key.
@@ -517,14 +526,16 @@ releaseFiles() {
     done < <(grep -v '^[[:space:]]*$' "$dir/SHA256SUMS" || true)
 }
 
-# Checks a release's files, and puts in the pool each .deb whose keyring will do. Adds a line to
-# debsOf for each .deb, its tag and its architecture, with what's wrong with its keyring in issueOf,
-# and soonOf, as checkCarried says, and its keyring's time and sum in stampOf, when its
-# reqly-archive-keyring.time has them, as postinst reads it: the first line's first two fields.
+# Checks a release's files, and when serve is true, puts in the pool each .deb whose keyring will
+# do. Adds a line to debsOf for each .deb, its tag and its architecture, with what's wrong with its
+# keyring in issueOf, and soonOf, as checkCarried says, and its keyring's time and sum in stampOf,
+# when its reqly-archive-keyring.time has them, as postinst reads it: the first line's first two
+# fields. A release that isn't served is read only for checkTimes: no attestation is asked for, and
+# its keyring needn't do.
 debsOf=()
 declare -A issueOf=() soonOf=() stampOf=()
 takeRelease() {
-    local tag=$1 dir=$2 version debian line hash name arch deb fields poolName prior names= issue soon stamp
+    local tag=$1 dir=$2 serve=$3 version debian line hash name arch deb fields poolName prior names= issue soon stamp
     version=$(appVersion "$tag")
     debian=$(debianVersion "$tag")
     [[ -f $dir/SHA256SUMS ]] || fail "The release $tag has no SHA256SUMS."
@@ -543,7 +554,7 @@ takeRelease() {
         [[ -f $deb ]] || fail "The release $tag has no $name."
         [[ $(sha256sum "$deb" | cut -d' ' -f1) == "$hash" ]] ||
             fail "The release $tag's $name doesn't match its SHA256SUMS."
-        [[ -z $github ]] || checkAttested "$tag" "$deb" "$name"
+        [[ -z $github ]] || ! $serve || checkAttested "$tag" "$deb" "$name"
         fields=$(dpkg-deb -f "$deb" Package 2>&1 && dpkg-deb -f "$deb" Version && dpkg-deb -f "$deb" Architecture) ||
             fail "$name isn't a .deb dpkg can read: $fields"
         [[ $fields == "reqly"$'\n'"$debian"$'\n'"$arch" ]] ||
@@ -551,15 +562,15 @@ takeRelease() {
                 "Architecture are: $(tr '\n' ' ' <<<"$fields")"
         poolName=reqly_${debian}_$arch.deb
         prior=${previous:+$previous/$pool/$poolName}
-        if [[ -n $prior && -e $prior ]] && ! cmp -s "$prior" "$deb"; then
+        if $serve && [[ -n $prior && -e $prior ]] && ! cmp -s "$prior" "$deb"; then
             fail "$poolName in $previous has other bytes than the release $tag's $name." \
                 "apt has its old sums, and would refuse it: a release's files mustn't change."
         fi
         # The keyring it carries, which postinst copies into place, and the time and sum beside it.
-        stamp=
+        stamp= issue= soon=
         if dpkg-deb --fsys-tarfile "$deb" | tar -xOf - ./usr/share/reqly/reqly-archive-keyring.pgp \
             >"$scratch/carried.pgp" 2>/dev/null; then
-            checkCarried "$scratch/carried.pgp"
+            ! $serve || checkCarried "$scratch/carried.pgp"
             stamp=$(dpkg-deb --fsys-tarfile "$deb" |
                 tar -xOf - ./usr/share/reqly/reqly-archive-keyring.time 2>/dev/null |
                 LC_ALL=C sed -n '1s/^\(0\|[1-9][0-9]\{0,11\}\) \([0-9a-f]\{64\}\)\( .*\)\{0,1\}$/\1 \2/p') || stamp=
@@ -575,7 +586,7 @@ takeRelease() {
         fi
         # writeIndexes leaves a .deb whose keyring won't do out of every Packages, so it stays out of
         # the pool too, where apt could still fetch it from the address an older Packages gives.
-        [[ -n $issue ]] || cp "$deb" "$tree/$pool/$poolName"
+        ! $serve || [[ -n $issue ]] || cp "$deb" "$tree/$pool/$poolName"
         debsOf+=("$tag $arch")
         issueOf["$tag $arch"]=$issue
         soonOf["$tag $arch"]=$soon
@@ -591,26 +602,48 @@ takeRelease() {
     fi
 }
 
-# Two .debs whose keyrings have other bytes but the same time, those left out too, since every
-# release stays on its page: postinst copies a keyring as new as the one it noted, so installing
-# either by hand over the other brings its keyring back, and trusts again what the other revoked.
+# A line of debsOf as the messages name it.
+debName() { printf 'reqly %s for %s' "$(debianVersion "${1% *}")" "${1#* }"; }
+
+# Two .debs whose keyrings have other bytes, where the higher version's isn't newer than the lower
+# one's, or the two have the same time, of every published release, served or not, since each stays
+# on its page. postinst copies a keyring only when it's at least as new as the one it noted. So an
+# upgrade from the lower version wouldn't bring the higher one's keyring, or the lower version
+# installed by hand over the higher one would bring its own back, and trust again what the higher
+# one revoked or dropped. A version's two architectures only mustn't have the same time.
 checkTimes() {
-    local entry time sum other
-    local -A whose=()
+    local entry i j newer older newTime oldTime
+    local stamped=()
     for entry in "${debsOf[@]+"${debsOf[@]}"}"; do
-        [[ -n ${stampOf[$entry]} ]] || continue
-        read -r time sum <<<"${stampOf[$entry]}"
-        other=${whose[$time]:-}
-        if [[ -z $other ]]; then
-            whose[$time]=$entry
-        elif [[ ${stampOf[$other]#* } != "$sum" ]]; then
-            fail "reqly $(debianVersion "${other% *}") for ${other#* } and reqly $(debianVersion "${entry% *}") for" \
-                "${entry#* } carry keyrings with other bytes but the same time, $(date -u -d "@$time" '+%F %T'):" \
-                "postinst copies a keyring as new as the one it noted, so either installed by hand over the" \
-                "other would bring its keyring back. Make the newer version's keyring again, with its revocation" \
-                "or subkey made on a computer whose clock is right, so it's newer than all the other keyring had," \
-                "make the release that carries it now a draft, and release again with the new keyring."
-        fi
+        [[ -z ${stampOf[$entry]} ]] || stamped+=("$entry")
+    done
+    for ((i = 0; i < ${#stamped[@]}; i++)); do
+        for ((j = i + 1; j < ${#stamped[@]}; j++)); do
+            newer=${stamped[i]} older=${stamped[j]}
+            [[ ${stampOf[$newer]#* } != "${stampOf[$older]#* }" ]] || continue
+            if ((${rankOf[${newer% *}]} > ${rankOf[${older% *}]})); then
+                newer=${stamped[j]} older=${stamped[i]}
+            fi
+            newTime=${stampOf[$newer]%% *} oldTime=${stampOf[$older]%% *}
+            if ((newTime == oldTime)); then
+                fail "$(debName "$newer") and $(debName "$older") carry keyrings with other bytes but the same" \
+                    "time, $(moment "$newTime"): postinst copies a keyring as new as the one it noted, so either" \
+                    "installed by hand over the other would bring its keyring back. Make the newer version's keyring" \
+                    "again, with its revocation or subkey made on a computer whose clock is right, so it's newer than" \
+                    "all the other keyring had, make the release that carries it now a draft, and release again with" \
+                    "the new keyring."
+            elif [[ ${newer% *} != "${older% *}" ]] && ((newTime < oldTime)); then
+                fail "$(debName "$newer") carries a keyring with other bytes than $(debName "$older"), a lower" \
+                    "version, but older: its time is $(moment "$newTime"), and the other's $(moment "$oldTime")." \
+                    "postinst copies a keyring only when it's at least as new as the one it noted, so an upgrade from" \
+                    "the lower version wouldn't bring it, and the lower version installed by hand over it would bring" \
+                    "its own back. A keyring gets older when a subkey, a user ID or a signature is taken out of it." \
+                    "Make the higher version's keyring again: take a subkey out by revoking it, as compromised or" \
+                    "with no reason, never by deleting it, and if only signatures went, add one made now, such as a" \
+                    "user ID, so it's newer than all the other keyring had. Then make the release that carries it now" \
+                    "a draft, and release again with the new keyring."
+            fi
+        done
     done
 }
 
@@ -926,7 +959,14 @@ case $command in
         mkdir -p "$tree/$pool"
         for tag in "${chosen[@]+"${chosen[@]}"}"; do
             releaseFiles "$tag"
-            takeRelease "$tag" "$dir"
+            takeRelease "$tag" "$dir" true
+        done
+        # And every other release, for checkTimes alone. Its files go once read.
+        for tag in "${tags[@]+"${tags[@]}"}"; do
+            [[ -z ${suitesOf[$tag]:-} ]] || continue
+            releaseFiles "$tag"
+            takeRelease "$tag" "$dir" false
+            [[ -n $folder ]] || rm -rf "$dir"
         done
         checkTimes
         writeIndexes

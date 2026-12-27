@@ -5,12 +5,14 @@
 # curl, with a stand-in for gh's attestations, so nothing reaches the network; that build --github
 # stops before it downloads anything with a gh like Ubuntu's and Debian's own, which has no gh
 # attestation; what it refuses; the keyrings the packages carry, with a subkey revoked, and that a
-# .deb left out for its keyring isn't in the pool either; the time and sum beside them, and two
-# keyrings with other bytes but the same time, as from a clock behind; the subkey's and the main
-# key's dates, and that no agent signs once it's done; the by-hash files it carries forward, and
-# for how long; that apt reads what it builds, through check; and that check, and apt, refuse a
-# tree that's been changed. Run it as root in a throwaway container of a system Reqly supports, as
-# CI does, with apt-utils, gpg, gpg-agent, gpgv, xz-utils, curl and jq installed:
+# .deb left out for its keyring isn't in the pool either; the time and sum beside them, two
+# keyrings with other bytes but the same time, as from a clock behind, with one carried only by a
+# release outside both suites, and a keyring older than a lower version's, as with a subkey
+# deleted; the subkey's and the main key's dates, and that no agent signs once it's done; the
+# by-hash files it carries forward, and for how long; that apt reads what it builds, through
+# check; and that check, and apt, refuse a tree that's been changed. Run it as root
+# in a throwaway container of a system Reqly supports, as CI does, with apt-utils, gpg, gpg-agent,
+# gpgv, xz-utils, curl and jq installed:
 #   linux/scripts/check-apt-repository.sh [gpgv|sqv]
 # The argument is what apt must check signatures with there: gpgv on Ubuntu, sqv on Debian 13.
 set -euo pipefail
@@ -129,14 +131,21 @@ githubPages() {
 
 # --- Keys and releases ----------------------------------------------------------------------------
 
-mapfile -t key < <(newKey "$work/gnupg" 'Reqly CI throwaway key <ci@reqly.invalid>' '' never)
-# A second later, so the two keyrings, which some cases carry side by side, have other times.
-sleep 1
+# Someone else's key, then Reqly's a second later, so the two keyrings, which some cases carry side
+# by side, have other times, and a release with Reqly's is newer than an older one with the other.
 mapfile -t other < <(newKey "$work/other" 'Someone else <else@reqly.invalid>' '' never)
+sleep 1
+mapfile -t key < <(newKey "$work/gnupg" 'Reqly CI throwaway key <ci@reqly.invalid>' '' never)
 gpg --homedir "$work/gnupg" --batch --export >"$work/keyring.pgp"
 gpg --homedir "$work/other" --batch --export >"$work/other.pgp"
 subkey=${key[1]}
 build() { GNUPGHOME=$work/gnupg bash "$script" build --keyring "$work/keyring.pgp" --signing-key "$subkey" "$@"; }
+# And Reqly's with a user ID a second later, newer than a keyring with both keys.
+sleep 1
+gpg --homedir "$work/gnupg" --batch --pinentry-mode loopback --passphrase '' \
+    --quick-add-uid "${key[0]}" 'Reqly CI throwaway key, later <ci-later@reqly.invalid>' 2>/dev/null
+gpgconf --homedir "$work/gnupg" --kill gpg-agent
+gpg --homedir "$work/gnupg" --batch --export >"$work/keyring-later.pgp"
 
 # Seven releases: stable takes the newest 3 releases, and beta the newest 3 of all, where beta.10
 # comes after beta.9, and every beta before its release.
@@ -304,6 +313,7 @@ fromGitHub() {
     env PATH="$work/bin:$PATH" PAGES="$2" ASSETS="$1" ATTESTED="$3" GH_LOG="$work/gh.log" GNUPGHOME="$work/gnupg" \
         bash "$script" build --github owner/reqly --keyring "$work/keyring.pgp" --signing-key "$subkey" "$4"
 }
+# Only the 10 .debs it serves: it reads the two betas outside both suites for their keyrings alone.
 httpsPages "$A" "$work/pages-https"
 attest "$A" >"$work/attested"
 fromGitHub "$A" "$work/pages-https" "$work/attested" "$work/tree-attested" >"$work/said" 2>&1 ||
@@ -524,7 +534,7 @@ ok "a SHA256SUMS whose last line has no newline still gives both architectures"
 
 # CI's versions may have one architecture. One without amd64 doesn't make the next one older.
 N=$work/releases-arch
-release "$N" linux-v1.0.0-ci1 1.0.0~~ci1-1 "$work/keyring.pgp"
+release "$N" linux-v1.0.0-ci1 1.0.0~~ci1-1 "$work/other.pgp"
 release "$N" linux-v1.0.0-ci2 1.0.0~~ci2-1 "$work/other.pgp"
 mkdir -p "$N/linux-v1.0.0-ci3"
 fakeDeb 1.0.0~~ci3-1 arm64 "$work/keyring.pgp" "$N/linux-v1.0.0-ci3/reqly-1.0.0-ci3-arm64.deb"
@@ -535,8 +545,10 @@ mkdir -p "$work/odd/linux-v2"
 refuses "a folder that isn't named by a tag" "isn't named by a Linux release's tag" \
     bash "$script" list --folder "$work/odd"
 
-# A release's .debs that carry another keyring: an older one is left out, a suite's newest stops it.
+# A release's .debs that carry another keyring, older than Reqly's: an older one is left out, a
+# suite's newest stops it. No version before it carries Reqly's, which would be newer.
 copyOf "$A" "$work/odd"
+rm -r "$work/odd"/linux-v1.0.0-beta.*
 release "$work/odd" linux-v1.0.0 1.0.0-1 "$work/other.pgp"
 build --folder "$work/odd" "$work/tree-odd" >"$work/said" 2>&1 || bad "build failed: $(cat "$work/said")"
 grep -qF "Leaving reqly 1.0.0-1 for amd64 out of stable: its keyring hasn't the signing subkey" "$work/said" ||
@@ -546,22 +558,25 @@ grep -qF "Leaving reqly 1.0.0-1 for amd64 out of stable: its keyring hasn't the 
 [[ $(poolOf "$work/tree-odd") != *reqly_1.0.0-1_* ]] || bad "The pool has $(poolOf "$work/tree-odd")"
 rm -rf "$work/tree-odd"
 ok "an older .deb whose keyring hasn't the subkey is left out of Packages and the pool, with a warning"
+release "$work/odd" linux-v1.0.1 1.0.1-1 "$work/other.pgp"
 release "$work/odd" linux-v1.1.0 1.1.0-1 "$work/other.pgp"
 refuses "a suite's newest .deb whose keyring hasn't the subkey" "stable's newest, carries a keyring that won't do" \
     build --folder "$work/odd" "$work/out"
-# One that carries Reqly's key and another, which apt would trust as much.
+# One that carries Reqly's key and another, which apt would trust as much, then Reqly's newer keyring.
 cat "$work/keyring.pgp" "$work/other.pgp" >"$work/both.pgp"
-copyOf "$A" "$work/odd"
-release "$work/odd" linux-v1.0.0 1.0.0-1 "$work/both.pgp"
-build --folder "$work/odd" "$work/tree-odd" >"$work/said" 2>&1 || bad "build failed: $(cat "$work/said")"
+M=$work/releases-both
+release "$M" linux-v1.0.0 1.0.0-1 "$work/both.pgp"
+release "$M" linux-v1.0.1 1.0.1-1 "$work/keyring-later.pgp"
+later() { GNUPGHOME=$work/gnupg bash "$script" build --keyring "$work/keyring-later.pgp" --signing-key "$subkey" "$@"; }
+later --folder "$M" "$work/tree-odd" >"$work/said" 2>&1 || bad "build failed: $(cat "$work/said")"
 grep -qF "Leaving reqly 1.0.0-1 for arm64 out of stable: its keyring has 2 main keys, not 1." "$work/said" ||
     bad "build said: $(cat "$work/said")"
 [[ $(poolOf "$work/tree-odd") != *reqly_1.0.0-1_* ]] || bad "The pool has $(poolOf "$work/tree-odd")"
 rm -rf "$work/tree-odd"
 ok "an older .deb whose keyring has another main key is left out of Packages and the pool, with a warning"
-release "$work/odd" linux-v1.1.0 1.1.0-1 "$work/both.pgp"
+release "$M" linux-v1.0.1 1.0.1-1 "$work/both.pgp"
 refuses "a suite's newest .deb whose keyring has another main key" "its keyring has 2 main keys" \
-    build --folder "$work/odd" "$work/out"
+    later --folder "$M" "$work/out"
 
 # A subkey revoked, as after a leak, with the next one signing: a .deb whose keyring still trusts
 # the first is left out, and stops the run as a suite's newest.
@@ -636,6 +651,48 @@ grep -qF "Leaving reqly 1.0.0-1 for amd64 out of stable: its keyring trusts the 
     bad "stable has $(packages "$work/tree-behind" stable amd64)"
 rm -rf "$work/tree-behind"
 ok "once the revoking keyring is newer, the run goes on, and leaves the older .deb out"
+# And the same two keyrings, the older one carried only by a release outside both suites, as three
+# releases with the newer one came after it: that release stays on its page, so it still counts,
+# from a folder and from GitHub's list, which build downloads it from.
+W=$work/releases-window
+release "$W" linux-v1.0.0 1.0.0-1 "$work/behind-before.pgp"
+for version in 1.0.1 1.0.2 1.0.3; do
+    release "$W" "linux-v$version" "$version-1" "$work/behind-revoking.pgp"
+done
+said=$(bash "$script" list --folder "$W" | cut -d ' ' -f 1 | tr '\n' ' ')
+[[ $said == 'linux-v1.0.3 linux-v1.0.2 linux-v1.0.1 ' ]] || bad "list took $said"
+refuses "two .debs whose keyrings have other bytes but the same time, one outside both suites" \
+    "carry keyrings with other bytes but the same time, 2026-01-01 00:00:00" env GNUPGHOME="$work/behind" \
+    bash "$script" build --folder "$W" --keyring "$work/behind-revoking.pgp" --signing-key "${late[2]}" "$work/out"
+githubPages "$W" >"$work/window.json"
+refuses "the same, from GitHub's list" "carry keyrings with other bytes but the same time, 2026-01-01 00:00:00" \
+    env GNUPGHOME="$work/behind" bash "$script" build --github-json "$work/window.json" \
+    --keyring "$work/behind-revoking.pgp" --signing-key "${late[2]}" "$work/out"
+
+# A subkey deleted from the keyring rather than revoked, as if its secret part were lost: the newer
+# version's keyring is older than the one before it, by the deleted subkey's time, so an upgrade
+# wouldn't bring it, and the older version installed by hand would bring the subkey back.
+install -d -m 0700 "$work/dropped"
+dropped() { gpg --homedir "$work/dropped" --batch --pinentry-mode loopback --passphrase '' "$@" 2>/dev/null; }
+dropped --faked-system-time '20250101T000000!' --quick-gen-key 'Dropped <dropped@reqly.invalid>' ed25519 cert never
+mapfile -t drop < <(fingerprints "$work/dropped")
+dropped --faked-system-time '20250101T000000!' --quick-add-key "${drop[0]}" ed25519 sign never
+dropped --faked-system-time '20250601T000000!' --quick-add-key "${drop[0]}" ed25519 sign never
+gpg --homedir "$work/dropped" --batch --export >"$work/dropped-before.pgp"
+printf 'key 2\ndelkey\ny\nsave\n' | dropped --command-fd 0 --edit-key "${drop[0]}" >/dev/null
+gpgconf --homedir "$work/dropped" --kill gpg-agent
+gpg --homedir "$work/dropped" --batch --export >"$work/dropped-after.pgp"
+mapfile -t drop < <(fingerprints "$work/dropped")
+[[ ${#drop[@]} == 2 && $(stampOf "$work/dropped-before.pgp" | cut -d ' ' -f 1) == "$(date -u -d 2025-06-01 +%s)" &&
+    $(stampOf "$work/dropped-after.pgp" | cut -d ' ' -f 1) == "$(date -u -d 2025-01-01 +%s)" ]] ||
+    bad "The keyrings with a subkey deleted aren't as they should be."
+D=$work/releases-dropped
+release "$D" linux-v1.0.0 1.0.0-1 "$work/dropped-before.pgp"
+release "$D" linux-v1.1.0 1.1.0-1 "$work/dropped-after.pgp"
+refuses "a .deb whose keyring is older than a lower version's, as a subkey was deleted" \
+    "reqly 1.1.0-1 for amd64 carries a keyring with other bytes than reqly 1.0.0-1 for amd64, a lower version, but" \
+    env GNUPGHOME="$work/dropped" bash "$script" build --folder "$D" --keyring "$work/dropped-after.pgp" \
+    --signing-key "${drop[1]}" "$work/out"
 
 # A .deb whose reqly-archive-keyring.time isn't its keyring's time and sum, or that has none: its
 # postinst would fail, so it's left out, and stops the run as a suite's newest. More after the sum,
