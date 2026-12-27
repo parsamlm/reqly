@@ -6,9 +6,40 @@ import Foundation
 /// ` (deleted)`. Quitting and opening Reqly again runs the new one. The app runs dpkg-query, the
 /// way Debian has programs ask dpkg what's installed, and this reads its answer.
 public enum InstalledVersion {
+    /// What dpkg-query's answer says of the package.
+    public enum Answer: Equatable, Sendable {
+        /// Its newest version in a state that counts, or nil when there's none, as when the
+        /// package is removed, or only its settings are left.
+        case settled(DebianVersion?)
+        /// dpkg is partway through unpacking or removing it, half-installed, so the answer says
+        /// nothing settled: while it unpacks an upgrade, it still has the version before.
+        case unsettled
+
+        /// dpkg-query's answer, `output`. A line that isn't a state and a version, with a tab
+        /// between them, is left out.
+        public init(_ output: String) {
+            var newest: DebianVersion?
+            for line in output.split(whereSeparator: \.isNewline) {
+                let parts = line.split(separator: "\t", omittingEmptySubsequences: false)
+                guard parts.count == 2 else { continue }
+                let state = String(parts[0])
+                if state == "half-installed" {
+                    self = .unsettled
+                    return
+                }
+                guard InstalledVersion.states.contains(state), let version = DebianVersion(String(parts[1])) else {
+                    continue
+                }
+                if newest.map({ $0 < version }) ?? true {
+                    newest = version
+                }
+            }
+            self = .settled(newest)
+        }
+    }
+
     /// The states dpkg-query names in which a package counts as installed, or being installed:
-    /// with its files in place, or more. Not half-installed, nor config-files once it's removed,
-    /// nor not-installed.
+    /// with its files in place, or more. Not config-files once it's removed, nor not-installed.
     static let states: Set = ["installed", "unpacked", "half-configured", "triggers-awaited", "triggers-pending"]
 
     /// dpkg-query's arguments that ask for `package`'s state and version, a line for each of its
@@ -19,22 +50,6 @@ public enum InstalledVersion {
         (database.map { ["--admindir=\($0)"] } ?? []) + [
             "--show", #"--showformat=${db:Status-Status}\t${Version}\n"#, package,
         ]
-    }
-
-    /// The newest version in dpkg-query's answer, `output`, in a state that counts, or nil when
-    /// there's none, as when the package is removed, or only its settings are left. A line that
-    /// isn't a state and a version, with a tab between them, is left out.
-    public static func newest(inAnswer output: String) -> DebianVersion? {
-        var newest: DebianVersion?
-        for line in output.split(whereSeparator: \.isNewline) {
-            let parts = line.split(separator: "\t", omittingEmptySubsequences: false)
-            guard parts.count == 2, states.contains(String(parts[0])), let version = DebianVersion(String(parts[1]))
-            else { continue }
-            if newest.map({ $0 < version }) ?? true {
-                newest = version
-            }
-        }
-        return newest
     }
 
     /// Whether the program this process runs has been replaced or deleted since it started, as

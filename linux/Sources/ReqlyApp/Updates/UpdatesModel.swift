@@ -381,7 +381,9 @@ final class UpdatesModel {
     /// own, so the window goes on meanwhile, and this waits for it. When two ask at once, as
     /// Settings opening while a check asks, the answer to the later one stands, whichever comes
     /// first. When dpkg-query isn't there or fails, which says nothing of what's installed, what
-    /// it said before stands, none at first, and the log says why, once.
+    /// it said before stands, none at first, and the log says why, once. What it said before
+    /// stands too while dpkg is partway through unpacking or removing Reqly, as when it unpacks
+    /// another upgrade: dpkg-query says Reqly is half-installed then, with the version before.
     private func showInstalled() async -> Bool {
         asked += 1
         let number = asked
@@ -389,8 +391,10 @@ final class UpdatesModel {
         var newest: DebianVersion?
         if InstalledVersion.programWasReplaced(link: setup.programLink) {
             switch await onOwnThread({ [query = setup.dpkgQuery] in query.run() }) {
-            case .success(let version):
+            case .success(.settled(let version)):
                 newest = version
+            case .success(.unsettled):
+                return installed != nil
             case .failure(let failure):
                 if queryFailures.insert(failure).inserted {
                     writeLog(

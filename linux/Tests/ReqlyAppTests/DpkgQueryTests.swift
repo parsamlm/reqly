@@ -8,24 +8,35 @@ import Testing
 /// for dpkg's database, and stand-ins for dpkg-query itself, scripts a test gives as its PATH.
 @Suite struct DpkgQueryTests {
     /// The system's dpkg-query, of a stand-in for dpkg's database: reqly installed, removed with
-    /// its settings kept, not known, an install still under way, which only dpkg's journal has,
-    /// two architectures, and a folder that isn't there.
+    /// its settings kept, not known, an install still under way, which only dpkg's journal has, as
+    /// its files go in and once they're in, two architectures, and a folder that isn't there.
     @Test func asksTheSystemsDpkgQuery() throws {
         let folder = try dpkgScratchFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let database = folder.appending(path: "dpkg")
         try FileManager.default.createDirectory(at: database, withIntermediateDirectories: true)
         let query = DpkgQuery(database: database.path)
+        /// What it answers: the newest version, “none”, “unsettled”, or why it failed.
+        func answer(_ query: DpkgQuery) -> String {
+            switch query.run() {
+            case .success(.settled(let version)): version?.description ?? "none"
+            case .success(.unsettled): "unsettled"
+            case .failure(let failure): "\(failure)"
+            }
+        }
         try SelfCheck.writeRecord("install ok installed", "1.1.0-1", in: database)
-        #expect(try query.run().get()?.description == "1.1.0-1")
+        #expect(answer(query) == "1.1.0-1")
         try SelfCheck.writeRecord("deinstall ok config-files", "1.1.0-1", in: database)
-        #expect(try query.run().get() == nil)
+        #expect(answer(query) == "none")
         try SelfCheck.writeRecord(nil, in: database)
-        #expect(try query.run().get() == nil)
-        // 1.2.0 on its way in over 1.1.0, in the journal dpkg writes before its status file.
+        #expect(answer(query) == "none")
+        // 1.2.0 on its way in over 1.1.0, in the journal dpkg writes before its status file:
+        // half-installed, with 1.1.0's version, as its files go in, then unpacked once they're in.
         try SelfCheck.writeRecord("install ok installed", "1.1.0-1", in: database)
+        try SelfCheck.writeJournal("install reinstreq half-installed", "1.1.0-1", in: database)
+        #expect(answer(query) == "unsettled")
         try SelfCheck.writeJournal("install ok unpacked", "1.2.0-1", in: database)
-        #expect(try query.run().get()?.description == "1.2.0-1")
+        #expect(answer(query) == "1.2.0-1")
         // Two architectures, as a package that's Multi-Arch: same may have.
         try SelfCheck.writeRecord(nil, in: database)
         let two = [("amd64", "install ok installed", "1.3.0-1"), ("arm64", "install ok unpacked", "1.4.0-1")].map {
@@ -42,8 +53,8 @@ import Testing
             """
         }
         try Data(two.joined(separator: "\n").utf8).write(to: database.appending(path: "status"))
-        #expect(try query.run().get()?.description == "1.4.0-1")
-        #expect(try DpkgQuery(database: folder.appending(path: "nowhere").path).run().get() == nil)
+        #expect(answer(query) == "1.4.0-1")
+        #expect(answer(DpkgQuery(database: folder.appending(path: "nowhere").path)) == "none")
     }
 
     /// dpkg-query runs from the system's folders, with an environment of Reqly's own, and nothing
@@ -58,8 +69,7 @@ import Testing
         let tools = try standInDpkgQuery("/usr/bin/env > '\(seen.path)'\nprintf 'installed\\t1.1.0-1\\n'", in: folder)
         let others = ProcessInfo.processInfo.environment.keys.filter { !["PATH", "LC_ALL", "PWD"].contains($0) }
         #expect(!others.isEmpty, "the tests run with no other variables, so this shows nothing")
-        let answer = try DpkgQuery(path: tools).run().get()
-        #expect(answer?.description == "1.1.0-1")
+        #expect(try DpkgQuery(path: tools).run().get() == .settled(DebianVersion("1.1.0-1")))
         let lines = try String(contentsOf: seen, encoding: .utf8).split(separator: "\n")
         #expect(lines.filter { !$0.hasPrefix("PWD=") }.sorted() == ["LC_ALL=C.UTF-8", "PATH=\(tools)"])
     }
@@ -101,7 +111,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         let unknown = try standInDpkgQuery(
             "echo 'dpkg-query: no packages found matching reqly' >&2\nexit 1", in: folder)
-        #expect(DpkgQuery(path: unknown).run() == .success(nil))
+        #expect(DpkgQuery(path: unknown).run() == .success(.settled(nil)))
         let said = "dpkg-query: error: parsing file 'status'"
         let broken = try standInDpkgQuery("echo \"\(said)\" >&2\nexit 2", in: folder)
         #expect(DpkgQuery(path: broken).run() == .failure(.failed(status: 2, errors: said)))

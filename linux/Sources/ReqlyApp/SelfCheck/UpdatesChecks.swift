@@ -19,12 +19,13 @@ extension SelfCheck {
     /// line, as a package's build's, whatever this build is: up to date; a newer version, with its
     /// words, the panel's entry and the notification, once; a beta that sees betas and a release
     /// that ignores them; the three states of apt's source, and what Settings shows for each; a
-    /// newer version installed under this copy, and one still being installed, in dpkg's journal
-    /// alone; dpkg's own database, never the ones `DPKG_ADMINDIR` and `DPKG_ROOT` name; the
-    /// schedule, and nothing fetched with the switch off or `--checks-for-updates no`; a status
-    /// other than 200, a feed nobody answers at, and a certificate nothing but the throwaway
-    /// authority trusts. Then the app's own check, pointed at the stand-in, as the app shows what
-    /// it finds, and put back. Never apt.reqly.net itself.
+    /// newer version installed under this copy, one still being installed, in dpkg's journal
+    /// alone, and the next being unpacked over it, which keeps it; dpkg's own database, never the
+    /// ones `DPKG_ADMINDIR` and `DPKG_ROOT` name; the schedule, and nothing fetched with the
+    /// switch off or `--checks-for-updates no`; a status other than 200, a feed nobody answers
+    /// at, and a certificate nothing but the throwaway authority trusts. Then the app's own
+    /// check, pointed at the stand-in, as the app shows what it finds, and put back. Never
+    /// apt.reqly.net itself.
     func checkUpdates() async throws {
         try await checkOwnUpdates()
         let ownSetup = model.updates.setup
@@ -665,7 +666,8 @@ extension SelfCheck {
     /// A newer version installed under this copy, as the system's dpkg-query says of a stand-in
     /// for dpkg's database, and the link that stands in for /proc/self/exe, once it ends in
     /// " (deleted)": it says so, without Check Now, and the panel's entry too, with no fetch and no
-    /// notification. Then a newer one still that's being installed, in dpkg's journal alone.
+    /// notification. Then a newer one still that's being installed, in dpkg's journal alone, which
+    /// stays while the next upgrade unpacks, as dpkg-query then says Reqly is half-installed.
     private func checkInstalled(
         checker: () throws -> (UpdatesModel, UpdatesStandInSettings), database: URL, link: URL, feed: FeedStandIn
     ) async throws {
@@ -707,7 +709,13 @@ extension SelfCheck {
         await installed.refresh()
         try require(
             installed.installed?.appVersion == "1.2.0", "with 1.2.0 in dpkg's journal, it found \(installed.words)")
-        note("being installed, in dpkg's journal alone: “\(installed.words)”")
+        // 1.3.0 being unpacked over it: dpkg-query says 1.2.0 is half-installed, which says
+        // nothing settled, so 1.2.0 stays.
+        try Self.writeJournal("install reinstreq half-installed", "1.2.0-1", in: database)
+        await installed.refresh()
+        try require(
+            installed.installed?.appVersion == "1.2.0", "with 1.3.0 being unpacked, it found \(installed.words)")
+        note("being installed, in dpkg's journal alone: “\(installed.words)”, which stays as the next one unpacks")
     }
 
     /// dpkg's own database, with no stand-in, while Reqly's environment has `DPKG_ADMINDIR` and
@@ -734,11 +742,11 @@ extension SelfCheck {
                 return ended.map { String(decoding: $0.output, as: UTF8.self) }
             }
             try require(
-                answer.flatMap(InstalledVersion.newest(inAnswer:)) == DebianVersion("9.9.9-1"),
+                answer.map { InstalledVersion.Answer($0) } == .settled(DebianVersion("9.9.9-1")),
                 "with \(variable.name) alone, dpkg-query reads \(variable.database.path) as “\(answer ?? "nothing")”")
         }
         let own = await onOwnThread { DpkgQuery().run() }
-        guard case .success(let version) = own else {
+        guard case .success(.settled(let version)) = own else {
             throw Failure("dpkg-query couldn't read dpkg's own database: \(own)")
         }
         try require(version?.appVersion != "9.9.9", "dpkg-query read DPKG_ADMINDIR's or DPKG_ROOT's database")

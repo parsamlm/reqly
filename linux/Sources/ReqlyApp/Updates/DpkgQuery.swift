@@ -42,9 +42,10 @@ struct DpkgQuery: Equatable, Sendable {
     var environment: [String: String] { ["PATH": path, "LC_ALL": "C.UTF-8"] }
 
     /// The newest version of Reqly dpkg has installed, or is installing, or nil when it has none:
-    /// when it doesn't know Reqly, as for a development build, or Reqly has been removed. It waits
-    /// for dpkg-query, so call it off the main thread.
-    func run() -> Result<DebianVersion?, Failure> {
+    /// when it doesn't know Reqly, as for a development build, or Reqly has been removed. Or
+    /// unsettled, while dpkg is partway through unpacking or removing it. It waits for dpkg-query,
+    /// so call it off the main thread.
+    func run() -> Result<InstalledVersion.Answer, Failure> {
         guard let program = ToolRun.find("dpkg-query", in: environment) else { return .failure(.missing(path: path)) }
         let ended: ToolRun.Ended
         do {
@@ -63,9 +64,9 @@ struct DpkgQuery: Equatable, Sendable {
         // A package dpkg doesn't know, or a database folder that isn't there: it ends with 1 and
         // says so, in C's words, which LC_ALL gives it.
         if ended.status == 1, ended.errorText.contains("no packages found matching") {
-            return .success(nil)
+            return .success(.settled(nil))
         }
         guard ended.status == 0 else { return .failure(.failed(status: ended.status, errors: ended.errorText)) }
-        return .success(InstalledVersion.newest(inAnswer: String(decoding: ended.output, as: UTF8.self)))
+        return .success(InstalledVersion.Answer(String(decoding: ended.output, as: UTF8.self)))
     }
 }

@@ -136,35 +136,50 @@ import Testing
 
     /// dpkg-query's answer: the newest version in a state that counts, as with its files in place,
     /// or more, of each instance, as for two architectures; none when it has none, as when it
-    /// found nothing, or reqly was removed; and lines that aren't a state and a version left out.
+    /// found nothing, or reqly was removed; unsettled while dpkg unpacks or removes it; and lines
+    /// that aren't a state and a version left out.
     @Test func readsDpkgQuerysAnswer() {
+        /// What the answer reads as: its newest version, “none” or “unsettled”.
+        func read(_ output: String) -> String {
+            switch InstalledVersion.Answer(output) {
+            case .settled(let version): version?.description ?? "none"
+            case .unsettled: "unsettled"
+            }
+        }
         for state in ["installed", "unpacked", "half-configured", "triggers-awaited", "triggers-pending"] {
-            #expect(InstalledVersion.newest(inAnswer: "\(state)\t1.1.0-1\n")?.description == "1.1.0-1", "\(state)")
+            #expect(read("\(state)\t1.1.0-1\n") == "1.1.0-1", "\(state)")
         }
-        for state in ["half-installed", "config-files", "not-installed", "Installed", "installed ", ""] {
-            #expect(InstalledVersion.newest(inAnswer: "\(state)\t1.1.0-1\n") == nil, "\(state)")
+        for state in ["config-files", "not-installed", "Installed", "installed ", ""] {
+            #expect(read("\(state)\t1.1.0-1\n") == "none", "\(state)")
         }
-        #expect(InstalledVersion.newest(inAnswer: "not-installed\t\n") == nil)
-        #expect(InstalledVersion.newest(inAnswer: "installed\t1.0.0~beta.1-1")?.description == "1.0.0~beta.1-1")
+        #expect(read("not-installed\t\n") == "none")
+        #expect(read("installed\t1.0.0~beta.1-1") == "1.0.0~beta.1-1")
         // Two architectures, as a package that's Multi-Arch: same may have, in either order.
         let two = "installed\t1.1.0-1\nunpacked\t1.2.0-1\n"
-        #expect(InstalledVersion.newest(inAnswer: two)?.description == "1.2.0-1")
+        #expect(read(two) == "1.2.0-1")
         let reversed = "unpacked\t1.2.0-1\ninstalled\t1.1.0-1\n"
-        #expect(InstalledVersion.newest(inAnswer: reversed)?.description == "1.2.0-1")
-        #expect(InstalledVersion.newest(inAnswer: "config-files\t1.2.0-1\ninstalled\t1.1.0-1\n")?.appVersion == "1.1.0")
+        #expect(read(reversed) == "1.2.0-1")
+        #expect(read("config-files\t1.2.0-1\ninstalled\t1.1.0-1\n") == "1.1.0-1")
+        // Half-installed, as while dpkg unpacks an upgrade, with the version before, or one that
+        // isn't in yet, or removes it: unsettled, whatever another instance has.
+        #expect(read("half-installed\t1.1.0-1\n") == "unsettled")
+        #expect(read("half-installed\t\n") == "unsettled")
+        #expect(read("installed\t1.2.0-1\nhalf-installed\t1.1.0-1\n") == "unsettled")
         // Nothing found, which dpkg-query says on its standard error alone.
-        #expect(InstalledVersion.newest(inAnswer: "") == nil)
+        #expect(read("") == "none")
         // Stray lines: a warning, words without a tab, a field too many, a version dpkg wouldn't
         // take.
         let stray = """
             dpkg-query: warning: parsing file 'status' near line 4 package 'reqly':
             installed 9.0.0-1
+            half-installed 9.0.0-1
             installed\t9.0.0-1\tarm64
+            half-installed\t9.0.0-1\tarm64
             installed\tnot a version
             installed\t1.1.0-1
 
             """
-        #expect(InstalledVersion.newest(inAnswer: stray)?.description == "1.1.0-1")
+        #expect(read(stray) == "1.1.0-1")
     }
 
     /// Sources with a byte that isn't UTF-8, a Latin-1 comment, which apt reads past, as it
