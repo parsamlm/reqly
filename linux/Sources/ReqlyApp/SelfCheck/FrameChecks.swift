@@ -18,7 +18,7 @@ extension SelfCheck {
     /// The shortcuts have their actions; the Rules button and Shift+Ctrl+B turn Breakpoints on and
     /// off, and the button says so, and Shift+Ctrl+B, Shift+Ctrl+T and Space in the Rules menu to
     /// screen readers too; Keyboard Shortcuts opens over the window Ctrl+? is pressed in, focused,
-    /// and closes; the new actions wait behind a dialog; F1 opens Help, over Settings too, which a
+    /// and closes; the new actions wait behind a dialog; F1 opens Help, over About too, which a
     /// test run only notes; Shift+Ctrl+D runs Devices, not GTK's
     /// Inspector; a file's window has no capture switch or Rules button, the Request menu's entries
     /// in its rows' menu, and Show Live Traffic; Ctrl+W closes it, but not the live window; the new
@@ -320,26 +320,26 @@ extension SelfCheck {
     }
 
     /// F1 opens Help, reqly.net's docs, which a test run only notes, from the window and with
-    /// Settings open over it, as Help doesn't wait for a dialog.
+    /// About open over it, as Help doesn't wait for a dialog. About, not Settings, which Reqly
+    /// keeps: GTK 4.14 complains as Settings opens again after screen readers read Reqly's windows
+    /// (``settingsOpenedAgain``), as earlier parts had them do.
     private func checkHelpKey(_ window: MainWindow) async throws {
         var count = Links.opened.count
         try FakeInput.press("F1", in: window.window)
         try await until("F1 to open Help") { Links.opened.count > count && Links.opened.last == Links.help }
-        activate("settings")
-        try await until("Settings to open") {
-            window.settings.map { $0.isShowing && gtk_widget_get_mapped($0.dialog) != 0 } ?? false
-        }
+        activate("about")
+        try await until("About to open") { window.about.map { gtk_widget_get_mapped($0) != 0 } ?? false }
         // libadwaita 1.5 doesn't close a dialog that's still opening.
         await settle()
         count = Links.opened.count
         try FakeInput.press("F1", in: window.window)
-        try await until("F1 to open Help over Settings") {
+        try await until("F1 to open Help over About") {
             Links.opened.count > count && Links.opened.last == Links.help
         }
-        adw_dialog_close(cast(try present(window.settings, "Settings closed").dialog))
-        try await until("Settings to close") { window.settings?.isShowing == false }
+        adw_dialog_close(cast(try present(window.about, "About closed")))
+        try await until("About to close") { window.about == nil }
         await settle()
-        note("F1 opened Help, \(Links.help), from the window and over Settings")
+        note("F1 opened Help, \(Links.help), from the window and over About")
     }
 
     /// Shift+Ctrl+D, GTK's own key for its Inspector too, runs Devices: GTK asks nothing about
