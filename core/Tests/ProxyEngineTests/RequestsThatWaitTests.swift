@@ -231,7 +231,8 @@ import Testing
             #expect(second.compactMap(\.failure) == [.appClosed()])
             try await Task.sleep(for: .milliseconds(200))
             #expect(heldResponseCount(behind) == 0)
-            #expect(app.connection.received.all.text.contains("508 Loop Detected"))
+            let got = await app.connection.received.wait { $0.text.contains("508 Loop Detected") }.text
+            #expect(got.contains("508 Loop Detected"))
         }
     }
 
@@ -317,7 +318,8 @@ import Testing
             #expect(second.compactMap(\.failure) == [.appClosed()])
             try await Task.sleep(for: .milliseconds(200))
             #expect(heldResponseCount(waiting) == 0)
-            #expect(app.connection.received.all.text.hasSuffix("\r\n\r\nheld"))
+            let got = await app.connection.received.wait { $0.text.hasSuffix("\r\n\r\nheld") }.text
+            #expect(got.hasSuffix("\r\n\r\nheld"))
         }
     }
 
@@ -340,7 +342,8 @@ import Testing
             #expect(second.compactMap(\.failure) == [.appClosed()])
             try await Task.sleep(for: .milliseconds(200))
             #expect(heldResponseCount(waiting) == 0)
-            #expect(app.connection.received.all.text.contains("508 Loop Detected"))
+            let got = await app.connection.received.wait { $0.text.contains("508 Loop Detected") }.text
+            #expect(got.contains("508 Loop Detected"))
         }
     }
 
@@ -355,7 +358,8 @@ import Testing
             #expect(second.compactMap(\.failure) == [.appClosed()])
             try await Task.sleep(for: .milliseconds(200))
             #expect(heldResponseCount(waiting) == 0)
-            #expect(app.connection.received.all.text.hasSuffix("\r\n\r\nbye"))
+            let got = await app.connection.received.wait { $0.text.hasSuffix("\r\n\r\nbye") }.text
+            #expect(got.hasSuffix("\r\n\r\nbye"))
         }
     }
 
