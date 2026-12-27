@@ -142,8 +142,10 @@ import Testing
         #expect(RuleEditor.withTilde("/srv/forecast.json", home: "/") == "/srv/forecast.json")
     }
 
-    /// A status row shows the 1xx a rule an older Reqly saved has, as the Mac and Windows editors do, rather than
-    /// the 200 the row would take it for, while the rule kept it, and the problem asks for another.
+    /// The numbers the status rows take include the 1xx a rule an older Reqly saved has, so a row shows it, as the
+    /// Mac and Windows editors do, rather than the 200 it would take it for, while the rule kept it, and the problem
+    /// asks for another. This checks the numbers the rows are made with, not a row: a row needs a display, which
+    /// these checks don't have.
     @Test func showsTheStatusARuleAnOlderReqlySavedHas() {
         for status in [100, 101, 103, 199, 200, 599] {
             #expect(RuleEditor.statuses.contains(Double(status)))
