@@ -1521,15 +1521,17 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
         var body = held.body
         // The server may compress the body anyway. Unpacked, its text can be changed, and its length
         // is the unpacked one. A response with no body, to HEAD or a 304, has nothing to unpack, so
-        // it keeps the encoding its length is for.
+        // it keeps the encoding its length is for, and so does a body Reqly can't unpack, such as zstd.
         let code = head.status.code
         let hasNoBody =
             forwarding.appAskedForHead || (100..<200).contains(code) || code == 204 || code == 304
             || Self.resetsContent(code, serverStatus: forwarding.serverStatus)
-        let kept = hasNoBody ? RuleActions.KeptEncoding(head, body: body) : nil
-        if !hasNoBody, let encoding = head.headers.first(name: "Content-Encoding"),
-            encoding.lowercased() != "identity", let unpacked = BodyDecoder.decode(body, contentEncoding: encoding)
-        {
+        let encoding = head.headers.first(name: "Content-Encoding").flatMap {
+            hasNoBody || $0.lowercased() == "identity" ? nil : $0
+        }
+        let unpacked = encoding.flatMap { BodyDecoder.decode(body, contentEncoding: $0) }
+        let kept = hasNoBody || (encoding != nil && unpacked == nil) ? RuleActions.KeptEncoding(head, body: body) : nil
+        if let unpacked {
             body = unpacked
             head.headers.remove(name: "Content-Encoding")
             if head.headers.contains(name: "Content-Length") {
@@ -1594,7 +1596,8 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
     /// a 304 has no body, so it keeps the server's Content-Length, and the Content-Encoding `kept`
     /// names until it goes on with a body. A response to HEAD with no length gets the length of the
     /// body it has, if any: the server's to a GET, one a breakpoint or a script gave it, or Reqly's own.
-    /// A 205 Reqly gives has a length of 0, and no body.
+    /// A body Reqly couldn't unpack keeps the encoding `kept` names while it's the server's. A 205
+    /// Reqly gives has a length of 0, and no body, nor an encoding `kept` names.
     private func deliver(
         _ head: HTTPResponseHead, body: Data, kept: RuleActions.KeptEncoding? = nil, trailers: HTTPHeaders?,
         context: ChannelHandlerContext

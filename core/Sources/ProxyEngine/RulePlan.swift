@@ -314,8 +314,8 @@ enum RuleActions {
     }
 
     /// A held response with no body, such as one to HEAD or a 304, keeps its Content-Encoding, as
-    /// there's nothing to unpack. This holds that Content-Encoding and the body the response was
-    /// held with.
+    /// there's nothing to unpack, and so does one with a body Reqly can't unpack, such as zstd. This
+    /// holds that Content-Encoding and the body the response was held with.
     struct KeptEncoding: Sendable {
         let encoding: [String]
         let body: Data

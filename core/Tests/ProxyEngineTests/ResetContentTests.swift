@@ -174,6 +174,71 @@ import Testing
         }
     }
 
+    @Test(arguments: [Source.script, .breakpoint]) func leavesOutAnEncodingReqlyCantUnpack(_ source: Source)
+        async throws
+    {
+        // Reqly can't unpack zstd, so the response, held whole, keeps its encoding, which the 205 a script or a
+        // breakpoint then gives it leaves out with the body, as a Rewrite rule's does, to an app and for a request
+        // Reqly sends.
+        let server = try await CannedOriginServer.start { _, path in
+            switch path {
+            case "/hello": ("HTTP/1.1 200 OK\r\nContent-Encoding: zstd\r\nContent-Length: 5\r\n\r\nhello", false)
+            default: ("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnext", false)
+            }
+        }
+        defer { Task { await server.stop() } }
+        try await withReset(from: source) { harness in
+            let origin = "http://127.0.0.1:\(server.port)"
+            let (head, rest) = try await headThenGet(
+                port: harness.proxyPort, head: proxyRequest("GET", origin, "/hello"),
+                get: proxyRequest("GET", origin, "/next"), through: "next")
+            #expect(head.hasPrefix("HTTP/1.1 205 Reset Content\r\n"))
+            #expect(head.contains("Content-Length: 0\r\n"))
+            #expect(!head.lowercased().contains("content-encoding"))
+            #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            let url = try #require(URL(string: "\(origin)/hello"))
+            _ = harness.proxy.send(OutgoingRequest(method: "GET", url: url))
+            let recorded = try await recordedResponses(harness.log, count: 3)
+            #expect(recorded.map(\.head.status) == [205, 200, 205])
+            #expect(recorded.map { $0.head.headers["Content-Length"] } == ["0", "4", "0"])
+            #expect(recorded.map { $0.head.headers["Content-Encoding"] } == [nil, nil, nil])
+            #expect(recorded.map(\.body) == [Data(), Data("next".utf8), Data()])
+        }
+    }
+
+    @Test(arguments: [false, true]) func keepsAnEncodingReqlyCantUnpackForTheBodyItsFor(changed: Bool) async throws {
+        // Held whole for a script, a body Reqly can't unpack goes on packed, with its encoding, while it's the one the
+        // server sent. One the script gives it goes without the encoding, as Reqly doesn't pack it.
+        let server = try await CannedOriginServer.start { _, _ in
+            ("HTTP/1.1 200 OK\r\nContent-Encoding: zstd\r\nContent-Length: 5\r\n\r\nhello", false)
+        }
+        defer { Task { await server.stop() } }
+        try await withHarness { harness in
+            let code = changed ? "function onResponse(r) { r.body = 'changed' }" : "function onResponse(r) {}"
+            harness.proxy.setRules(
+                RuleSet(
+                    rules: [
+                        Rule(name: "Look", match: RequestMatch(path: "/packed"), action: .script(Script(code: code)))
+                    ],
+                    kindsOn: [.script]))
+            let origin = "http://127.0.0.1:\(server.port)"
+            let body = changed ? "changed" : "hello"
+            let got = try await withRawConnection(port: harness.proxyPort) { app in
+                try await app.send(proxyRequest("GET", origin, "/packed"))
+                return try await app.read(through: "\r\n\r\n\(body)")
+            }
+            #expect(got.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            #expect(got.contains("Content-Length: \(body.utf8.count)\r\n"))
+            #expect(got.lowercased().contains("content-encoding: zstd") == !changed)
+            let url = try #require(URL(string: "\(origin)/packed"))
+            _ = harness.proxy.send(OutgoingRequest(method: "GET", url: url))
+            let recorded = try await recordedResponses(harness.log, count: 2)
+            let encoding: String? = changed ? nil : "zstd"
+            #expect(recorded.map { $0.head.headers["Content-Encoding"] } == [encoding, encoding])
+            #expect(recorded.map(\.body) == [Data(body.utf8), Data(body.utf8)])
+        }
+    }
+
     @Test(arguments: [false, true]) func passesOnAServersOwn(held: Bool) async throws {
         let server = try await CannedOriginServer.start { _, _ in
             ("HTTP/1.1 205 Reset Content\r\nContent-Length: 5\r\n\r\nhello", false)
