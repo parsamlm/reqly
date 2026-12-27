@@ -496,7 +496,7 @@ extension SelfCheck {
     /// which a test run notes rather than opens.
     private func checkSources(_ updates: UpdatesModel, sources: URL) async throws {
         let settings = UpdatesStandInSettings()
-        let group = UpdatesGroup(updates: updates, store: settings, opensLinks: false) { _ in }
+        let group = UpdatesGroup(updates: updates, store: settings) { _ in }
         g_object_ref_sink(raw(group.group))
         defer {
             g_object_unref(raw(group.group))
@@ -515,8 +515,10 @@ extension SelfCheck {
         let updater = updates.softwareUpdater
         try require(isVisible(group.updaterButton) == (updater != nil), "Open Software Updater shows wrongly")
         if let updater {
+            let before = Links.opened.count
             emit("clicked", group.updaterButton)
-            try require(group.opened.last == updater.joined(separator: " "), "it opened \(group.opened)")
+            let opened = Array(Links.opened.dropFirst(before))
+            try require(opened == [updater.joined(separator: " ")], "it opened \(opened)")
         }
         try require(isVisible(group.checkNow), "with a version found, there's no Check Now")
         // The system's updater, where one is installed: Ubuntu's Software Updater, or else GNOME
@@ -531,12 +533,14 @@ extension SelfCheck {
             let found = UpdatesModel(setup: withUpdaters, store: settings)
             let command = name == "update-manager" ? [file.path] : [file.path, "--mode=updates"]
             try require(found.softwareUpdater == command, "with \(name), the updater is \(found.softwareUpdater ?? [])")
-            let shown = UpdatesGroup(updates: found, store: settings, opensLinks: false) { _ in }
+            let shown = UpdatesGroup(updates: found, store: settings) { _ in }
             g_object_ref_sink(raw(shown.group))
             defer { g_object_unref(raw(shown.group)) }
             try require(isVisible(shown.updaterButton), "with \(name), there's no Open Software Updater")
+            let before = Links.opened.count
             emit("clicked", shown.updaterButton)
-            try require(shown.opened == [command.joined(separator: " ")], "the button opened \(shown.opened)")
+            let opened = Array(Links.opened.dropFirst(before))
+            try require(opened == [command.joined(separator: " ")], "the button opened \(opened)")
         }
         note(
             "source on: “\(UpdateWords.systemInstalls) \(UpdateWords.orRun)”, Copy, and "
@@ -555,10 +559,10 @@ extension SelfCheck {
             let download = string(gtk_button_get_label(cast(group.downloadButton))) ?? ""
             try require(download == "Download Reqly 1.1.0", "the button says “\(download)”")
         }
-        let before = group.opened.count
+        let before = Links.opened.count
         emit("clicked", group.downloadButton)
         emit("activated", group.linkRow)
-        let opened = Array(group.opened.dropFirst(before))
+        let opened = Array(Links.opened.dropFirst(before))
         try require(
             opened == ["https://github.com/parsamlm/reqly/releases/tag/linux-v1.1.0", UpdateWords.installPage],
             "the download and the install page opened \(opened)")
@@ -682,7 +686,7 @@ extension SelfCheck {
         try require(!installed.canCheck, "installed, Check Now shows")
         try require(installed.trayWords == "Reqly 1.1.0 Is Installed…", "the panel says “\(installed.trayWords ?? "")”")
         try require(said == 0 && settings.settings.notifiedUpdate == nil, "installed, it said a new version")
-        let group = UpdatesGroup(updates: installed, store: settings, opensLinks: false) { _ in }
+        let group = UpdatesGroup(updates: installed, store: settings) { _ in }
         g_object_ref_sink(raw(group.group))
         defer { g_object_unref(raw(group.group)) }
         try require(subtitle(group.versionRow) == words && !isVisible(group.checkNow), "Settings shows Check Now")
