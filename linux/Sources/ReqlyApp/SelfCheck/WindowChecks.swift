@@ -1,3 +1,4 @@
+import AppSetup
 import CGtk
 import CoreInterface
 import GtkBinding
@@ -17,8 +18,8 @@ extension SelfCheck {
     /// The menu's actions, which App.swift and WindowActions.swift register.
     private static let menuActions = [
         "app.new-request", "app.open", "win.save-session", "win.export-har", "app.devices", "app.set-up-https",
-        "app.open-terminal", "app.copy-terminal-setup", "app.settings", "app.shortcuts", "app.welcome", "app.about",
-        "app.quit",
+        "app.open-terminal", "app.copy-terminal-setup", "app.settings", "app.shortcuts", "app.help", "app.welcome",
+        "app.report-problem", "app.about", "app.quit",
     ]
 
     /// The menu's entries that are off while the window's session has no requests.
@@ -96,7 +97,10 @@ extension SelfCheck {
         note("opened twice: the same dialog and pages")
     }
 
-    /// About opens from its action, with Reqly's name, version, website and license, and closes.
+    /// About opens from its action, with Reqly's name, version, website and license, and what an
+    /// issue needs on its Troubleshooting page, and closes. Its Report an Issue, Help and Report a
+    /// Problem… open their links, which a test run only notes: Report a Problem…'s and About's
+    /// are the same new issue, filled in with the version and the system.
     func checkAbout() async throws {
         let window = window
         activate("about")
@@ -109,9 +113,31 @@ extension SelfCheck {
         try require(name == "Reqly" && version == App.version, "About says \(name) \(version)")
         try require(website == "https://reqly.net", "About's website is \(website)")
         try require(adw_about_dialog_get_license_type(about) == GTK_LICENSE_MIT_X11, "About's license isn't MIT")
+        let details = string(adw_about_dialog_get_debug_info(about)) ?? ""
+        let libraries = "GTK \(LibraryVersion.gtk), libadwaita \(LibraryVersion.adwaita)"
+        for line in ["Reqly \(App.version) (\(App.id))", libraries] {
+            try require(details.contains(line), "About's Troubleshooting doesn't say “\(line)”: \(details)")
+        }
+        note("troubleshooting: \(details.split(separator: "\n").joined(separator: " · "))")
+        let problem = CrashReports.problemLink(app.runDetails)
+        let issue = string(adw_about_dialog_get_issue_url(about)) ?? ""
+        try require(issue == CrashReports.newIssue, "About's Report an Issue is \(issue)")
+        gtk_widget_activate_action_variant(cast(about), "about.show-url-property", g_variant_new_string("issue-url"))
+        try await until("Report an Issue to be noted") { Links.opened.last == problem }
         await settle()
         adw_dialog_close(cast(window.about))
         try await until("About to close") { window.about == nil }
+
+        let body = problem.components(separatedBy: "&body=").last?.removingPercentEncoding ?? ""
+        try require(
+            problem.hasPrefix(CrashReports.newIssue + "?title=&body=") && body.contains("- Reqly \(App.version)\n- "),
+            "Report a Problem…'s link is \(problem)")
+        let before = Links.opened.count
+        activate("report-problem")
+        try await until("Report a Problem… to be noted") { Links.opened.count > before && Links.opened.last == problem }
+        activate("help")
+        try await until("Help to be noted") { Links.opened.last == Links.help }
+        note("Report an Issue and Report a Problem…: a new issue, \(problem.utf8.count) bytes; Help: \(Links.help)")
     }
 
     /// Requests Reqly sends itself reach the list: their rows events arrive on the main thread,

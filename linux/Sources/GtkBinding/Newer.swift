@@ -36,6 +36,10 @@ public struct LibraryVersion: Comparable, Sendable, CustomStringConvertible {
             micro: gtk_source_get_micro_version())
     }
 
+    public static var glib: Self {
+        Self(major: glib_major_version, minor: glib_minor_version, micro: glib_micro_version)
+    }
+
     /// Whether libadwaita is 1.`minor` or newer, such as 1.6 for accent colors.
     public static func adwaita(atLeast minor: UInt32) -> Bool {
         adwaita >= Self(major: 1, minor: minor)

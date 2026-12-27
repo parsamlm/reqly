@@ -55,7 +55,8 @@ extension SelfCheck {
             ("win.copy-curl", "<Control><Alt>c"), ("app.breakpoints", "<Shift><Control>b"),
             ("app.slow-network", "<Shift><Control>t"), ("app.continue-all", "<Control><Alt>Return"),
             ("app.show-rules", "<Control><Alt>r"), ("app.devices", "<Shift><Control>d"),
-            ("app.shortcuts", "<Control>question"), ("app.settings", "<Control>comma"), ("app.quit", "<Control>q"),
+            ("app.shortcuts", "<Control>question"), ("app.help", "F1"), ("app.settings", "<Control>comma"),
+            ("app.quit", "<Control>q"),
         ]
         let listed = Set(
             ShortcutList.sections.flatMap(\.items).flatMap { $0.keys.split(separator: " ") }.map(String.init))

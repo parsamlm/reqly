@@ -1,3 +1,4 @@
+import AppSetup
 import CGtk
 import CoreInterface
 import GtkBinding
@@ -13,8 +14,8 @@ extension App {
     /// lets them. Keyboard Shortcuts opens over the window you're in, whichever it is. Dialogs
     /// open, and Show Live Traffic brings the live window to the front, once the menu has closed:
     /// see ``afterMenu(_:)`` and ``ActivationToken``. While a dialog shows, the shortcuts wait, as
-    /// the windows' own do; Quit, Settings, About and the three that Settings › HTTPS has too
-    /// don't, as before.
+    /// the windows' own do; Quit, Settings, About, Help and the three that Settings › HTTPS has
+    /// too don't, as before. Help and Report a Problem… open your browser: see ``Links``.
     func addActions() {
         add("new-request", accelerator: "<Control>n") { [weak self] in self?.forLive { $0.newRequest() } }
         add("open", accelerator: "<Control>o") { [weak self] in self?.inFront { $0.openFiles() } }
@@ -36,7 +37,16 @@ extension App {
                 }
             }
         }
+        add("help", accelerator: "F1", waitsForDialogs: false) { [weak self] in
+            self?.afterMenu { Links.open(Links.help, from: self?.windowInFront?.window) }
+        }
         add("welcome") { [weak self] in self?.forLive { $0.showWelcome() } }
+        add("report-problem") { [weak self] in
+            self?.afterMenu {
+                guard let self else { return }
+                Links.open(CrashReports.problemLink(self.runDetails), from: self.windowInFront?.window)
+            }
+        }
         add("protobuf-settings") { [weak self] in self?.forLive { $0.showProtobufSettings() } }
         add("about", waitsForDialogs: false) { [weak self] in self?.inFront { $0.showAbout() } }
         add("quit", accelerator: "<Control>q", waitsForDialogs: false) { [weak self] in self?.quit() }

@@ -94,6 +94,10 @@ public struct Options: Sendable, Equatable {
     /// `--smoke-session <file>`: a saved session the run opens in place of a new, live one, such
     /// as one the Mac saved, for the self-check to show what's in it.
     public var smokeSession: String?
+    /// `--smoke-crash <kind>`: crashes Reqly on purpose once its live window shows, where the kind
+    /// says, so the self-check sees Swift's report of it, and the offer to report it at the next
+    /// launch, as Windows' `--smoke-crash` does.
+    public var smokeCrash: SmokeCrash?
     /// The most requests the session keeps, in place of 100,000, as the Mac's `-sessionLimit`
     /// does, so the self-check reaches the limit with a few hundred.
     public var sessionLimit: Int?
@@ -111,6 +115,16 @@ public struct Options: Sendable, Equatable {
 
     public enum Theme: String, Sendable {
         case light, dark
+    }
+
+    /// Where `--smoke-crash` crashes Reqly: in the core, on its threads; on the main thread, in a
+    /// task of Swift's main actor; in a GTK signal's handler; in GLib's idle callback; as the app
+    /// takes in an event of the core's; or in GLib itself, which stops Reqly with an error, after a
+    /// GTK critical.
+    public enum SmokeCrash: String, Sendable, CaseIterable {
+        case core
+        case mainThread = "main-thread"
+        case signal, idle, event, glib
     }
 
     public init(_ arguments: [String]) throws(UsageError) {
@@ -183,6 +197,13 @@ public struct Options: Sendable, Equatable {
                 guard !parts.isEmpty else { throw UsageError("--smoke-parts needs the names of parts.") }
                 smokeParts = parts
             case "--smoke-session": smokeSession = try value()
+            case "--smoke-crash":
+                let text = try value()
+                guard let kind = SmokeCrash(rawValue: text) else {
+                    let kinds = SmokeCrash.allCases.map(\.rawValue).joined(separator: ", ")
+                    throw UsageError("--smoke-crash takes \(kinds), not \(text).")
+                }
+                smokeCrash = kind
             case "--session-limit":
                 let text = try value()
                 guard let number = Int(text), number > 0 else {
@@ -209,10 +230,11 @@ public struct Options: Sendable, Equatable {
     }
 
     /// Whether this is a test run: one given a stand-in, its own settings file, its own
-    /// application ID, a session limit, `--smoke` or `--smoke-session`.
+    /// application ID, a session limit, `--smoke`, `--smoke-session` or `--smoke-crash`.
     public var isTestRun: Bool {
         proxySettingsStandIn != nil || rootStandIn != nil || secretsStandIn != nil || settingsFile != nil
             || smokeReport != nil || appID != nil || sessionLimit != nil || smokeSession != nil || adbStandIn != nil
+            || smokeCrash != nil
     }
 
     /// Whether capturing points your desktop's proxy at Reqly, or the stand-in's: as
@@ -253,6 +275,7 @@ public struct Options: Sendable, Equatable {
           --sets-system-proxy yes|no        --proxy-settings-stand-in <file>
           --proxy-restore-file <file>       --settings-file <file>
           --sessions-folder <folder>        --log-file <file>
+          --crash-reports-folder <folder>   --smoke-crash <kind>
           --root-file <file>                --root-stand-in <file>
           --trust-helper <full path>        --theme light|dark
           --smoke <report>                  --smoke-parts <part>,<part>...
@@ -264,9 +287,8 @@ public struct Options: Sendable, Equatable {
           --adb-stand-in <full path>        --has-seen-welcome yes|no
           --logind-bus <address>
 
-        Taken for the same command lines as Windows', and used once Reqly for Linux has crash
-        reports and updates:
-          --crash-reports-folder <folder>   --checks-for-updates yes|no
+        Taken for the same command lines as Windows', and used once Reqly for Linux has updates:
+          --checks-for-updates yes|no
 
         A run with a stand-in, its own settings file, --app-id, --session-limit or a --smoke
         option is a test run: it runs beside the Reqly that's open, as the only run under its

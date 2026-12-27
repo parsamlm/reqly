@@ -37,6 +37,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// The devices folded away in the sidebar, by their rows' keys, each once. Linux's own: Windows
     /// keeps them only while it runs.
     public var sidebarFoldedDevices: [String] = []
+    /// When Reqly last looked for reports of its own crashes, so it offers each once: see
+    /// ``CrashReports``. Kept as an ISO 8601 time, as Windows keeps it.
+    public var crashReportsCheckedAt: Date?
 
     public init() {}
 
@@ -75,6 +78,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
             var seen: Set<String> = []
             sidebarFoldedDevices = folded.filter { seen.insert($0).inserted }
         }
+        if let text = try? container.decodeIfPresent(String.self, forKey: .crashReportsCheckedAt) {
+            crashReportsCheckedAt = CrashReports.parseTime(text)
+        } else if let seconds = try? container.decodeIfPresent(Double.self, forKey: .crashReportsCheckedAt) {
+            // As JSONEncoder writes a date by itself.
+            crashReportsCheckedAt = Date(timeIntervalSinceReferenceDate: seconds)
+        }
     }
 
     /// The settings in `file`, or the first settings when there's none or it isn't JSON.
@@ -89,6 +98,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public func save(to file: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var container = encoder.singleValueContainer()
+            try container.encode(date.formatted(CrashReports.isoTime))
+        }
         let data = try encoder.encode(self)
         let folder = file.deletingLastPathComponent()
         try FileManager.default.createDirectory(

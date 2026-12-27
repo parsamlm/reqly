@@ -162,6 +162,7 @@ if [[ $command == self-check ]]; then
         --network none --user 1000:1000 \
         -v "$root/linux/scripts:/src/linux/scripts:ro" -v "$root/$sessions:/src/$sessions:ro" \
         -v "$root/linux/packaging/icons:/work/linux/packaging/icons:ro" \
+        -v "$root/linux/packaging/reqly:/src/linux/packaging/reqly:ro" \
         -v "$volume:/build:ro" ${kept[@]+"${kept[@]}"} "$image" \
         timeout --kill-after=30s "${minutes}m" /src/linux/scripts/self-check.sh /build/reqly ${rest[@]+"${rest[@]}"}
 fi

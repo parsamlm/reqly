@@ -1,3 +1,4 @@
+import AppSetup
 import CGtk
 import CoreInterface
 import Foundation
@@ -483,13 +484,15 @@ final class MainWindow {
 
     /// Shows the window, or brings it to the front. The live window's first showing starts
     /// capturing, when you asked for that as Reqly opens, and opens the connections, and shows
-    /// Welcome to Reqly the first time Reqly does.
+    /// Welcome to Reqly the first time Reqly does, then the offer to report a crash, if an earlier
+    /// run left one.
     func present() {
         gtk_window_present(cast(window))
         hasShown = true
         if model.isLive {
             appModel.liveWindowShown()
             showWelcomeTheFirstTime()
+            app.liveWindowPresented(self)
         }
     }
 
@@ -529,7 +532,8 @@ final class MainWindow {
 
     /// The main menu, in three sections: New Request, Open…, Save Session… and Export as HAR…,
     /// with Show Live Traffic in a file's window; Devices, Set Up HTTPS…, Open Terminal and Copy
-    /// Terminal Setup; Settings, Keyboard Shortcuts, Welcome to Reqly, About Reqly and Quit.
+    /// Terminal Setup; Settings, Keyboard Shortcuts, Help, Welcome to Reqly, Report a Problem…,
+    /// About Reqly and Quit.
     private static func mainMenu(isLive: Bool) -> OpaquePointer {
         let menu = g_menu_new()!
         let files = g_menu_new()!
@@ -548,7 +552,9 @@ final class MainWindow {
         let general = g_menu_new()!
         g_menu_append(general, "Settings", "app.settings")
         g_menu_append(general, "Keyboard Shortcuts", "app.shortcuts")
+        g_menu_append(general, "Help", "app.help")
         g_menu_append(general, "Welcome to Reqly", "app.welcome")
+        g_menu_append(general, "Report a Problem…", "app.report-problem")
         g_menu_append(general, "About Reqly", "app.about")
         g_menu_append(general, "Quit", "app.quit")
         for section in [files, tools, general] {
@@ -1362,10 +1368,24 @@ final class MainWindow {
         adw_about_dialog_set_developer_name(dialog, "The Reqly Authors")
         adw_about_dialog_set_comments(dialog, "An open-source inspector for what your apps send and receive.")
         adw_about_dialog_set_website(dialog, "https://reqly.net")
-        adw_about_dialog_set_issue_url(dialog, "https://github.com/parsamlm/reqly/issues")
+        // Report an Issue opens the same form as Report a Problem…, filled in, though its tooltip
+        // shows the plain link; Troubleshooting has what an issue needs: the version, the system,
+        // the desktop and the libraries.
+        let details = app.runDetails
+        adw_about_dialog_set_issue_url(dialog, CrashReports.newIssue)
+        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+        adw_about_dialog_set_debug_info(dialog, details.summary(appID: App.id, home: home))
+        adw_about_dialog_set_debug_info_filename(dialog, "Reqly Details.txt")
         adw_about_dialog_add_link(dialog, "Sponsor Reqly", App.sponsor)
         adw_about_dialog_set_copyright(dialog, "Copyright © 2026 The Reqly Authors")
         adw_about_dialog_set_license_type(dialog, GTK_LICENSE_MIT_X11)
+        // Its links open as Reqly's others do, so a test run only notes them.
+        connect(about, "activate-link") { [weak self] (arguments: Arguments) in
+            if let link = arguments.string(1) {
+                Links.open(link == CrashReports.newIssue ? CrashReports.problemLink(details) : link, from: self?.window)
+            }
+            arguments.returns(true)
+        }
         self.about = about
         connect(about, "closed") { [weak self] in
             self?.about = nil

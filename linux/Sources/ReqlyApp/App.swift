@@ -80,6 +80,12 @@ final class App {
     var desktopNotifications: DesktopNotifications?
     /// Reqly's icon in the notification area, from the first Reqly's startup on.
     private(set) var tray: Tray?
+    /// This run's own file in the Crashes folder, which a clean quit deletes, and the crash an
+    /// earlier run left, until it's offered: see ``CrashOffer``.
+    var runFile: CrashReports.RunFile?
+    var foundCrash: CrashReports.Crash?
+    /// Whether a run given `--smoke-crash` has started its crash.
+    var hasCrashedOnPurpose = false
 
     init(options: Options) {
         self.options = options
@@ -87,6 +93,8 @@ final class App {
         let isUnique = !options.isTestRun || options.appID != nil
         let flags = G_APPLICATION_HANDLES_OPEN.rawValue | (isUnique ? 0 : G_APPLICATION_NON_UNIQUE.rawValue)
         application = adw_application_new(options.appID ?? Self.id, GApplicationFlags(rawValue: flags))
+        // No test run opens a browser or your file manager.
+        Links.onlyNotes = options.isTestRun
     }
 
     /// Runs Reqly until it quits, and returns its exit status.
@@ -113,6 +121,8 @@ final class App {
         let status = g_application_run(cast(application), Int32(given.count), &arguments)
         // When the main loop ended without Reqly's quit, as when the display went on GNOME 50.
         close(within: 5)
+        // A clean quit: the run's file goes, so the next launch finds no crash of this run's.
+        runFile?.delete()
         // Only now, with nothing left to do but end: the session manager ends the session, and the
         // display with it, once every app has answered.
         sessionClient?.answerTheEnd()
@@ -208,7 +218,8 @@ final class App {
         }
     }
 
-    /// The first Reqly only: its styles, its actions and the signals it quits on, then the session.
+    /// The first Reqly only: its styles, its actions and the signals it quits on, its own file in
+    /// the Crashes folder, then the session.
     private func startUp() {
         Styles.install(theme: options.theme)
         // A development build's windows have libadwaita's striped header bars, as GNOME's own
@@ -235,6 +246,7 @@ final class App {
             }
         }
         sessionClient?.register(appID: options.appID ?? Self.id)
+        startCrashReports()
         model.open()
         let tray = Tray(app: self)
         self.tray = tray

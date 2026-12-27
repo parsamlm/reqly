@@ -14,9 +14,10 @@ extension SelfCheck {
     /// asked to capture as it opens: it shows only the file's window, captures nothing and opens no
     /// connections, so it reads no secrets, and stays up. A second launch with `Mac 1.0.reqly`
     /// opens it there, and quits; a launch without files shows the live window, which captures
-    /// then. The copy runs this part itself, given files: see ``checkFileLaunch()``. Once it ends,
-    /// having closed its last window, every session's folder has gone and the stand-in has your
-    /// settings again.
+    /// then. The copy runs this part itself, given files: see ``checkFileLaunch()``. The launches
+    /// that only hand it what they were given make no run's file in their Crashes folders, as the
+    /// copy did in its own. Once it ends, having closed its last window, every session's folder has
+    /// gone, and its run's file, and the stand-in has your settings again.
     func checkOpenFiles() async throws {
         if !app.options.files.isEmpty {
             try await checkFileLaunch()
@@ -39,6 +40,10 @@ extension SelfCheck {
             FileManager.default.fileExists(atPath: report.path + ".shown")
         }
         note("the first Reqly, \(one.identifier), started with Windows.reqly")
+        let runFile = "-\(one.identifier).txt"
+        try require(
+            runFiles(in: first).contains { $0.hasSuffix(runFile) },
+            "the first Reqly made no run's file in its Crashes folder: \(runFiles(in: first))")
 
         let second = try ChildFiles("files-second", in: scratch)
         let two = try ChildRun(second.arguments() + ["--app-id", id, mac.path])
@@ -64,6 +69,9 @@ extension SelfCheck {
         try require(
             thirdStatus == 0, "the launch without files ended with \(thirdStatus.map(String.init) ?? "a signal")")
         note("a launch without files, \(three.identifier), quit with status 0")
+        let made = runFiles(in: second) + runFiles(in: third)
+        try require(made.isEmpty, "the launches that handed the first Reqly what they had made \(made)")
+        note("neither made a run's file")
 
         let firstStatus = await one.wait()
         noteCrash(firstStatus, of: first, as: "the first Reqly")
@@ -84,7 +92,15 @@ extension SelfCheck {
             "once it quit, the stand-in doesn't have your settings")
         try require(
             !FileManager.default.fileExists(atPath: first.restoreFile.path), "once it quit, its restore file is there")
-        note("it quit with status 0, with every session's folder gone and your settings back")
+        try require(runFiles(in: first).isEmpty, "once it quit, its Crashes folder has \(runFiles(in: first))")
+        note("it quit with status 0, with every session's folder gone, and its run's file, and your settings back")
+    }
+
+    /// The run's files in a copy's Crashes folder.
+    private func runFiles(in files: ChildFiles) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: files.crashes.path)) ?? []).filter {
+            $0.hasPrefix("Reqly-") && $0.hasSuffix(".txt")
+        }
     }
 
     /// The copy's side of open-files: started with a file, it shows only the file's window; the
