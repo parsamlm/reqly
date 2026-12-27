@@ -590,6 +590,65 @@ import Testing
         #expect(updates.installed == nil, "an answer after Reqly stopped checking stood: \(updates.words)")
     }
 
+    /// Reqly stopping, as it quits, while Check Now's check waits for dpkg-query before it
+    /// fetches: once dpkg-query answers, the check ends without fetching.
+    @Test func fetchesNothingOnceStoppedDuringTheFirstDpkgQuery() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("Package: reqly\nVersion: 1.1.0-1\n".utf8).write(to: folder.appending(path: "Packages"))
+        let started = folder.appending(path: "started")
+        let go = folder.appending(path: "go")
+        let tools = try heldUpDpkgQuery(in: folder, started: started, go: go, answer: "installed\\t1.0.0-1")
+        let (updates, store) = try checker(in: folder, tools: tools)
+        // The checker holds its settings unowned, as the app's holds its model.
+        defer { withExtendedLifetime(store) {} }
+        try replaceProgram(of: updates)
+        let checking = Task { await updates.check() }
+        try await until("the check's dpkg-query") { FileManager.default.fileExists(atPath: started.path) }
+        updates.stop()
+        try Data().write(to: go)
+        await checking.value
+        #expect(updates.fetches == 0 && updates.status == .notChecked, "stopped, it fetched: \(updates.status)")
+    }
+
+    /// Reqly stopping, as it quits, while a check by itself waits for the dpkg-query that follows
+    /// its fetch: once dpkg-query answers, nothing is said, by a notification or as available, and
+    /// nothing saved.
+    @Test func saysNothingOnceStoppedDuringTheDpkgQueryAfterTheFetch() async throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("Package: reqly\nVersion: 1.1.0-1\n".utf8).write(to: folder.appending(path: "Packages"))
+        let first = folder.appending(path: "first")
+        let started = folder.appending(path: "started")
+        let go = folder.appending(path: "go")
+        // It answers at once the first time, before the fetch, and is held up the second.
+        let tools = try standInDpkgQuery(
+            """
+            if [ ! -e '\(first.path)' ]; then : > '\(first.path)'; printf 'installed\\t1.0.0-1\\n'; exit; fi
+            : > '\(started.path)'
+            while [ ! -e '\(go.path)' ]; do /bin/sleep 0.05; done
+            printf 'installed\\t1.0.0-1\\n'
+            """, in: folder)
+        let (updates, store) = try checker(in: folder, tools: tools)
+        var said: [String] = []
+        updates.onNewVersion = { version, _ in said.append(version.appVersion) }
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        updates.now = { clock }
+        updates.start(waits: false)
+        try replaceProgram(of: updates)
+        clock += 31
+        let checking = Task { await updates.checkIfDue() }
+        try await until("the dpkg-query after the fetch") { FileManager.default.fileExists(atPath: started.path) }
+        #expect(updates.fetches == 1)
+        updates.stop()
+        try Data().write(to: go)
+        #expect(await checking.value)
+        #expect(said.isEmpty && store.settings.notifiedUpdate == nil, "stopped, it said \(said)")
+        #expect(
+            store.settings.lastCheckedForUpdates == nil && updates.available == nil,
+            "stopped, it found \(updates.available?.description ?? "nothing") and saved it")
+    }
+
     /// No dpkg-query, twice: no newer version, and the reason is noted once, so the log says it
     /// once.
     @Test func notesEachFailureOnce() async throws {
