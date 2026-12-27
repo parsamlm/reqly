@@ -1,4 +1,5 @@
 import AppSetup
+import Foundation
 import Testing
 
 @Suite struct OptionsTests {
@@ -145,6 +146,43 @@ import Testing
         #expect(standIn.isTestRun)
         #expect(standIn.setsSystemProxy)
         #expect(try Options(["--settings-file", "/t/Settings.json", "--sets-system-proxy", "yes"]).setsSystemProxy)
+    }
+
+    /// The desktop file's Start Capturing, which a real run takes, without files, as the Reqly
+    /// that's running would get only the action, and the tray part's stand-in for logind. Neither
+    /// makes a test run.
+    @Test func takesStartCapturingAndAStandInForLogind() throws {
+        let start = try Options(["--start-capturing"])
+        #expect(start.startCapturing && start.command == .open && !start.isTestRun && start.files.isEmpty)
+        #expect(try !Options([]).startCapturing)
+        let noFiles = Options.UsageError("--start-capturing takes no files. Open them with reqly <file>.")
+        #expect(throws: noFiles) { try Options(["--start-capturing", "session.reqly"]) }
+        #expect(throws: noFiles) { try Options(["session.reqly", "--start-capturing"]) }
+        #expect(try Options(["--port", "0", "--start-capturing"]).startCapturing)
+        let logind = try Options(["--logind-bus", "unix:path=/t/logind"])
+        #expect(logind.logindBus == "unix:path=/t/logind" && !logind.isTestRun)
+        #expect(try Options([]).logindBus == nil)
+        #expect(throws: Options.UsageError("--logind-bus needs a value.")) { try Options(["--logind-bus"]) }
+        #expect(Options.help.contains("--start-capturing") && Options.help.contains("--logind-bus <address>"))
+    }
+
+    /// The manual page, which the package installs, has each of the options reqly --help gives
+    /// you, before those for test runs.
+    @Test func manualPageHasTheHelpsOptions() throws {
+        let page = try String(
+            contentsOf: URL(filePath: #filePath).deletingLastPathComponent().appending(
+                path: "../../packaging/reqly.1"
+            ).standardizedFileURL, encoding: .utf8)
+        let yours = Options.help.components(separatedBy: "For test runs")[0].split(separator: "\n").compactMap {
+            line -> String? in
+            let words = line.split(separator: " ")
+            return words.first?.hasPrefix("--") == true ? String(words[0]) : nil
+        }
+        #expect(yours == ["--remove-certificate", "--start-capturing", "--help", "--version"])
+        for option in yours {
+            let escaped = option.replacingOccurrences(of: "-", with: "\\-")
+            #expect(page.contains("\n.B \(escaped)\n"), "reqly.1 lacks \(option)")
+        }
     }
 
     @Test func takesTheLastOfAnOptionGivenTwice() throws {

@@ -3,8 +3,11 @@
 # with Reqly, %F, which the Reqly that's running opens, each in a window of its own; MimeType names
 # Reqly's sessions and HAR files, whose types net.reqly.Reqly.xml describes. Categories has one
 # main category, Development, with two of its own, so menus list Reqly once, as
-# desktop-file-validate asks. The package installs both files. A development build has a desktop
-# file of its own, net.reqly.Reqly.Devel.desktop, which linux/README.md installs by hand.
+# desktop-file-validate asks. Its action, Start Capturing, which docks and menus offer beside
+# Reqly, runs reqly --start-capturing: the Reqly that's running starts capturing, as from its icon
+# in the notification area, or Reqly starts and captures. The package installs both files. A
+# development build has a desktop file of its own, net.reqly.Reqly.Devel.desktop, which
+# linux/README.md installs by hand.
 [Desktop Entry]
 Type=Application
 Name=Reqly
@@ -16,3 +19,8 @@ Keywords=proxy;http;https;traffic;har;debug;
 MimeType=application/x-reqly-session;application/har+json;
 StartupNotify=true
 StartupWMClass=net.reqly.Reqly
+Actions=start-capturing;
+
+[Desktop Action start-capturing]
+Name=Start Capturing
+Exec=reqly --start-capturing

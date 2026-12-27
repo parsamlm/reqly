@@ -24,6 +24,12 @@ final class AppModel {
         var edit: PausedEdit
     }
 
+    /// Whether Reqly's icon shows in your panel's notification area, as the tray last said: off with
+    /// the setting, or as Reqly quits; none while no watcher or host shows it.
+    enum NotificationArea: Sendable, Equatable {
+        case off, shows, none
+    }
+
     /// A device on the network that asked to use Reqly, as the latest `deviceWaiting` event said.
     struct WaitingDevice: Equatable {
         var id: String
@@ -92,12 +98,26 @@ final class AppModel {
     private(set) var waitingDevice: WaitingDevice? {
         didSet { changed() }
     }
+    /// Whether Reqly's icon shows in the notification area, which closing the live window goes on
+    /// in.
+    var notificationArea = NotificationArea.off {
+        didSet {
+            if notificationArea != oldValue {
+                changed()
+            }
+        }
+    }
+    /// Runs as the live session's rows change, for the tray's count of the traffic.
+    var onTraffic: (@MainActor () -> Void)?
     /// Whether the live window has shown, which starts capturing as Reqly opens, when you asked
     /// for that, and opens the connections.
     private(set) var liveWindowHasShown = false
     /// Whether the live window shows now: capturing at launch waits for it, and closing it stops
     /// capturing.
     private(set) var liveWindowIsShowing = false
+    /// Whether the live window went into the panel as you closed it, where Reqly goes on, until it
+    /// shows again: capturing at launch still starts.
+    private(set) var liveWindowIsInPanel = false
 
     private var observers: [Int: @MainActor () -> Void] = [:]
     private var nextObserver = 0
@@ -175,6 +195,8 @@ final class AppModel {
             changed()
         case .deviceWaiting(let id, let address, let waiting):
             waitingDevice = WaitingDevice(id: id, address: address, waiting: waiting)
+        case .rows, .counts:
+            onTraffic?()
         default:
             break
         }
@@ -250,39 +272,67 @@ final class AppModel {
     /// you show the live window.
     func liveWindowShown() {
         liveWindowIsShowing = true
+        liveWindowIsInPanel = false
         guard !liveWindowHasShown else { return }
         liveWindowHasShown = true
         startOnFirstShowing()
     }
 
-    /// The live window hid, as you closed it: capturing stops, which puts your proxy settings back,
-    /// and doesn't start as Reqly opens if it hadn't yet.
-    func liveWindowHidden() {
+    /// The live window hid, as you closed it. Without the notification area's icon, capturing
+    /// stops, which puts your proxy settings back, and doesn't start as Reqly opens if it hadn't
+    /// yet; hidden into the panel, it `keepsCapturing`, and still starts.
+    func liveWindowHidden(keepsCapturing: Bool = false) {
         liveWindowIsShowing = false
-        Task { await setCapturing(false) }
+        liveWindowIsInPanel = keepsCapturing
+        if !keepsCapturing {
+            Task { await setCapturing(false) }
+        }
     }
 
-    /// Once the live window has shown and the session has opened: the connections open, after the
-    /// certificate's been read, so one unlock of your keyring may serve both, then capturing
-    /// starts if you asked for that. Whether capturing starts.
+    /// Once the live window has shown and the session has opened: the first-showing work, and
+    /// capturing starts if you asked for that, or the desktop file's Start Capturing started
+    /// Reqly. Whether capturing starts.
     @discardableResult
     private func startOnFirstShowing() -> Bool {
-        guard liveWindowHasShown, firstShowing == nil, let session, !isClosing else { return false }
-        let startsCapturing = options.startsCapturing ?? settings.startsCapturingOnLaunch
+        guard liveWindowHasShown, firstShowing == nil, session != nil, !isClosing else { return false }
+        let startsCapturing = options.startCapturing || (options.startsCapturing ?? settings.startsCapturingOnLaunch)
+        startFirstShowingWork(capturing: startsCapturing)
+        return startsCapturing
+    }
+
+    /// The live window's first showing's work, unless it has started: the connections open, after
+    /// the certificate's been read, so one unlock of your keyring may serve both, then capturing
+    /// starts, if `capturing` and the live window still shows, or went into the panel. The panel's
+    /// Start Capturing does it too, in a Reqly whose live window never showed. Nil before the
+    /// session has opened.
+    @discardableResult
+    private func startFirstShowingWork(capturing startsCapturing: Bool) -> Task<Void, Never>? {
+        guard firstShowing == nil else { return firstShowing }
+        guard let session, !isClosing else { return nil }
         if startsCapturing {
             isOpening = true
         }
         let loadingHTTPS = loadingHTTPS
-        firstShowing = Task {
+        let work = Task {
             defer { isOpening = false }
             await loadingHTTPS?.value
             guard !isClosing else { return }
             await openConnections(session)
-            if startsCapturing, liveWindowIsShowing {
+            if startsCapturing, liveWindowIsShowing || liveWindowIsInPanel {
                 await setCapturing(true)
             }
         }
-        return startsCapturing
+        firstShowing = work
+        return work
+    }
+
+    /// Start Capturing from the panel's menu or the desktop file's action, whether the live window
+    /// shows or not: once the session has opened, and the first-showing work has run, here if the
+    /// live window never showed, capturing starts. ``problem`` says why when it can't.
+    func startCapturingUnseen() async {
+        await opening?.value
+        await startFirstShowingWork(capturing: false)?.value
+        await setCapturing(true)
     }
 
     /// Opens the connections: the upstream proxy, the reverse proxies and the client

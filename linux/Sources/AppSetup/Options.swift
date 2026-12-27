@@ -37,6 +37,10 @@ public struct Options: Sendable, Equatable {
     public var port: Int?
     /// Whether capturing starts at once, in place of the choice in your settings.
     public var startsCapturing: Bool?
+    /// `--start-capturing`: the desktop file's Start Capturing. Capturing starts in the Reqly that's
+    /// running, through its `start-capturing` action, or else in this one, which starts. It takes
+    /// no files: the Reqly that's running gets only the action, and files open without capturing.
+    public var startCapturing = false
     /// A JSON file that stands in for your desktop's proxy settings, so the switch runs without
     /// changing yours.
     public var proxySettingsStandIn: String?
@@ -99,6 +103,9 @@ public struct Options: Sendable, Equatable {
     /// How long a test run's close waits before it starts, in milliseconds, as a close that takes
     /// long does, such as at logout on a busy computer: the self-check's logout part makes one.
     public var closeDelay: Int?
+    /// The D-Bus address of a stand-in for logind, which Reqly asks whether your session is locked,
+    /// in place of the system bus's, as the self-check's tray part gives.
+    public var logindBus: String?
     /// `--sets-system-proxy`, when it's given.
     private var setsSystemProxyOption: Bool?
 
@@ -131,6 +138,7 @@ public struct Options: Sendable, Equatable {
                 }
                 port = number
             case "--starts-capturing": startsCapturing = try yesOrNo()
+            case "--start-capturing": startCapturing = true
             case "--sets-system-proxy": setsSystemProxyOption = try yesOrNo()
             case "--proxy-settings-stand-in": proxySettingsStandIn = try value()
             case "--proxy-restore-file": proxyRestoreFile = try value()
@@ -182,6 +190,7 @@ public struct Options: Sendable, Equatable {
                 }
                 sessionLimit = number
             case "--app-id": appID = try value()
+            case "--logind-bus": logindBus = try value()
             case "--close-delay":
                 let text = try value()
                 guard let number = Int(text), (0...60000).contains(number) else {
@@ -193,6 +202,9 @@ public struct Options: Sendable, Equatable {
             default:
                 throw UsageError("Reqly has no option \(name). See reqly --help.")
             }
+        }
+        if startCapturing, !files.isEmpty {
+            throw UsageError("--start-capturing takes no files. Open them with reqly <file>.")
         }
     }
 
@@ -231,6 +243,8 @@ public struct Options: Sendable, Equatable {
           --remove-certificate  Remove Reqly's certificate from your browsers, this computer's
                                 list and your keyring, then quit, as before uninstalling Reqly.
                                 Removing it from the computer's list asks for a password.
+          --start-capturing     Start capturing in the Reqly that's running, or start Reqly
+                                and capture, as Start Capturing in its desktop file does.
           --help                Show this help, then quit.
           --version             Show Reqly's version, then quit.
 
@@ -248,6 +262,7 @@ public struct Options: Sendable, Equatable {
           --protobuf-file <file>            --devices-file <file>
           --secrets-stand-in <file>         --allows-network-devices yes|no
           --adb-stand-in <full path>        --has-seen-welcome yes|no
+          --logind-bus <address>
 
         Taken for the same command lines as Windows', and used once Reqly for Linux has crash
         reports and updates:

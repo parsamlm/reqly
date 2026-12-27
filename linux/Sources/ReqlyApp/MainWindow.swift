@@ -445,8 +445,9 @@ final class MainWindow {
             guard let self, !self.isShowingCapture else { return }
             self.captureSwitched(on: gtk_switch_get_active(cast(self.captureSwitch)) != 0)
         }
-        // A file's window closes alone; the live one hides, once capturing has stopped. The app
-        // quits once no window shows.
+        // A file's window closes alone; the live one hides, into the panel while Reqly's icon
+        // shows there, or else once capturing has stopped, and the app quits once no window
+        // shows: see App.closeWindow(_:).
         connect(window, "close-request") { [weak self] (arguments: Arguments) in
             if let self {
                 app.closeWindow(self)
@@ -1292,6 +1293,16 @@ final class MainWindow {
         let settings = settings ?? makeSettings()
         guard !settings.isShowing else { return }
         settings.present(over: window)
+    }
+
+    /// Settings, on its General page, with any editor Settings showed gone, as the panel's
+    /// Settings… opens it, as the Mac's and Windows' do: Settings keeps the page it showed last.
+    func showGeneralSettings() {
+        showSettings()
+        if let settings {
+            adw_preferences_dialog_pop_subpage(cast(settings.dialog))
+            adw_preferences_dialog_set_visible_page_name(cast(settings.dialog), "general")
+        }
     }
 
     /// Set Up HTTPS…, over the window.

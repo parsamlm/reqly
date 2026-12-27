@@ -12,7 +12,7 @@ import ReqlyBuild
 /// the `gnome` theme, which has none of them, so GTK would draw its broken-image picture. Reqly
 /// writes its own, simple ones to a folder of its own, as hicolor's, which GTK looks in after every
 /// theme, so your theme's own still come first. And the app's own icon, for a run from the build
-/// folder.
+/// folder, and the notification area's glyph.
 enum Icons {
     /// Each icon's name and its SVG, drawn on a 16-pixel grid in one color, which GTK paints in
     /// the text's color, as with any symbolic icon.
@@ -85,6 +85,30 @@ enum Icons {
     static let openFolder = "folder-open-symbolic"
     static let newFolder = "folder-new-symbolic"
 
+    /// The notification area's glyph: the Mac's menu-bar mark, redrawn on a 16-pixel grid, with
+    /// no mask or clip path, so GTK can paint it in the panel's text color as it paints any
+    /// symbolic icon, and with KDE's `current-color-scheme` style, which Plasma paints it by. The
+    /// same as linux/packaging/icons/hicolor/symbolic/apps/net.reqly.Reqly-symbolic.svg, which the
+    /// package installs.
+    static let glyph = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+          <style id="current-color-scheme" type="text/css">.ColorScheme-Text { color: #222222; }</style>
+          <path class="ColorScheme-Text" fill="currentColor"
+            d="M1.5 7H3.6125A4.5 4.5 0 0 0 3.6125 9H1.5A1 1 0 0 1 1.5 7Z
+              M14.5 7H12.3875A4.5 4.5 0 0 1 12.3875 9H14.5A1 1 0 0 0 14.5 7Z"/>
+          <circle class="ColorScheme-Text" fill="currentColor" fill-opacity="0.38" cx="8" cy="8" r="4.5"/>
+          <path class="ColorScheme-Text" fill="currentColor"
+            d="M4.6459 5H11.3541A4.5 4.5 0 0 1 12.3875 7H3.6125A4.5 4.5 0 0 1 4.6459 5Z"/>
+        </svg>
+
+        """
+
+    /// The glyph's name, by the build's app ID, as the package installs it in hicolor, and as
+    /// Reqly writes it to its icons' folder, in hicolor's symbolic apps and at the folder's top,
+    /// for a panel that looks for it there: a development build's is the same mark, named
+    /// `net.reqly.Reqly.Devel-symbolic`.
+    static let glyphName = "\(Build.current.appID)-symbolic"
+
     /// Writes the icons to their folder and adds it to the icon theme's search path. Without a
     /// display, or a folder to write in, the theme's own icons are all there is.
     @MainActor
@@ -95,11 +119,15 @@ enum Icons {
         // As hicolor's, which every theme falls back to last. GTK paints an icon in no theme's
         // folder as it's drawn, rather than in the text's color.
         let icons = folder.appending(path: "hicolor/scalable/actions", directoryHint: .isDirectory)
+        let apps = folder.appending(path: "hicolor/symbolic/apps", directoryHint: .isDirectory)
+        let files =
+            (symbolic + RuleIcons.symbolic).map { (icons.appending(path: "\($0.name).svg"), $0.svg) }
+            + [apps, folder].map { ($0.appending(path: "\(glyphName).svg"), glyph) }
         do {
-            try FileManager.default.createDirectory(at: icons, withIntermediateDirectories: true)
-            for icon in symbolic + RuleIcons.symbolic {
-                let file = icons.appending(path: "\(icon.name).svg")
-                let data = Data(icon.svg.utf8)
+            for (file, svg) in files {
+                try FileManager.default.createDirectory(
+                    at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let data = Data(svg.utf8)
                 // Another Reqly, such as a test run, may be reading them.
                 if (try? Data(contentsOf: file)) != data {
                     try data.write(to: file, options: .atomic)

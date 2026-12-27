@@ -177,6 +177,9 @@ for size in 16 24 32 48 64 128 256 512; do
     icon=icons/hicolor/${size}x$size/apps/$appID.png
     put 0644 "$packaging/$icon" "usr/share/$icon"
 done
+# The notification area's glyph, which the panels look up by name.
+put 0644 "$packaging/icons/hicolor/symbolic/apps/$appID-symbolic.svg" \
+    "usr/share/icons/hicolor/symbolic/apps/$appID-symbolic.svg"
 put 0644 "$packaging/$appID.metainfo.xml" "usr/share/metainfo/$appID.metainfo.xml"
 put 0644 "$keyring" usr/share/reqly/reqly-archive-keyring.pgp
 put 0644 "$packaging/acknowledgements.json" usr/share/reqly/acknowledgements.json

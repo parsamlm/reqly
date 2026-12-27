@@ -4,6 +4,7 @@ import CGtk
 import CGtkSource
 import Foundation
 import GtkBinding
+import LinuxDesktop
 import ReqlyBuild
 
 /// Reqly for Linux: the application, its windows and its actions.
@@ -16,9 +17,12 @@ import ReqlyBuild
 /// `--app-id` gives it an ID of its own, under which it's the only one.
 ///
 /// The live session and its window are the app's: the window is made the first time it shows, and
-/// closing it hides it, which stops capturing and closes the windows that belong to it, such as
-/// Rules. A file's window closes alone, and its session with it. Reqly quits once no window shows,
-/// or with Quit, closing every session.
+/// closing it hides it. While Reqly's icon shows in the notification area, it hides into the panel
+/// and goes on capturing, with the windows that belong to it, such as Rules, still open: see
+/// ``Tray``. Without the icon, closing it stops capturing and closes those windows. A file's window
+/// closes alone, and its session with it. Without the icon, Reqly quits once no window shows; with
+/// it, once you quit, or the last file's window closes in a Reqly whose live window never showed
+/// and that doesn't capture. Quit closes every session.
 @MainActor
 final class App {
     /// The app ID: the name a running Reqly holds on the session bus, and its desktop file's name.
@@ -74,6 +78,8 @@ final class App {
     /// Reqly sends to it itself: see ``NotificationServer``.
     var notificationServer: NotificationServer?
     var desktopNotifications: DesktopNotifications?
+    /// Reqly's icon in the notification area, from the first Reqly's startup on.
+    private(set) var tray: Tray?
 
     init(options: Options) {
         self.options = options
@@ -95,6 +101,9 @@ final class App {
         // The window's X11 class, as the app ID, so desktops that match windows to desktop files by
         // their class find Reqly's. On Wayland, GTK names the window by the app ID itself.
         g_set_prgname(Self.id)
+        if options.startCapturing, handOverStartCapturing() {
+            return 0
+        }
         // The program's name and the files, which GApplication makes full paths of, or takes as
         // URIs: Reqly's own options aren't GApplication's, which would refuse them. A Reqly that's
         // running already gets the files.
@@ -139,6 +148,66 @@ final class App {
         connect(application, "query-end") { [weak self] in self?.sessionEnding() }
     }
 
+    /// The desktop file's Start Capturing, `--start-capturing`: a Reqly that's running gets it as
+    /// its `start-capturing` action, through GApplication's name on the session bus, with the
+    /// desktop's token for its window, and this one quits. Otherwise this one is the first, and
+    /// captures as its live window first shows. Whether it was handed over.
+    private func handOverStartCapturing() -> Bool {
+        var error: UnsafeMutablePointer<GError>?
+        guard g_application_register(cast(application), nil, &error) != 0 else {
+            AppLog.write("couldn't hand Start Capturing to the Reqly that's running: \(message(error))")
+            return false
+        }
+        guard g_application_get_is_remote(cast(application)) != 0 else { return false }
+        guard let connection = g_application_get_dbus_connection(cast(application)),
+            let path = g_application_get_dbus_object_path(cast(application))
+        else { return true }
+        // GtkApplication hands on a launch's token only from a display, which this Reqly never
+        // opens, so the token goes as GtkApplication's would, which the Reqly that's running
+        // keeps for its window. The call waits for the answer, so it's there before this one ends.
+        let call = variantTuple([
+            g_variant_new_string("start-capturing"), variantArray(of: "v", []),
+            variantArray(of: "{sv}", Self.launchToken(Self.startingEnvironment())),
+        ])
+        let id = string(g_application_get_application_id(cast(application))) ?? Self.id
+        if let answer = g_dbus_connection_call_sync(
+            connection, id, path, "org.gtk.Actions", "Activate", call, nil, G_DBUS_CALL_FLAGS_NONE, 5000, nil, &error)
+        {
+            g_variant_unref(answer)
+        } else {
+            AppLog.write("couldn't hand Start Capturing to the Reqly that's running: \(message(error))")
+        }
+        return true
+    }
+
+    /// The environment this launch started with, as the desktop set it. GDK takes the desktop's
+    /// token out of the environment as it loads, so the apps Reqly starts don't inherit it, but
+    /// Linux keeps the first one in /proc.
+    private static func startingEnvironment() -> [String: String] {
+        let data = (try? Data(contentsOf: URL(filePath: "/proc/self/environ"))) ?? Data()
+        var environment: [String: String] = [:]
+        for entry in data.split(separator: 0) {
+            let line = String(decoding: entry, as: UTF8.self)
+            guard let equals = line.firstIndex(of: "=") else { continue }
+            environment[String(line[..<equals])] = String(line[line.index(after: equals)...])
+        }
+        return environment
+    }
+
+    /// The token the desktop gave this launch, in `environment`, as GtkApplication's platform data
+    /// names it: Wayland's activation token and X11's startup ID, each falling back to the other,
+    /// as desktops set both, or one.
+    private static func launchToken(_ environment: [String: String]) -> [OpaquePointer?] {
+        let wayland = environment["XDG_ACTIVATION_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
+        let x11 = environment["DESKTOP_STARTUP_ID"].flatMap { $0.isEmpty ? nil : $0 }
+        let tokens = [("activation-token", wayland ?? x11), ("desktop-startup-id", x11 ?? wayland)]
+        return tokens.compactMap { name, token in
+            token.map {
+                g_variant_new_dict_entry(g_variant_new_string(name), g_variant_new_variant(g_variant_new_string($0)))
+            }
+        }
+    }
+
     /// The first Reqly only: its styles, its actions and the signals it quits on, then the session.
     private func startUp() {
         Styles.install(theme: options.theme)
@@ -167,6 +236,9 @@ final class App {
         }
         sessionClient?.register(appID: options.appID ?? Self.id)
         model.open()
+        let tray = Tray(app: self)
+        self.tray = tray
+        tray.start()
     }
 
     /// You've confirmed the logout, and the session manager waits for Reqly's answer before it
@@ -220,6 +292,7 @@ final class App {
         // Launches and files that come meanwhile, as the main loop runs, get no window.
         isQuitting = true
         withdrawNotifications()
+        tray?.stop()
         let task = startClosing()
         let done = Closing()
         Task {
@@ -373,14 +446,24 @@ final class App {
     }
 
     /// The window `window` asked to close, with its close button or Ctrl+W: a file's window
-    /// closes, and its session with it; the live window hides, which stops capturing and closes
-    /// the windows that belong to it. Once no window shows, Reqly quits.
+    /// closes, and its session with it. While the icon shows in the notification area, the live
+    /// window hides into the panel, which goes on capturing, with the windows that belong to it
+    /// still open, and Reqly runs on, saying so the first time. Without the icon, the live window
+    /// hides, which stops capturing and closes the windows that belong to it, and once no window
+    /// shows, Reqly quits. With it, the last file window's closing quits only a Reqly whose live
+    /// window never showed and that doesn't capture, as on Windows.
     func closeWindow(_ window: MainWindow) {
+        if window === liveWindow, goesOnInPanel {
+            hideLive(intoPanel: true)
+            sayItGoesOn()
+            return
+        }
         let showsOthers =
             fileWindows.contains { $0 !== window } || (liveWindow.map { $0 !== window && $0.isShowing } ?? false)
+        let goesOn = goesOnInPanel && (model.liveWindowHasShown || model.capture != .stopped)
         // Quitting holds the application first, so it doesn't end with its last window, before
         // the sessions have closed.
-        if !showsOthers {
+        if !showsOthers, !goesOn {
             quit()
         }
         if window === liveWindow {
@@ -405,20 +488,21 @@ final class App {
     }
 
     /// The live window goes, but its session and list stay: capturing stops, which puts your
-    /// proxy settings back, and the windows that belong to it close. Show Live Traffic, or a
-    /// launch without files, brings it back.
-    private func hideLive() {
+    /// proxy settings back, and the windows that belong to it close; or, hidden `intoPanel`, both
+    /// go on. Show Live Traffic, Open Reqly in the panel, or a launch without files, brings it
+    /// back.
+    private func hideLive(intoPanel: Bool = false) {
         guard let liveWindow, liveWindow.isShowing else { return }
         // The newest first, reading the list again each time: a window that goes with the one it
         // belongs to, as the script editor goes with the Rules window, is freed as that one goes,
         // and its "destroy" takes it out of the list.
-        while let window = secondaries.last?.window {
+        while !intoPanel, let window = secondaries.last?.window {
             gtk_window_destroy(cast(window))
             secondaries.removeAll { $0.window == window }
         }
         gtk_widget_set_visible(liveWindow.window, 0)
         if !isQuitting {
-            model.liveWindowHidden()
+            model.liveWindowHidden(keepsCapturing: intoPanel)
         }
     }
 
@@ -517,6 +601,8 @@ final class App {
         isQuitting = true
         withdrawNotifications()
         g_application_hold(cast(application))
+        // The icon goes at once, rather than after the close.
+        tray?.stop()
         let closing = startClosing()
         Task {
             await closing.value
