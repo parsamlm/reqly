@@ -45,16 +45,18 @@
 # was behind, or when a subkey, a user ID or a signature was taken out rather than revoked. That
 # counts every published release's .debs, not only the ones served, as each stays on its page, and
 # can be installed by hand. So build downloads them all, a release at a time, and reads those it
-# doesn't serve for their keyrings' times alone. With --github, build also asks gh attestation
+# doesn't serve for their keyrings' times, with the same checks of their files as those it serves: a
+# release outside both suites whose SHA256SUMS, a .deb or its fields aren't as above stops the run
+# too, until you make it a draft or put its file back. With --github, build also asks gh attestation
 # verify for each .deb it serves: GitHub's attestation must say that the repository's
 # .github/workflows/linux-release.yml built it, for the release's tag, on one of GitHub's own
 # runners, or the run stops. So a release that anything else published, such as another workflow
 # with the repository's token, never gets signed. That needs GitHub's own gh, from
 # https://cli.github.com: Ubuntu's and Debian's own, 2.45 and 2.46, have no gh attestation. Before
-# it downloads anything, build checks that gh attestation verify has --signer-workflow,
-# --source-ref and --deny-self-hosted-runners, and stops, saying so, when it hasn't. --github-json
-# and --folder take a release's files as they are: they're for checks, and for a tree built from
-# files you've checked yourself.
+# it downloads anything, build checks that gh attestation verify has --signer-workflow, --source-ref
+# and --deny-self-hosted-runners, and stops, saying so, when it hasn't. --github-json and --folder
+# take a release's files as they are: they're for checks, and for a tree built from files you've
+# checked yourself.
 # build writes this, newer files in a scratch folder first, then moves it to <out-dir>, which must
 # be empty or missing:
 #   index.html                           what this is, and a link to the install page
@@ -1002,7 +1004,8 @@ case $command in
             releaseFiles "$tag"
             takeRelease "$tag" "$dir" true
         done
-        # And every other release, for checkTimes alone. Its files go once read.
+        # And every other release, for checkTimes, with the same checks of its files, which stop the
+        # run as for a release served. Its files go once read.
         for tag in "${tags[@]+"${tags[@]}"}"; do
             [[ -z ${suitesOf[$tag]:-} ]] || continue
             releaseFiles "$tag"
