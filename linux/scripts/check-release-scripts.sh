@@ -15,7 +15,8 @@
 #   refusal of a draft, of a release that's the latest, and of a Linux latest release, for a release
 #   and by hand, with the command it prints; key's refusals of a secret with the main key's secret
 #   part, or another key's, or other subkeys'; build's stop when the subkey ends within 14 days,
-#   and its warning when it ends within a year with no later subkey in the keyring, and that the
+#   and its warning when it ends within a year with no later subkey in the keyring, its stop when a
+#   suite's newest would go back from what's served, unless --allow-older lets it, and that the
 #   subkey and its passphrase are gone once it has signed or stopped; deploy, twice, to a local bare
 #   repository, as one commit each time, and with a stand-in for ssh, to GitHub's address, with the
 #   deploy key's file and GitHub's host key; that no secret is printed; and that clean leaves
@@ -987,6 +988,33 @@ git -C "$pages" show refs/heads/gh-pages:dists/stable/main/binary-amd64/Packages
     bad "The second deploy doesn't serve 1.0.1."
 [[ $(git -C "$pages" rev-parse refs/heads/main) == "$mainBefore" ]] || bad "The second deploy changed main."
 ok "deploy again: gh-pages is the new tree's one commit alone, with no history"
+
+# 1.0.1 made a draft, to stop serving it: each suite's newest would go back from what's served,
+# which build refuses, unless --allow-older lets it.
+passes "previous after the second publish" publish previous --from "$pages" --out "$work/previous-3"
+withdrawn=$work/withdrawn
+mkdir -p "$withdrawn"
+cp -a "$releases/linux-v1.0.0-beta.1" "$releases/linux-v1.0.0" "$withdrawn/"
+passes "clean" publish clean --work "$runWork"
+newRun
+APT_SIGNING_KEY=$(secretOf reqly "$passphrase" "$fpr!") APT_SIGNING_PASSPHRASE=$passphrase \
+    passes "key for a release made a draft" publish key --work "$runWork"
+refuses "build with a release made a draft" "stable's newest for amd64 would go back from 1.0.1-1" publish build \
+    --work "$runWork" --keyring "$committed" --signing-key "$fpr" --folder "$withdrawn" --previous "$work/previous-3" \
+    --out "$runWork/tree"
+grep -qF -- "--allow-older" <<<"$said" || bad "build with a release made a draft didn't say how to go on: $said"
+passes "clean" publish clean --work "$runWork"
+newRun
+APT_SIGNING_KEY=$(secretOf reqly "$passphrase" "$fpr!") APT_SIGNING_PASSPHRASE=$passphrase \
+    passes "key for a release made a draft" publish key --work "$runWork"
+passes "build with a release made a draft, and --allow-older" publish build --work "$runWork" --keyring "$committed" \
+    --signing-key "$fpr" --folder "$withdrawn" --previous "$work/previous-3" --allow-older --out "$runWork/tree"
+grep -qF "warning: stable's newest for amd64 goes back from 1.0.1-1" <<<"$told" ||
+    bad "build with --allow-older didn't warn: $told"
+! grep -qx 'Version: 1.0.1-1' "$runWork/tree/dists/stable/main/binary-amd64/Packages" ||
+    bad "build with --allow-older still serves 1.0.1."
+ok "build: a suite's newest going back from what's served stops it, as when a release was made a draft," \
+    "unless --allow-older lets it, with a warning"
 
 cp -a "$runWork/tree" "$work/no-cname"
 rm "$work/no-cname/CNAME"

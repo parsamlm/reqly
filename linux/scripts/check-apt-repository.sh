@@ -12,9 +12,10 @@
 # by a beta outside both suites that sorts above a release served; the subkey's and the main key's
 # dates, a subkey that has ended, served by releases that have it ended too, and that no agent signs
 # once it's done; the by-hash files it carries forward, and for how long; that apt reads what it
-# builds, through check; and that check, and apt, refuse a tree that's been changed. Run it as root
-# in a throwaway container of a system Reqly supports, as CI does, with apt-utils, gpg, gpg-agent,
-# gpgv, xz-utils, curl and jq installed:
+# builds, through check; that a suite's newest never goes back from the tree before, unless
+# --allow-older says it may; and that check, and apt, refuse a tree that's been changed. Run it as
+# root in a throwaway container of a system Reqly supports, as CI does, with apt-utils, gpg,
+# gpg-agent, gpgv, xz-utils, curl and jq installed:
 #   linux/scripts/check-apt-repository.sh [gpgv|sqv]
 # The argument is what apt must check signatures with there: gpgv on Ubuntu, sqv on Debian 13.
 set -euo pipefail
@@ -1015,6 +1016,26 @@ ok "an hour on, only the previous tree's own indexes go forward"
 
 refuses "a suite's newest going back" "would go back from 1.3.0-1" build --folder "$A" --previous "$work/tree-b" \
     "$work/out"
+# As when 1.3.0's release was made a draft to stop serving it: each suite's newest goes back, with a
+# warning, and the previous tree's indexes still go forward.
+build --folder "$A" --previous "$work/tree-b" --allow-older "$work/tree-older" >"$work/said" 2>&1 ||
+    bad "build with --allow-older failed: $(cat "$work/said")"
+for suite in stable beta; do
+    for arch in amd64 arm64; do
+        grep -qF "warning: $suite's newest for $arch goes back from 1.3.0-1" "$work/said" ||
+            bad "build with --allow-older didn't warn that $suite's newest for $arch goes back: $(cat "$work/said")"
+        ! grep -qx 'Version: 1.3.0-1' "$work/tree-older/dists/$suite/main/binary-$arch/Packages" ||
+            bad "With --allow-older, $suite still serves 1.3.0-1 for $arch."
+    done
+    while read -r entry; do
+        byHash "$work/tree-older" "$suite" "$entry" ||
+            bad "With --allow-older, $suite's ${entry%/*} from the previous tree wasn't carried forward."
+    done < <(hashes "$work/tree-b/dists/$suite/Release")
+done
+[[ $(poolOf "$work/tree-older") != *reqly_1.3.0-1_* ]] || bad "With --allow-older, the pool has $(poolOf "$work/tree-older")"
+bash "$script" check "$work/tree-older" --keyring "$work/keyring.pgp" ${verifier:+--verifier "$verifier"} \
+    >"$work/said" 2>&1 || bad "check of the tree that went back failed: $(cat "$work/said")"
+ok "with --allow-older, a suite's newest goes back, with a warning, and the previous tree's indexes go forward"
 copyOf "$A" "$work/odd"
 fakeDeb 1.1.0-1 amd64 "$work/keyring.pgp" "$work/odd/linux-v1.1.0/reqly-1.1.0-amd64.deb" "other bytes"
 (cd "$work/odd/linux-v1.1.0" && sha256sum reqly-*.deb >SHA256SUMS)

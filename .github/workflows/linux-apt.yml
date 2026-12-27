@@ -4,11 +4,13 @@ name: Linux apt repository
 # published Linux releases with linux/scripts/apt-repository.sh, signs it with Reqly's apt subkey,
 # checks it as apt reads it, and deploys it: one commit, force-pushed to reqly-apt's gh-pages
 # branch, which GitHub Pages serves. Run by hand, it does the same, to build the tree again from
-# Releases; with dry-run, the default, it deploys nothing and keeps the tree with the run. It's off
-# until the repository variable APT_SIGNING_FINGERPRINT is set, as private/releasing.md says: until
-# then it warns and stops, but a dry run signs with a throwaway key it makes. The subkey and the
-# deploy key are secrets of the environment apt, which only main and linux-v* tags may use. The
-# steps are linux/scripts/apt-publish.sh's, which CI checks with stand-ins.
+# Releases; with dry-run, the default, it deploys nothing and keeps the tree with the run, and with
+# allow-older, a suite's newest version may go back, as after you've made its release a draft to
+# stop serving it. It's off until the repository variable APT_SIGNING_FINGERPRINT is set, as
+# private/releasing.md says: until then it warns and stops, but a dry run signs with a throwaway
+# key it makes. The subkey and the deploy key are secrets of the environment apt, which only main
+# and linux-v* tags may use. The steps are linux/scripts/apt-publish.sh's, which CI checks with
+# stand-ins.
 on:
   release:
     types: [published]
@@ -18,6 +20,10 @@ on:
         description: Build and check the tree, and keep it with the run, deploying nothing
         type: boolean
         default: true
+      allow-older:
+        description: Let a suite's newest version go back, as after you've made its release a draft
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -50,6 +56,7 @@ jobs:
       EVENT: ${{ github.event_name }}
       TAG: ${{ github.event.release.tag_name }}
       DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+      ALLOW_OLDER: ${{ github.event_name == 'workflow_dispatch' && inputs.allow-older }}
       APT_SIGNING_FINGERPRINT: ${{ vars.APT_SIGNING_FINGERPRINT }}
       REPOSITORY: ${{ github.repository }}
       PAGES: ${{ github.repository_owner }}/reqly-apt
@@ -124,6 +131,7 @@ jobs:
         run: |
           previous=()
           [[ -z $PREVIOUS ]] || previous=(--previous "$PREVIOUS")
+          [[ $ALLOW_OLDER != true ]] || previous+=(--allow-older)
           linux/scripts/apt-publish.sh build --work "$RUNNER_TEMP/reqly-apt" --keyring "$KEYRING" \
             --signing-key "$FINGERPRINT" --github "$REPOSITORY" "${previous[@]}" --out "$RUNNER_TEMP/apt-tree"
 

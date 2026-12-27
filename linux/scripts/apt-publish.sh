@@ -6,7 +6,7 @@
 #   linux/scripts/apt-publish.sh key --work <folder> [--throwaway]
 #   linux/scripts/apt-publish.sh previous --from <repository> --out <folder>
 #   linux/scripts/apt-publish.sh build --work <folder> --keyring <file> --signing-key <fingerprint>
-#       (--github <owner>/<repo> | --folder <folder>) [--previous <folder>] --out <folder>
+#       (--github <owner>/<repo> | --folder <folder>) [--previous <folder> [--allow-older]] --out <folder>
 #   linux/scripts/apt-publish.sh deploy --work <folder> --tree <folder> --to <repository> --message <text>
 #   linux/scripts/apt-publish.sh clean --work <folder>
 # Each says what the next steps need, as name=value lines, which it also adds to $GITHUB_OUTPUT
@@ -37,11 +37,13 @@
 #   previous      <folder>, or nothing
 # build runs apt-repository.sh build with <folder>'s GnuPG folder and passphrase. That stops if the
 # subkey ends within 14 days, and warns when it ends within a year and the keyring has no subkey
-# that ends later. Once that's done, whether it signed or stopped, build deletes the GnuPG folder
-# and the passphrase, so the subkey is gone before the steps after it run. Then it adds what GitHub
-# Pages needs: .nojekyll, so Pages serves every file as it is, and CNAME, apt.reqly.net. In GitHub
-# Actions the releases come only from --github, so apt-repository.sh checks each .deb's
-# attestation; --folder is for checks. It says:
+# that ends later. It also stops when a suite's newest version would go back from --previous's,
+# unless --allow-older lets it, as when you've made that release a draft to stop serving it. Once
+# that's done, whether it signed or stopped, build deletes the GnuPG folder and the passphrase, so
+# the subkey is gone before the steps after it run. Then it adds what GitHub Pages needs:
+# .nojekyll, so Pages serves every file as it is, and CNAME, apt.reqly.net. In GitHub Actions the
+# releases come only from --github, so apt-repository.sh checks each .deb's attestation; --folder is
+# for checks. It says:
 #   tree          <out>
 # deploy makes one commit of the tree, with no history, so old .debs never pile up in git, and
 # force-pushes it to the gh-pages branch of <repository>, whose name must be reqly-apt, never the
@@ -93,10 +95,11 @@ export GIT_TERMINAL_PROMPT=0
 [[ $# -ge 1 ]] || usage
 command=$1
 shift
-work= throwaway=false from= out= keyring= signing= github= folder= previous= tree= to= message=
+work= throwaway=false from= out= keyring= signing= github= folder= previous= allowOlder=false tree= to= message=
 while [[ $# -gt 0 ]]; do
     case $1 in
         --throwaway) throwaway=true ;;
+        --allow-older) allowOlder=true ;;
         --work | --from | --out | --keyring | --signing-key | --github | --folder | --previous | --tree | --to | \
             --message)
             [[ $# -ge 2 && -n $2 ]] || usage
@@ -304,6 +307,7 @@ case $command in
         options=(--keyring "$keyring" --signing-key "$signing")
         [[ ! -f $work/passphrase ]] || options+=(--passphrase-file "$work/passphrase")
         [[ -z $previous ]] || options+=(--previous "$previous")
+        ! $allowOlder || options+=(--allow-older)
         built=0
         GNUPGHOME=$work/gnupg bash "$root/linux/scripts/apt-repository.sh" build "${source[@]}" "${options[@]}" \
             "$out" >&2 || built=$?

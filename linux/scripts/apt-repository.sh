@@ -2,7 +2,7 @@
 # Builds Reqly for Linux's apt repository, the tree https://apt.reqly.net serves, from the published
 # Linux releases, or checks one:
 #   linux/scripts/apt-repository.sh build <releases> --keyring <file> --signing-key <fingerprint>
-#       [--passphrase-file <file>] [--previous <tree>] <out-dir>
+#       [--passphrase-file <file>] [--previous <tree> [--allow-older]] <out-dir>
 #   linux/scripts/apt-repository.sh list <releases>
 #   linux/scripts/apt-repository.sh check <tree> --keyring <file> [--verifier gpgv|sqv]
 # <releases> says where the releases come from, and is one of:
@@ -79,8 +79,11 @@
 # indexes its Release files name are carried forward by hash, as a cache may serve its old
 # InRelease for 10 minutes, and apt then asks for them by hash. When that tree was built within the
 # hour, every index it has by hash goes forward, those it carried too, since the InRelease before
-# it may still be served. Nothing else is kept between runs. build then checks the tree's sums and
-# signatures, with gpgv, and with sqv when it's there.
+# it may still be served. A suite's newest version for an architecture never goes back from
+# --previous's, which would mean a release that's gone, or a list that's short, unless
+# --allow-older says it may, as when you've made that release a draft to stop serving it: then
+# build warns of each that goes back. Nothing else is kept between runs. build then checks the
+# tree's sums and signatures, with gpgv, and with sqv when it's there.
 # list prints the releases build would take, newest first: the tag, the Debian version and its
 # suites. It downloads nothing.
 # check is for a container of a system Reqly supports, as root: apt reads the tree through a file:
@@ -135,7 +138,7 @@ case $command in
     *) usage ;;
 esac
 
-github= json= folder= keyring= signing= passphraseFile= previous= verifier=
+github= json= folder= keyring= signing= passphraseFile= previous= verifier= allowOlder=false
 positional=()
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -146,6 +149,7 @@ while [[ $# -gt 0 ]]; do
         --signing-key) [[ $# -ge 2 ]] || usage; signing=$2; shift 2 ;;
         --passphrase-file) [[ $# -ge 2 ]] || usage; passphraseFile=$2; shift 2 ;;
         --previous) [[ $# -ge 2 ]] || usage; previous=$2; shift 2 ;;
+        --allow-older) allowOlder=true; shift ;;
         --verifier) [[ $# -ge 2 && ($2 == gpgv || $2 == sqv) ]] || usage; verifier=$2; shift 2 ;;
         -h | --help) usage ;;
         -*) usage ;;
@@ -738,7 +742,8 @@ writeIndexes() {
 }
 
 # A suite's newest version never goes back from the previous tree's: that would mean a release
-# that's gone, or a list that's short, such as GitHub's answering part of it.
+# that's gone, or a list that's short, such as GitHub's answering part of it. With --allow-older
+# it may, as when that release was made a draft, and each that does is a warning.
 highest() {
     local version top=
     [[ -f $1 ]] || return 0
@@ -756,9 +761,14 @@ checkNotBack() {
         for arch in "${architectures[@]}"; do
             was=$(highest "$previous/dists/$suite/main/binary-$arch/Packages")
             now=$(highest "$tree/dists/$suite/main/binary-$arch/Packages")
-            [[ -z $was ]] || { [[ -n $now ]] && dpkg --compare-versions "$now" ge "$was"; } ||
-                fail "$suite's newest for $arch would go back from $was, in $previous, to ${now:-nothing}." \
-                    "Is a release missing from the list?"
+            if [[ -z $was ]] || { [[ -n $now ]] && dpkg --compare-versions "$now" ge "$was"; }; then
+                continue
+            fi
+            $allowOlder || fail "$suite's newest for $arch would go back from $was, in $previous, to" \
+                "${now:-nothing}. Is a release missing from the list? If you've made it a draft to stop serving" \
+                "it, build again with --allow-older."
+            warn "$suite's newest for $arch goes back from $was, in $previous, to ${now:-nothing}, as" \
+                "--allow-older lets it."
         done
     done
 }
