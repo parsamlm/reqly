@@ -1032,7 +1032,8 @@ for suite in stable beta; do
             bad "With --allow-older, $suite's ${entry%/*} from the previous tree wasn't carried forward."
     done < <(hashes "$work/tree-b/dists/$suite/Release")
 done
-[[ $(poolOf "$work/tree-older") != *reqly_1.3.0-1_* ]] || bad "With --allow-older, the pool has $(poolOf "$work/tree-older")"
+[[ $(poolOf "$work/tree-older") != *reqly_1.3.0-1_* ]] ||
+    bad "With --allow-older, the pool has $(poolOf "$work/tree-older")"
 bash "$script" check "$work/tree-older" --keyring "$work/keyring.pgp" ${verifier:+--verifier "$verifier"} \
     >"$work/said" 2>&1 || bad "check of the tree that went back failed: $(cat "$work/said")"
 ok "with --allow-older, a suite's newest goes back, with a warning, and the previous tree's indexes go forward"
