@@ -1,0 +1,927 @@
+#!/bin/bash
+# Checks the scripts .github/workflows/linux-release.yml and linux-apt.yml run, which GitHub runs
+# only once they're on main, with keys made here and thrown away, and stand-ins for GitHub, so
+# nothing reaches the network:
+# - throwaway-keyring.sh: the keyring's shape, and that nothing of its secret half stays;
+# - release-version.sh, against made-up lists of releases, in both of gh's shapes: every refusal
+#   for a tag, and every pass, a release's and a beta's, with what it says, and a run by hand's,
+#   with the throwaway key and with Reqly's;
+# - release-draft.sh, with a stand-in for gh that keeps what it's asked: the files it checks, the
+#   release it drafts, and what it refuses;
+# - apt-publish.sh's steps, with that stand-in for gh: what gate decides for each event, release's
+#   refusal of a draft, of a release that's the latest, and of a Linux latest release, with the
+#   command it prints; key's refusals of a secret with the main key's secret part, or another
+#   key's, or other subkeys'; build's stop when the subkey ends within 14 days, and its warning
+#   when it ends within a year with no later subkey in the keyring; deploy, twice, to a local bare
+#   repository, as one commit each time, and with a stand-in for ssh, to GitHub's address, with the
+#   deploy key's file and GitHub's host key; that no secret is printed; and that clean leaves
+#   nothing, with no gpg-agent running. Then the whole of a release's run, step after step.
+# Run it in a throwaway container of a system Reqly supports, as CI does, with jq, gpg, gpg-agent,
+# gpgv, git, apt-utils and xz-utils installed:
+#   linux/scripts/check-release-scripts.sh
+set -euo pipefail
+
+if [[ $# -gt 0 ]]; then
+    sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//' >&2
+    exit 2
+fi
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+source=$(cd "$here/../.." && pwd)
+for tool in jq gpg gpg-agent gpgv git apt-ftparchive xz dpkg-deb perl; do
+    command -v "$tool" >/dev/null || { echo "check-release-scripts.sh: there's no $tool here." >&2; exit 1; }
+done
+work=$(mktemp -d "${TMPDIR:-/tmp}/reqly-release-check.XXXXXX")
+cleanup() {
+    local home
+    for home in "$work"/keys/* "$work"/run-*/gnupg; do
+        [[ ! -d $home ]] || gpgconf --homedir "$home" --kill all 2>/dev/null || true
+    done
+    rm -rf "$work"
+}
+trap cleanup EXIT
+start=$(date +%s)
+passed=0
+
+ok() {
+    echo "ok: $*"
+    passed=$((passed + 1))
+}
+bad() {
+    echo "check-release-scripts.sh: $*" >&2
+    exit 1
+}
+# Runs a command that must fail, saying something with this text in it. Sets said.
+refuses() {
+    local what=$1 text=$2
+    shift 2
+    if said=$("$@" 2>&1); then
+        bad "$what: it didn't refuse. It said: $said"
+    fi
+    grep -qF -- "$text" <<<"$said" || bad "$what: it refused otherwise: $said"
+    ok "$what"
+}
+# Runs a command that must pass. Sets said to its standard output, and told to its standard error.
+passes() {
+    local what=$1
+    shift
+    said=$("$@" 2>"$work/told") || bad "$what: it failed: $(cat "$work/told")"
+    told=$(<"$work/told")
+}
+
+# --- Keys ---------------------------------------------------------------------------------------
+
+# A GnuPG folder with a main key that only certifies, until the end given, and a signing subkey
+# for each end given after it. Prints the main key's fingerprint and the subkeys', a line each, and
+# leaves its public keyring in <name>.pgp.
+install -d -m 0700 "$work/keys" "$work/read"
+newKey() {
+    local name=$1 passphrase=$2 mainEnd=$3 home=$work/keys/$1 main end
+    shift 3
+    install -d -m 0700 "$home"
+    local gpg=(gpg --homedir "$home" --batch --pinentry-mode loopback --passphrase "$passphrase")
+    "${gpg[@]}" --quick-gen-key "Reqly check $name <$name@reqly.invalid>" ed25519 cert "$mainEnd" 2>/dev/null
+    main=$(gpg --homedir "$home" --batch --with-colons --list-keys 2>/dev/null |
+        awk -F: '$1 == "fpr" { print $10; exit }')
+    for end in "$@"; do
+        "${gpg[@]}" --quick-add-key "$main" ed25519 sign "$end" 2>/dev/null
+    done
+    gpgconf --homedir "$home" --kill gpg-agent
+    gpg --homedir "$home" --batch --export >"$work/keys/$name.pgp" 2>/dev/null
+    gpg --homedir "$home" --batch --with-colons --list-keys 2>/dev/null | awk -F: '$1 == "fpr" { print $10 }'
+}
+# A subkey's secret part, armored, as APT_SIGNING_KEY holds it: the subkeys named, or all of them.
+secretOf() {
+    local name=$1 passphrase=$2
+    shift 2
+    gpg --homedir "$work/keys/$name" --batch --pinentry-mode loopback --passphrase "$passphrase" --armor \
+        --export-secret-subkeys "$@" 2>/dev/null
+    gpgconf --homedir "$work/keys/$name" --kill gpg-agent
+}
+fingerprints() {
+    gpg --homedir "$work/read" --batch --with-colons --show-keys "$1" 2>/dev/null | awk -F: '$1 == "fpr" { print $10 }'
+}
+
+passphrase='two words'
+mapfile -t reqly < <(newKey reqly "$passphrase" never never)
+mapfile -t other < <(newKey other '' never never)
+mapfile -t double < <(newKey double '' never never never)
+mapfile -t soon < <(newKey soon '' never 7d)
+mapfile -t month < <(newKey month '' never 30d)
+mapfile -t mainSoon < <(newKey main-soon '' 7d never)
+newKey half-year '' never 200d >/dev/null
+newKey half-year-later '' never 200d never >/dev/null
+mapfile -t encrypt < <(newKey encrypt '' never)
+gpg --homedir "$work/keys/encrypt" --batch --pinentry-mode loopback --passphrase '' --quick-add-key "${encrypt[0]}" \
+    cv25519 encr never 2>/dev/null
+gpg --homedir "$work/keys/encrypt" --batch --export >"$work/keys/encrypt.pgp" 2>/dev/null
+mapfile -t encrypt < <(fingerprints "$work/keys/encrypt.pgp")
+# Made as if in 2020, its subkey ended that year.
+install -d -m 0700 "$work/keys/expired"
+gpg --homedir "$work/keys/expired" --batch --pinentry-mode loopback --passphrase '' \
+    --faked-system-time 20200101T000000 --quick-gen-key 'Expired <expired@reqly.invalid>' ed25519 cert never 2>/dev/null
+mapfile -t expired < <(gpg --homedir "$work/keys/expired" --batch --with-colons --list-keys 2>/dev/null |
+    awk -F: '$1 == "fpr" { print $10 }')
+gpg --homedir "$work/keys/expired" --batch --pinentry-mode loopback --passphrase '' \
+    --faked-system-time 20200101T000000 --quick-add-key "${expired[0]}" ed25519 sign 2020-12-31 2>/dev/null
+gpg --homedir "$work/keys/expired" --batch --export >"$work/keys/expired.pgp" 2>/dev/null
+mapfile -t expired < <(fingerprints "$work/keys/expired.pgp")
+# A main key revoked.
+mapfile -t gone < <(newKey gone '' never never)
+printf 'revkey\ny\n0\n\ny\nsave\n' | gpg --homedir "$work/keys/gone" --batch --pinentry-mode loopback \
+    --passphrase '' --command-fd 0 --edit-key "${gone[0]}" >/dev/null 2>&1
+gpg --homedir "$work/keys/gone" --batch --export >"$work/keys/gone.pgp" 2>/dev/null
+cat "$work/keys/reqly.pgp" "$work/keys/other.pgp" >"$work/keys/two.pgp"
+printf 'not a keyring\n' >"$work/keys/garbage.pgp"
+
+# throwaway-keyring.sh: a main key that only certifies, a first subkey revoked, a second in force,
+# as if in 2020, with no secret part, and nothing left in its temporary folder.
+install -d "$work/tmp"
+refuses "throwaway-keyring.sh needs a file" "throwaway-keyring.sh <keyring>" bash "$here/throwaway-keyring.sh"
+TMPDIR=$work/tmp passes "throwaway-keyring.sh" bash "$here/throwaway-keyring.sh" "$work/keys/throwaway.pgp"
+[[ -z $(ls -A "$work/tmp") ]] || bad "throwaway-keyring.sh left $(ls -A "$work/tmp") in its temporary folder."
+# Each key's kind, whether it's revoked, when it was made, and what it can do itself.
+listing=$(gpg --homedir "$work/read" --batch --with-colons --fixed-list-mode --show-keys "$work/keys/throwaway.pgp" |
+    awk -F: '$1 == "pub" || $1 == "sub" { caps = $12; gsub(/[A-Z]/, "", caps)
+        printf "%s:%s:%s:%s ", $1, ($2 == "r" ? "revoked" : "in-force"), $6, caps }')
+first=$(date -u -d 2020-01-01 +%s) second=$(date -u -d 2020-02-01 +%s)
+[[ $listing == "pub:in-force:$first:c sub:revoked:$first:s sub:in-force:$second:s " ]] ||
+    bad "throwaway-keyring.sh's key is $listing"
+! gpg --homedir "$work/read" --batch --list-packets "$work/keys/throwaway.pgp" 2>/dev/null | grep -q 'secret' ||
+    bad "throwaway-keyring.sh's keyring has a secret part."
+mapfile -t throwaway < <(fingerprints "$work/keys/throwaway.pgp")
+ok "throwaway-keyring.sh: a main key that only certifies, a subkey revoked, one in force, no secret, nothing left"
+
+# --- A copy of the repository's files the scripts read --------------------------------------------
+
+repo=$work/repo
+mkdir -p "$repo/linux/scripts" "$repo/linux/Sources/ReqlyApp" "$repo/linux/packaging"
+cp "$here"/{release-version,release-draft,apt-publish,apt-repository}.sh "$repo/linux/scripts/"
+committed=$repo/linux/packaging/reqly-archive-keyring.pgp
+# App.version, in a copy of App.swift.
+appVersion() {
+    sed 's/^\( *static let version = \)".*"$/\1"'"$1"'"/' "$source/linux/Sources/ReqlyApp/App.swift" \
+        >"$repo/linux/Sources/ReqlyApp/App.swift"
+    grep -qF "static let version = \"$1\"" "$repo/linux/Sources/ReqlyApp/App.swift" ||
+        bad "App.swift has no version line to change."
+}
+# The metainfo's releases, in a copy of it.
+metainfo() {
+    RELEASES=$1 perl -0777 -pe 's{<releases\s*/>|<releases>.*?</releases>}{<releases>$ENV{RELEASES}</releases>}s' \
+        "$source/linux/packaging/net.reqly.Reqly.metainfo.xml" >"$repo/linux/packaging/net.reqly.Reqly.metainfo.xml"
+}
+keyring() {
+    if [[ $1 == none ]]; then
+        rm -f "$committed"
+    else
+        cp "$work/keys/$1.pgp" "$committed"
+    fi
+}
+today=$(date -u +%F)
+# A list of releases, from tag:draft:prerelease lines: in gh release list --json's shape, or
+# GitHub's API's, in two pages.
+ghList() {
+    local file=$1 spec tag draft pre
+    shift
+    for spec in "$@"; do
+        IFS=: read -r tag draft pre <<<"$spec"
+        jq -n --arg tag "$tag" --argjson draft "$draft" --argjson pre "$pre" \
+            '{tagName: $tag, isDraft: $draft, isPrerelease: $pre, name: $tag}'
+    done | jq -s . >"$file"
+}
+apiList() {
+    local file=$1 spec tag draft pre
+    shift
+    for spec in "$@"; do
+        IFS=: read -r tag draft pre <<<"$spec"
+        jq -n --arg tag "$tag" --argjson draft "$draft" --argjson pre "$pre" \
+            '{tag_name: $tag, draft: $draft, prerelease: $pre, assets: []}'
+    done >"$file.each"
+    { jq -s '.[:2]' "$file.each"; jq -s '.[2:]' "$file.each"; } >"$file"
+    rm "$file.each"
+}
+mac=(v1.0:false:false v1.0.1:false:false windows-v1.0.0-beta.1:false:true windows-v1.0.0-beta.2:false:true)
+version() { bash "$repo/linux/scripts/release-version.sh" "$@"; }
+fpr=${reqly[1]}
+
+# --- release-version.sh: what passes --------------------------------------------------------------
+
+lists=$work/lists
+mkdir -p "$lists"
+ghList "$lists/mac.json" "${mac[@]}"
+appVersion 1.0.0
+metainfo "<release version=\"1.0.0\" date=\"$today\"><description><p>The first.</p></description></release>"
+keyring reqly
+: >"$work/output"
+APT_SIGNING_FINGERPRINT=$fpr GITHUB_OUTPUT=$work/output passes "a release" \
+    version tag linux-v1.0.0 --releases "$lists/mac.json"
+expected="tag=linux-v1.0.0
+version=1.0.0
+debian=1.0.0-1
+name=1.0.0
+prerelease=false
+previous=
+keyring=linux/packaging/reqly-archive-keyring.pgp
+throwaway=false
+draft=true"
+[[ $said == "$expected" ]] || bad "A release: it said $said"
+[[ $(<"$work/output") == "$expected" ]] || bad "A release: \$GITHUB_OUTPUT has $(<"$work/output")"
+ok "a release, beside the Mac's and Windows' releases, says what the build needs, in \$GITHUB_OUTPUT too"
+
+appVersion 1.0.0-beta.1
+metainfo "<release version=\"1.0.0~beta.1\" date=\"$today\"/>"
+APT_SIGNING_FINGERPRINT=$fpr passes "a beta" version tag linux-v1.0.0-beta.1 --releases "$lists/mac.json"
+[[ $said == *$'\ndebian=1.0.0~beta.1-1\nname=1.0.0-beta.1\nprerelease=true\nprevious=\n'* ]] ||
+    bad "A beta: it said $said"
+ok "a beta: 1.0.0~beta.1-1, a prerelease, with the metainfo's 1.0.0~beta.1"
+
+# The release after two betas, with GitHub's API's shape, in two pages; drafts never count, and
+# a later beta's draft isn't a release to be above.
+appVersion 1.0.0
+metainfo "<release version=\"1.0.0\" date=\"$today\"/><release version=\"1.0.0~beta.2\" date=\"2026-12-01\"/>"
+apiList "$lists/betas.json" "${mac[@]}" linux-v1.0.0-beta.1:false:true linux-v1.0.0-beta.2:false:true \
+    linux-v1.0.0-beta.3:true:true linux-v2.0.0:true:false
+APT_SIGNING_FINGERPRINT=$fpr passes "a release after betas" version tag linux-v1.0.0 --releases "$lists/betas.json"
+[[ $said == *$'\nprevious=linux-v1.0.0-beta.2\n'* ]] || bad "A release after betas: it said $said"
+ok "a release after two betas, from GitHub's API in two pages: installed over the second; drafts don't count"
+
+appVersion 1.0.0-beta.10
+metainfo "<release version=\"1.0.0~beta.10\" date=\"$today\"/>"
+ghList "$lists/nine.json" linux-v1.0.0-beta.2:false:true linux-v1.0.0-beta.9:false:true
+APT_SIGNING_FINGERPRINT=$fpr passes "beta 10" version tag linux-v1.0.0-beta.10 --releases "$lists/nine.json"
+[[ $said == *$'\nprevious=linux-v1.0.0-beta.9\n'* ]] || bad "Beta 10: it said $said"
+ok "beta 10 is above beta 9, by dpkg's order"
+
+appVersion 1.1.0
+metainfo "<!-- <release version=\"9.9.9\" date=\"$today\"/> -->
+    <release version=\"1.1.0\" date=\"$(date -u -d yesterday +%F)\"/>"
+ghList "$lists/many.json" "${mac[@]}" linux-v1.0.0:false:false linux-v1.0.1:false:false \
+    linux-v1.1.0-beta.1:false:true linux-v1.0.2:false:false
+APT_SIGNING_FINGERPRINT="  ${fpr,,}! " passes "a release after several" \
+    version tag linux-v1.1.0 --releases "$lists/many.json"
+[[ $said == *$'\nprevious=linux-v1.1.0-beta.1\n'* ]] || bad "A release after several: it said $said"
+ok "1.1.0 over the newest below it, 1.1.0-beta.1; a fingerprint in small letters, with spaces and !;" \
+    "yesterday's date; a commented-out release"
+
+appVersion 1.0.0
+metainfo "<release version=\"1.0.0\" date=\"$(date -u -d tomorrow +%F)\"/>"
+for case in "month:${month[1]}" "throwaway:${throwaway[2]}"; do
+    keyring "${case%%:*}"
+    APT_SIGNING_FINGERPRINT=${case#*:} passes "keyring ${case%%:*}" version tag linux-v1.0.0 \
+        --releases "$lists/mac.json"
+done
+ok "a subkey that ends in 30 days, the second subkey of a keyring that revoked the first, and tomorrow's date," \
+    "as somewhere it's today"
+
+# --- release-version.sh: what a tag stops on --------------------------------------------------------
+
+appVersion 1.0.0
+metainfo "<release version=\"1.0.0\" date=\"$today\"/>"
+keyring reqly
+export APT_SIGNING_FINGERPRINT=$fpr
+for tag in linux-v1.0 linux-v01.0.0 linux-v1.0.0-rc.1 linux-v1.0.0-beta.0 linux-v1.0.0-beta.01 linux-v1.0.0-beta \
+    v1.0.0 linux-v1.0.0.1 'linux-v1.0.0 ' linux-v1.0.0-beta.1-1 ''; do
+    refuses "the tag '$tag'" "isn't a Linux release's tag" version tag "$tag" --releases "$lists/mac.json"
+done
+refuses "a tag that isn't App.version" "but App.version is 1.0.0" version tag linux-v1.0.1 --releases "$lists/mac.json"
+appVersion 1.0.0-beta.1
+refuses "a release's tag on a beta's App.version" "but App.version is 1.0.0-beta.1" \
+    version tag linux-v1.0.0 --releases "$lists/mac.json"
+sed '/static let version/d' "$source/linux/Sources/ReqlyApp/App.swift" >"$repo/linux/Sources/ReqlyApp/App.swift"
+refuses "App.swift without a version" "doesn't have one static let version" \
+    version tag linux-v1.0.0 --releases "$lists/mac.json"
+
+appVersion 1.0.0
+metainfo ""
+refuses "a metainfo with no release" "The metainfo has no release" version tag linux-v1.0.0 --releases "$lists/mac.json"
+metainfo "<release version=\"0.9.0\" date=\"$today\"/><release version=\"1.0.0\" date=\"$today\"/>"
+refuses "a metainfo whose newest is another" "newest release is 0.9.0, not 1.0.0" \
+    version tag linux-v1.0.0 --releases "$lists/mac.json"
+appVersion 1.0.0-beta.1
+metainfo "<release version=\"1.0.0-beta.1\" date=\"$today\"/>"
+refuses "a beta named with a -" "A beta's has a ~ for its -" \
+    version tag linux-v1.0.0-beta.1 --releases "$lists/mac.json"
+appVersion 1.0.0
+for date in none 2027-13-45 27-01-01 "$(date -u -d '+3 days' +%F)"; do
+    if [[ $date == none ]]; then
+        metainfo '<release version="1.0.0"/>'
+    else
+        metainfo "<release version=\"1.0.0\" date=\"$date\"/>"
+    fi
+    text="has no date"
+    [[ $date != 20??-??-?? || $date == 2027-13-45 ]] || text="after today"
+    refuses "a metainfo release dated $date" "$text" version tag linux-v1.0.0 --releases "$lists/mac.json"
+done
+
+metainfo "<release version=\"1.0.0\" date=\"$today\"/>"
+ghList "$lists/there.json" "${mac[@]}" linux-v1.0.0:false:false
+refuses "a release that's there" "There's a release for linux-v1.0.0 already" \
+    version tag linux-v1.0.0 --releases "$lists/there.json"
+apiList "$lists/draft.json" "${mac[@]}" linux-v1.0.0:true:false
+refuses "a draft that's there" "There's a draft release for linux-v1.0.0 already" \
+    version tag linux-v1.0.0 --releases "$lists/draft.json"
+appVersion 1.0.0-beta.1
+metainfo "<release version=\"1.0.0~beta.1\" date=\"$today\"/>"
+ghList "$lists/above.json" "${mac[@]}" linux-v1.0.0:false:false
+refuses "a beta below a release" "isn't above every published Linux release's version" \
+    version tag linux-v1.0.0-beta.1 --releases "$lists/above.json"
+appVersion 1.0.0-beta.2
+metainfo "<release version=\"1.0.0~beta.2\" date=\"$today\"/>"
+ghList "$lists/ten.json" linux-v1.0.0-beta.10:false:true
+refuses "beta 2 below beta 10" "1.0.0~beta.2-1 isn't above every published" \
+    version tag linux-v1.0.0-beta.2 --releases "$lists/ten.json"
+appVersion 1.0.0
+metainfo "<release version=\"1.0.0\" date=\"$today\"/>"
+ghList "$lists/later.json" linux-v1.0.1:false:false linux-v2.0.0-beta.1:false:true
+refuses "a release below two" "linux-v1.0.1 linux-v2.0.0-beta.1." \
+    version tag linux-v1.0.0 --releases "$lists/later.json"
+ghList "$lists/odd.json" linux-v1.0:false:false
+refuses "a published release with an odd tag" "The published release linux-v1.0 isn't named" \
+    version tag linux-v1.0.0 --releases "$lists/odd.json"
+printf '{"tag_name": "linux-v0.9.0"}\n' >"$lists/object.json"
+: >"$lists/empty.json"
+printf '[{"tagName": "linux-v0.9.0"}]\n' >"$lists/fields.json"
+refuses "a list that's an object" "isn't a list of releases" version tag linux-v1.0.0 --releases "$lists/object.json"
+refuses "an empty file" "isn't a list of releases" version tag linux-v1.0.0 --releases "$lists/empty.json"
+refuses "a missing file" "isn't a list of releases" version tag linux-v1.0.0 --releases "$lists/missing.json"
+refuses "a release without its fields" "without its tag, or whether it's a draft" \
+    version tag linux-v1.0.0 --releases "$lists/fields.json"
+
+for case in \
+    ":reqly:no APT_SIGNING_FINGERPRINT variable" \
+    "${fpr:1}:reqly:isn't a subkey's whole fingerprint" \
+    "${fpr}0:reqly:isn't a subkey's whole fingerprint" \
+    "$fpr:none:isn't committed" \
+    "$fpr:garbage:isn't a keyring of one key" \
+    "$fpr:two:isn't a keyring of one key" \
+    "${reqly[0]}:reqly:hasn't the subkey ${reqly[0]}" \
+    "${other[1]}:reqly:hasn't the subkey ${other[1]}" \
+    "${throwaway[1]}:throwaway:has been revoked or has ended" \
+    "${encrypt[1]}:encrypt:can't sign" \
+    "${expired[1]}:expired:has been revoked or has ended" \
+    "${soon[1]}:soon:ends within 14 days" \
+    "${mainSoon[1]}:main-soon:ends within 14 days" \
+    "${gone[1]}:gone:the main key has been revoked"; do
+    IFS=: read -r subkey file text <<<"$case"
+    keyring "$file"
+    APT_SIGNING_FINGERPRINT=$subkey refuses "the keyring $file with the subkey ${subkey:-none}" "$text" \
+        version tag linux-v1.0.0 --releases "$lists/mac.json"
+done
+keyring reqly
+refuses "no arguments" "release-version.sh tag <tag>" version
+refuses "a third mode" "release-version.sh tag <tag>" version release linux-v1.0.0 --releases "$lists/mac.json"
+
+# --- release-version.sh: a run by hand --------------------------------------------------------------
+
+appVersion 1.0.0-dev
+metainfo ""
+keyring none
+ghList "$lists/none.json"
+unset APT_SIGNING_FINGERPRINT
+GITHUB_ACTIONS=true GITHUB_OUTPUT=$work/hand passes "a run by hand before the key" \
+    version rehearsal 7 --releases "$lists/none.json"
+grep -q '^::notice::.*throwaway key' <<<"$said" || bad "A run by hand: it didn't say it uses a throwaway key: $said"
+grep -q "^::warning::A tag linux-v1.0.0-dev would stop here: .*no APT_SIGNING_FINGERPRINT" <<<"$said" ||
+    bad "A run by hand: it didn't warn of the missing variable: $said"
+[[ $(<"$work/hand") == "tag=linux-v1.0.0-dev
+version=1.0.0-dev
+debian=1.0.0~~ci7-1
+name=1.0.0-ci7
+prerelease=true
+previous=
+keyring=
+throwaway=true
+draft=false" ]] || bad "A run by hand: \$GITHUB_OUTPUT has $(<"$work/hand")"
+grep -qF 'would stop on 3 of its checks' <<<"$told" || bad "A run by hand: it said $told"
+ok "a run by hand before the key: CI's version, a throwaway key, no draft, and the 3 checks a tag would stop on," \
+    "as warnings"
+
+appVersion 1.1.0
+metainfo "<release version=\"1.1.0\" date=\"$today\"/>"
+keyring reqly
+ghList "$lists/one.json" "${mac[@]}" linux-v1.0.0:false:false
+APT_SIGNING_FINGERPRINT=$fpr passes "a run by hand with the key" version rehearsal 42 --releases "$lists/one.json"
+[[ $said == *$'\ndebian=1.1.0~~ci42-1\nname=1.1.0-ci42\nprerelease=false\nprevious=linux-v1.0.0\n'* &&
+    $said == *$'\nkeyring=linux/packaging/reqly-archive-keyring.pgp\nthrowaway=false\ndraft=false' ]] ||
+    bad "A run by hand with the key: it said $said"
+grep -qF 'would stop on 0 of its checks' <<<"$told" || bad "A run by hand with the key: it said $told"
+ok "a run by hand with the key: Reqly's keyring, installed over 1.0.0, nothing a tag would stop on"
+
+appVersion 1.0.0-dev
+ghList "$lists/beta.json" linux-v1.0.0-beta.1:false:true
+keyring none
+APT_SIGNING_FINGERPRINT=$fpr passes "a run by hand below a beta" version rehearsal 42 --releases "$lists/beta.json"
+[[ $said == *$'\nprevious=\nkeyring=\nthrowaway=true\n'* ]] || bad "A run by hand below a beta: it said $said"
+grep -qF "isn't committed" <<<"$told" || bad "A run by hand below a beta: it said $told"
+ok "a run by hand whose version, 1.0.0~~ci42-1, is below the beta's: nothing to install it over, and no keyring," \
+    "so a throwaway key's"
+appVersion dev
+refuses "a run by hand of no version" "doesn't start with a version's three numbers" \
+    version rehearsal 7 --releases "$lists/none.json"
+appVersion 1.0.0
+for run in 0 seven -1; do
+    refuses "a run numbered $run" "isn't a run's number" version rehearsal "$run" --releases "$lists/none.json"
+done
+
+# --- release-draft.sh, with a stand-in for gh -------------------------------------------------------
+
+# A stand-in for gh: it keeps each call's arguments, a line each, in $GH_STAND_IN/calls, and answers
+# from $GH_STAND_IN's files: api <path> from api/<path with each / as _>, or with its .error as an
+# error, or GitHub's 404; release view <tag> from release-<tag>, or its .error, or gh's "release not
+# found"; and release create, whose files must be there, by keeping its arguments in create.
+mkdir -p "$work/bin"
+cat >"$work/bin/gh" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >>"$GH_STAND_IN/calls"
+if [[ $1 == api ]]; then
+    shift
+    [[ $1 != --paginate ]] || shift
+    file=$GH_STAND_IN/api/${1//\//_}
+    if [[ -f $file ]]; then
+        cat "$file"
+    elif [[ -f $file.error ]]; then
+        cat "$file.error" >&2
+        exit 1
+    else
+        echo 'gh: Not Found (HTTP 404)' >&2
+        exit 1
+    fi
+elif [[ $1 == release && $2 == view ]]; then
+    if [[ -f $GH_STAND_IN/release-$3 ]]; then
+        cat "$GH_STAND_IN/release-$3"
+    elif [[ -f $GH_STAND_IN/release-$3.error ]]; then
+        cat "$GH_STAND_IN/release-$3.error" >&2
+        exit 1
+    else
+        echo 'release not found' >&2
+        exit 1
+    fi
+elif [[ $1 == release && $2 == create ]]; then
+    for argument in "$@"; do
+        [[ $argument != *.deb && $argument != SHA256SUMS ]] || [[ -f $argument ]] ||
+            { echo "no $argument" >&2; exit 1; }
+    done
+    printf '%s\n' "$@" >"$GH_STAND_IN/create"
+else
+    echo "The stand-in for gh doesn't know: $*" >&2
+    exit 1
+fi
+EOF
+chmod +x "$work/bin/gh"
+standIn() {
+    export GH_STAND_IN=$work/gh-$1
+    rm -rf "$GH_STAND_IN"
+    mkdir -p "$GH_STAND_IN/api"
+    : >"$GH_STAND_IN/calls"
+}
+# A stand-in for a package: its control fields alone.
+fakeDeb() {
+    local version=$1 arch=$2 out=$3 root=$work/deb-root
+    rm -rf "$root"
+    mkdir -p "$root/DEBIAN"
+    printf 'Package: reqly\nVersion: %s\nArchitecture: %s\nMaintainer: Reqly CI <ci@reqly.invalid>\n' \
+        "$version" "$arch" >"$root/DEBIAN/control"
+    printf 'Description: A stand-in for Reqly\n Made by check-release-scripts.sh.\n' >>"$root/DEBIAN/control"
+    dpkg-deb --root-owner-group -Zxz -b "$root" "$out" >/dev/null
+}
+draftFolder() {
+    local name=$1 debian=$2 folder=$work/draft-$1
+    rm -rf "$folder"
+    mkdir -p "$folder"
+    fakeDeb "$debian" amd64 "$folder/reqly-$name-amd64.deb"
+    fakeDeb "$debian" arm64 "$folder/reqly-$name-arm64.deb"
+    echo "$folder"
+}
+draft() { PATH=$work/bin:$PATH bash "$repo/linux/scripts/release-draft.sh" "$@"; }
+export GH_REPO=parsamlm/reqly
+
+standIn draft
+folder=$(draftFolder 1.0.0 1.0.0-1)
+TAG=linux-v1.0.0 VERSION=1.0.0 DEBIAN=1.0.0-1 PREVIOUS= PRERELEASE=false passes "a release's draft" draft "$folder"
+[[ $(<"$GH_STAND_IN/create") == "release
+create
+linux-v1.0.0
+--draft
+--latest=false
+--verify-tag
+--title
+Reqly for Linux 1.0.0
+--generate-notes
+reqly-1.0.0-amd64.deb
+reqly-1.0.0-arm64.deb
+SHA256SUMS" ]] || bad "A release's draft: gh was asked $(<"$GH_STAND_IN/create")"
+(cd "$folder" && sha256sum --quiet -c SHA256SUMS) || bad "A release's draft: SHA256SUMS doesn't match."
+[[ $(cut -d ' ' -f 3 "$folder/SHA256SUMS" | tr '\n' ' ') == "reqly-1.0.0-amd64.deb reqly-1.0.0-arm64.deb " ]] ||
+    bad "A release's draft: SHA256SUMS names $(cut -d ' ' -f 3 "$folder/SHA256SUMS")"
+grep -qx 'release view linux-v1.0.0 --json tagName,isDraft' "$GH_STAND_IN/calls" ||
+    bad "A release's draft: it didn't look for the release first: $(<"$GH_STAND_IN/calls")"
+ok "a release's draft: SHA256SUMS, never the latest, the tag GitHub has, with GitHub's notes"
+
+standIn beta
+folder=$(draftFolder 1.0.0-beta.2 1.0.0~beta.2-1)
+TAG=linux-v1.0.0-beta.2 VERSION=1.0.0-beta.2 DEBIAN=1.0.0~beta.2-1 PREVIOUS=linux-v1.0.0-beta.1 PRERELEASE=true \
+    passes "a beta's draft" draft "$folder"
+expected="release create linux-v1.0.0-beta.2 --draft --latest=false --verify-tag --title Reqly for Linux 1.0.0-beta.2"
+expected+=" --generate-notes --notes-start-tag linux-v1.0.0-beta.1 --prerelease reqly-1.0.0-beta.2-amd64.deb"
+expected+=" reqly-1.0.0-beta.2-arm64.deb SHA256SUMS "
+[[ $(tr '\n' ' ' <"$GH_STAND_IN/create") == "$expected" ]] ||
+    bad "A beta's draft: gh was asked $(<"$GH_STAND_IN/create")"
+ok "a beta's draft: a prerelease, with notes from the beta before"
+
+export TAG=linux-v1.0.0 VERSION=1.0.0 DEBIAN=1.0.0-1 PREVIOUS= PRERELEASE=false
+standIn there
+printf '{"tagName": "linux-v1.0.0", "isDraft": true}\n' >"$GH_STAND_IN/release-linux-v1.0.0"
+folder=$(draftFolder 1.0.0 1.0.0-1)
+refuses "a draft that's there" "There's a release for linux-v1.0.0 already" draft "$folder"
+standIn broken
+printf 'HTTP 502: Bad Gateway\n' >"$GH_STAND_IN/release-linux-v1.0.0.error"
+refuses "gh failing otherwise" "gh couldn't say whether there's a release" draft "$folder"
+standIn files
+fakeDeb 1.0.1-1 arm64 "$folder/reqly-1.0.0-arm64.deb"
+refuses "a .deb of another version" "says Package: reqly Version: 1.0.1-1" draft "$folder"
+fakeDeb 1.0.0-1 amd64 "$folder/reqly-1.0.0-arm64.deb"
+refuses "a .deb of the other architecture" "not reqly 1.0.0-1 for arm64" draft "$folder"
+folder=$(draftFolder 1.0.0 1.0.0-1)
+touch "$folder/notes.txt"
+refuses "a file more" "should hold reqly-1.0.0-amd64.deb and reqly-1.0.0-arm64.deb alone" draft "$folder"
+rm "$folder/notes.txt" "$folder/reqly-1.0.0-arm64.deb"
+refuses "a file less" "should hold reqly-1.0.0-amd64.deb and reqly-1.0.0-arm64.deb alone" draft "$folder"
+folder=$(draftFolder 1.0.0 1.0.0-1)
+TAG=linux-v1.0.1 refuses "a tag of another version" "TAG is linux-v1.0.1, but VERSION is 1.0.0" draft "$folder"
+TAG=linux-v1.0.0-beta.1 VERSION=1.0.0-beta.1 refuses "a beta not a prerelease" "but PRERELEASE is false" draft "$folder"
+PRERELEASE=true refuses "a release as a prerelease" "but PRERELEASE is true" draft "$folder"
+GH_REPO= refuses "no repository" "GH_REPO isn't set" draft "$folder"
+[[ ! -f $GH_STAND_IN/create ]] || bad "release-draft.sh drafted a release it refused."
+ok "release-draft.sh drafts nothing it refuses"
+unset TAG VERSION DEBIAN PREVIOUS PRERELEASE
+
+# --- apt-publish.sh: gate and release ---------------------------------------------------------------
+
+publish() { PATH=$work/bin:$PATH bash "$repo/linux/scripts/apt-publish.sh" "$@"; }
+for case in \
+    "release:linux-v1.0.0::$fpr:go=true signing=real deploy=true" \
+    "release:linux-v1.0.0-beta.1:true:$fpr:go=true signing=real deploy=true" \
+    "release:linux-v1.0.0:::go=false signing=none deploy=false" \
+    "workflow_dispatch::true::go=true signing=throwaway deploy=false" \
+    "workflow_dispatch::false::go=false signing=none deploy=false" \
+    "workflow_dispatch::true:$fpr:go=true signing=real deploy=false" \
+    "workflow_dispatch::false:$fpr:go=true signing=real deploy=true"; do
+    IFS=: read -r event tag dry variable expected <<<"$case"
+    : >"$work/output"
+    EVENT=$event TAG=$tag DRY_RUN=$dry APT_SIGNING_FINGERPRINT=$variable GITHUB_OUTPUT=$work/output \
+        GITHUB_ACTIONS=true passes "gate for $case" publish gate
+    [[ $(grep -v '^::' <<<"$said" | tr '\n' ' ') == "$expected " && $(tr '\n' ' ' <"$work/output") == "$expected " ]] ||
+        bad "gate for $case: it said $said, and \$GITHUB_OUTPUT has $(<"$work/output")"
+    case $expected in
+        go=false*)
+            grep -q '^::warning::No APT_SIGNING_FINGERPRINT variable' <<<"$said" || bad "gate for $case: $said" ;;
+        *throwaway*) grep -q '^::notice::.*throwaway key' <<<"$said" || bad "gate for $case: $said" ;;
+        *deploy=false) grep -q '^::notice::A dry run' <<<"$said" || bad "gate for $case: $said" ;;
+    esac
+done
+ok "gate: a release signs and deploys; a dry run signs and keeps the tree, with a throwaway key before the" \
+    "variable; without it, the rest stop, with a warning"
+EVENT=release TAG=linux-v1.0 refuses "gate for an odd tag" "isn't a Linux release's tag" publish gate
+EVENT=push refuses "gate for a push" "not release or workflow_dispatch" publish gate
+EVENT=workflow_dispatch DRY_RUN= refuses "gate for a run by hand without dry-run" "DRY_RUN is not set" publish gate
+
+export REPOSITORY=parsamlm/reqly
+releasesOf() {
+    local spec tag draft pre
+    for spec in "$@"; do
+        IFS=: read -r tag draft pre <<<"$spec"
+        jq -n --arg tag "$tag" --argjson draft "$draft" --argjson pre "$pre" \
+            '{tag_name: $tag, draft: $draft, prerelease: $pre}'
+    done | jq -s . >"$GH_STAND_IN/api/repos_parsamlm_reqly_releases"
+}
+latest() {
+    jq -n --arg tag "$1" '{tag_name: $tag, draft: false, prerelease: false}' \
+        >"$GH_STAND_IN/api/repos_parsamlm_reqly_releases_latest"
+}
+published() {
+    jq -n --arg tag "$1" --argjson draft "${2:-false}" '{tag_name: $tag, draft: $draft, prerelease: false}' \
+        >"$GH_STAND_IN/api/repos_parsamlm_reqly_releases_tags_$1"
+}
+standIn release
+releasesOf v1.0:false:false v1.2:false:false v1.10-beta.1:false:true v1.11:true:false v1.0.1:false:false \
+    linux-v1.0.0:false:false windows-v1.0.0-beta.2:false:true
+published linux-v1.0.0
+latest v1.2
+EVENT=release TAG=linux-v1.0.0 passes "release for a published release" publish release
+[[ -z $said && $told == *"linux-v1.0.0 is published, and isn't the latest release, v1.2 is."* ]] ||
+    bad "release: it said $said $told"
+ok "release: a published Linux release that isn't the latest"
+latest linux-v1.0.0
+EVENT=release TAG=linux-v1.0.0 refuses "a release that's the latest" \
+    "the latest again, then run this by hand: gh release edit v1.2 --repo parsamlm/reqly --latest" publish release
+EVENT=workflow_dispatch refuses "a run by hand while a Linux release is the latest" \
+    "The latest release is linux-v1.0.0, a Linux one" publish release
+grep -qF 'gh release edit v1.2 --repo parsamlm/reqly --latest' <<<"$said" || bad "It didn't print the command: $said"
+latest v1.2
+published linux-v1.0.0 true
+EVENT=release TAG=linux-v1.0.0 refuses "a release that's a draft" "The release linux-v1.0.0 is a draft" publish release
+rm "$GH_STAND_IN/api/repos_parsamlm_reqly_releases_tags_linux-v1.0.0"
+EVENT=release TAG=linux-v1.0.0 refuses "a release that's gone" "There's no published release linux-v1.0.0" \
+    publish release
+EVENT=workflow_dispatch passes "release for a run by hand" publish release
+[[ $told == *"the latest release is v1.2, not a Linux one."* ]] || bad "release by hand: it said $told"
+rm "$GH_STAND_IN/api/repos_parsamlm_reqly_releases_latest"
+EVENT=workflow_dispatch passes "release for a run by hand with no latest" publish release
+[[ $told == *"the latest release is none"* ]] || bad "release by hand with no latest: it said $told"
+printf 'gh: Server Error (HTTP 500)\n' >"$GH_STAND_IN/api/repos_parsamlm_reqly_releases_latest.error"
+EVENT=workflow_dispatch refuses "gh failing otherwise" "gh couldn't say which release is the latest" publish release
+ok "release: a run by hand when the latest is the Mac's, or there's none"
+REPOSITORY='parsamlm/reqly; true' EVENT=workflow_dispatch refuses "an odd repository" "not a repository" publish release
+
+# --- apt-publish.sh: key -------------------------------------------------------------------------
+
+run=0
+newRun() {
+    run=$((run + 1))
+    runWork=$work/run-$run
+}
+keyring reqly
+export APT_SIGNING_FINGERPRINT=$fpr
+newRun
+APT_SIGNING_KEY=$(secretOf reqly "$passphrase" "$fpr!") APT_SIGNING_PASSPHRASE=$passphrase \
+    passes "key" publish key --work "$runWork"
+[[ $said == "keyring=linux/packaging/reqly-archive-keyring.pgp
+fingerprint=$fpr" ]] || bad "key: it said $said"
+[[ $(stat -c %a "$runWork") == 700 && $(stat -c %a "$runWork/passphrase") == 600 &&
+    $(<"$runWork/passphrase") == "$passphrase" ]] ||
+    bad "key: the folder or the passphrase's file isn't only its owner's."
+ok "key: the subkey alone, in a folder only its owner can open, with its passphrase"
+for case in \
+    "the main key's secret part:holds the main key's secret part:reqly:$passphrase:" \
+    "another key's subkey:isn't a subkey of the main key:other::" \
+    "both subkeys' secret parts:holds other subkeys' secret parts too:double::${double[1]}" \
+    "the other subkey's secret part:hasn't the secret part of the subkey ${double[1]}:double::${double[2]}!"; do
+    IFS=: read -r what text name secretPassphrase subkeys <<<"$case"
+    if [[ $what == "the main key's secret part" ]]; then
+        secret=$(gpg --homedir "$work/keys/reqly" --batch --pinentry-mode loopback --passphrase "$passphrase" --armor \
+            --export-secret-keys 2>/dev/null)
+        gpgconf --homedir "$work/keys/reqly" --kill gpg-agent
+    elif [[ $name == double && $subkeys == "${double[1]}" ]]; then
+        secret=$(secretOf double '')
+    else
+        secret=$(secretOf "$name" "$secretPassphrase" ${subkeys:+"$subkeys"})
+    fi
+    keyring "$name"
+    [[ $name != double ]] || export APT_SIGNING_FINGERPRINT=${double[1]}
+    [[ $name != other ]] || keyring reqly
+    newRun
+    APT_SIGNING_KEY=$secret refuses "key with $what" "$text" publish key --work "$runWork"
+done
+keyring reqly
+export APT_SIGNING_FINGERPRINT=$fpr
+newRun
+APT_SIGNING_KEY='not a key' refuses "key with something else" "gpg couldn't import APT_SIGNING_KEY" \
+    publish key --work "$runWork"
+newRun
+refuses "key without the secret" "There's no APT_SIGNING_KEY secret" publish key --work "$runWork"
+keyring none
+newRun
+APT_SIGNING_KEY=x refuses "key without the keyring" "isn't committed" publish key --work "$runWork"
+keyring reqly
+APT_SIGNING_KEY=x refuses "key in a folder that's there" "is there already" publish key --work "$runWork"
+
+# --- apt-publish.sh: build ------------------------------------------------------------------------
+
+# A key's time and sum, as package.sh writes them beside the keyring a package carries.
+stampOf() {
+    local newest
+    newest=$(gpg --homedir "$work/read" --batch --list-packets "$1" 2>/dev/null | awk '
+        /^:(public (sub )?key|signature) packet:/ {
+            getline; if (match($0, /created [0-9]+/)) print substr($0, RSTART + 8, RLENGTH - 8) }' |
+        sort -n | tail -n 1)
+    echo "$newest $(sha256sum <"$1" | cut -d ' ' -f 1)"
+}
+# A release in a folder, as GitHub has it, with stand-in packages that carry the keyring given.
+release() {
+    local folder=$1 tag=$2 debian=$3 carried=$4 arch root=$work/deb-root
+    local dir=$folder/$tag version=${2#linux-v}
+    mkdir -p "$dir"
+    for arch in amd64 arm64; do
+        rm -rf "$root"
+        mkdir -p "$root/DEBIAN" "$root/usr/share/reqly"
+        cp "$carried" "$root/usr/share/reqly/reqly-archive-keyring.pgp"
+        stampOf "$carried" >"$root/usr/share/reqly/reqly-archive-keyring.time"
+        printf 'Package: reqly\nVersion: %s\nArchitecture: %s\nMaintainer: Reqly CI <ci@reqly.invalid>\n' \
+            "$debian" "$arch" >"$root/DEBIAN/control"
+        printf 'Description: A stand-in for Reqly\n Made by check-release-scripts.sh.\n' >>"$root/DEBIAN/control"
+        dpkg-deb --root-owner-group -Zxz -b "$root" "$dir/reqly-$version-$arch.deb" >/dev/null
+    done
+    (cd "$dir" && sha256sum reqly-*.deb >SHA256SUMS)
+}
+releases=$work/releases
+release "$releases" linux-v1.0.0-beta.1 1.0.0~beta.1-1 "$committed"
+release "$releases" linux-v1.0.0 1.0.0-1 "$committed"
+mkdir -p "$work/none"
+
+newRun
+APT_SIGNING_KEY=$(secretOf reqly "$passphrase" "$fpr!") APT_SIGNING_PASSPHRASE=$passphrase \
+    passes "key for build" publish key --work "$runWork"
+passes "build" publish build --work "$runWork" --keyring "$committed" --signing-key "$fpr" --folder "$releases" \
+    --out "$runWork/tree"
+tree=$runWork/tree
+[[ $said == "tree=$tree" && -f $tree/.nojekyll && ! -s $tree/.nojekyll && $(<"$tree/CNAME") == apt.reqly.net ]] ||
+    bad "build: it said $said, with $(ls -A "$tree")"
+for suite in stable beta; do
+    gpgv --keyring "$committed" "$tree/dists/$suite/InRelease" 2>/dev/null ||
+        bad "build: $suite's InRelease isn't signed by the subkey."
+done
+versions=$(sed -n 's/^Version: //p' "$tree/dists/beta/main/binary-amd64/Packages" | tr '\n' ' ')
+[[ $versions == "1.0.0-1 1.0.0~beta.1-1 " ]] ||
+    bad "build: beta has $(sed -n 's/^Version: //p' "$tree/dists/beta/main/binary-amd64/Packages")"
+ok "build: signed with the subkey from APT_SIGNING_KEY, its passphrase from the file, with .nojekyll and CNAME"
+
+for case in "soon:within 14 days" "main-soon:within 14 days" "half-year:has no subkey that ends later" \
+    "half-year-later:"; do
+    name=${case%%:*} text=${case#*:}
+    keyring "$name"
+    newRun
+    mapfile -t keys < <(fingerprints "$committed")
+    export APT_SIGNING_FINGERPRINT=${keys[1]}
+    APT_SIGNING_KEY=$(secretOf "$name" '' "${keys[1]}!") passes "key for $name" publish key --work "$runWork"
+    if [[ $name == *soon ]]; then
+        refuses "build with a subkey that ends within 14 days ($name)" "$text" publish build --work "$runWork" \
+            --keyring "$committed" --signing-key "${keys[1]}" --folder "$work/none" --out "$runWork/tree"
+        [[ ! -e $runWork/tree ]] || bad "build with $name left a tree."
+    else
+        passes "build with $name" publish build --work "$runWork" --keyring "$committed" --signing-key "${keys[1]}" \
+            --folder "$work/none" --out "$runWork/tree"
+        if [[ -n $text ]]; then
+            warning="warning: The signing subkey ${keys[1]} ends on $(date -u -d '+200 days' +%F), and the keyring"
+            grep -qF "$warning $text" <<<"$told" || bad "build with $name didn't warn: $told"
+            ok "build warns when the subkey ends within a year, and the keyring has no subkey that ends later"
+        else
+            ! grep -q warning <<<"$told" || bad "build with $name warned: $told"
+            ok "build doesn't warn when the keyring has a subkey that ends later"
+        fi
+    fi
+done
+keyring reqly
+export APT_SIGNING_FINGERPRINT=$fpr
+newRun
+mkdir -p "$runWork"
+refuses "build before key" "run key first" publish build --work "$runWork" --keyring "$committed" \
+    --signing-key "$fpr" --folder "$work/none" --out "$runWork/tree"
+GITHUB_ACTIONS=true refuses "build in GitHub Actions from a folder" "from --github alone" publish build \
+    --work "$runWork" --keyring "$committed" --signing-key "$fpr" --folder "$work/none" --out "$runWork/tree"
+
+# --- apt-publish.sh: previous, deploy and clean -----------------------------------------------------
+
+pages=$work/pages/reqly-apt.git
+git init --quiet --bare "$pages"
+# The repository's own branch, which the deploys must leave as it is.
+git -C "$work" init --quiet seed
+git -C "$work/seed" -c user.name=Seed -c user.email=seed@reqly.invalid commit --quiet --allow-empty -m Seed
+git -C "$work/seed" push --quiet "$pages" HEAD:refs/heads/main
+mainBefore=$(git -C "$pages" rev-parse refs/heads/main)
+
+passes "previous before the first publish" publish previous --from "$pages" --out "$work/previous-1"
+[[ $said == "previous=" && ! -e $work/previous-1 ]] || bad "previous: it said $said"
+grep -qF 'this is the first publish' <<<"$told" || bad "previous: it said $told"
+ok "previous: no gh-pages yet, so nothing is served"
+refuses "previous from nowhere" "git couldn't read" publish previous --from "$work/pages/missing.git" \
+    --out "$work/previous-0"
+
+newRun
+APT_SIGNING_KEY=$(secretOf reqly "$passphrase" "$fpr!") APT_SIGNING_PASSPHRASE=$passphrase \
+    passes "key for deploy" publish key --work "$runWork"
+passes "build for deploy" publish build --work "$runWork" --keyring "$committed" --signing-key "$fpr" \
+    --folder "$releases" --out "$runWork/tree"
+passes "deploy" publish deploy --work "$runWork" --tree "$runWork/tree" --to "$pages" --message 'apt.reqly.net, first'
+first=$(git -C "$pages" rev-parse refs/heads/gh-pages)
+[[ $said == "commit=$first" && $(git -C "$pages" rev-list --count refs/heads/gh-pages) == 1 ]] ||
+    bad "deploy: it said $said, and gh-pages has $(git -C "$pages" rev-list --count refs/heads/gh-pages) commits"
+[[ $(git -C "$pages" log -1 --format=%s refs/heads/gh-pages) == 'apt.reqly.net, first' ]] || bad "deploy: its message."
+[[ $(git -C "$pages" ls-tree -r --name-only refs/heads/gh-pages | sort) == \
+    "$(cd "$runWork/tree" && find . -type f | sed 's|^\./||' | sort)" ]] || bad "deploy: gh-pages isn't the tree."
+git -C "$pages" ls-tree --name-only refs/heads/gh-pages | grep -qx .nojekyll || bad "deploy: no .nojekyll"
+[[ $(git -C "$pages" show refs/heads/gh-pages:CNAME) == apt.reqly.net ]] || bad "deploy: no CNAME"
+[[ $(git -C "$pages" rev-parse refs/heads/main) == "$mainBefore" ]] || bad "deploy changed main."
+[[ ! -e $runWork/pages.git ]] || bad "deploy left its repository."
+ok "deploy: one commit on gh-pages, the tree with .nojekyll and CNAME, and main as it was"
+
+passes "previous after the first publish" publish previous --from "$pages" --out "$work/previous-2"
+[[ $said == "previous=$work/previous-2" && ! -e $work/previous-2/.git ]] || bad "previous: it said $said"
+diff -r "$runWork/tree" "$work/previous-2" >/dev/null || bad "previous: the tree fetched isn't the one deployed."
+ok "previous: the tree served, without git's folder"
+
+release "$releases" linux-v1.0.1 1.0.1-1 "$committed"
+passes "clean" publish clean --work "$runWork"
+newRun
+APT_SIGNING_KEY=$(secretOf reqly "$passphrase" "$fpr!") APT_SIGNING_PASSPHRASE=$passphrase \
+    passes "key for the second deploy" publish key --work "$runWork"
+passes "build for the second deploy" publish build --work "$runWork" --keyring "$committed" --signing-key "$fpr" \
+    --folder "$releases" --previous "$work/previous-2" --out "$runWork/tree"
+passes "the second deploy" publish deploy --work "$runWork" --tree "$runWork/tree" --to "$pages" \
+    --message 'apt.reqly.net, second'
+second=$(git -C "$pages" rev-parse refs/heads/gh-pages)
+[[ $second != "$first" && $(git -C "$pages" rev-list --count refs/heads/gh-pages) == 1 ]] ||
+    bad "The second deploy: gh-pages has $(git -C "$pages" rev-list --count refs/heads/gh-pages) commits"
+git -C "$pages" show refs/heads/gh-pages:dists/stable/main/binary-amd64/Packages | grep -qx 'Version: 1.0.1-1' ||
+    bad "The second deploy doesn't serve 1.0.1."
+[[ $(git -C "$pages" rev-parse refs/heads/main) == "$mainBefore" ]] || bad "The second deploy changed main."
+ok "deploy again: gh-pages is the new tree's one commit alone, with no history"
+
+cp -a "$runWork/tree" "$work/no-cname"
+rm "$work/no-cname/CNAME"
+refuses "deploy without CNAME" "no CNAME that says apt.reqly.net" publish deploy --work "$runWork" \
+    --tree "$work/no-cname" --to "$pages" --message x
+refuses "deploy of an empty folder" "isn't a tree apt-repository.sh built" publish deploy --work "$runWork" \
+    --tree "$work/none" --to "$pages" --message x
+git init --quiet --bare "$work/pages/reqly.git"
+refuses "deploy to the app's repository" "isn't the apt repository's" publish deploy --work "$runWork" \
+    --tree "$runWork/tree" --to "$work/pages/reqly.git" --message x
+refuses "deploy to the app's repository on GitHub" "isn't the apt repository's" publish deploy --work "$runWork" \
+    --tree "$runWork/tree" --to git@github.com:parsamlm/reqly.git --message x
+refuses "deploy to GitHub without the deploy key" "There's no APT_DEPLOY_KEY secret" publish deploy \
+    --work "$runWork" --tree "$runWork/tree" --to git@github.com:parsamlm/reqly-apt.git --message x
+[[ -z $(git -C "$work/pages/reqly.git" for-each-ref) ]] || bad "A refused deploy pushed something."
+
+# To GitHub's address, through a stand-in for ssh, which keeps what git gives it, with the deploy
+# key's file and the known hosts it names, and fails, as nothing here reaches GitHub.
+mkdir -p "$work/ssh-bin"
+cat >"$work/ssh-bin/ssh" <<'EOF'
+#!/bin/bash
+[[ $* != *' -G '* && $1 != -G ]] || exit 0
+printf '%s\n' "$*" >>"$SSH_STAND_IN/calls"
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        -i) cp "$2" "$SSH_STAND_IN/key"; stat -c %a "$2" >"$SSH_STAND_IN/key-mode"; shift ;;
+        -o) [[ $2 != UserKnownHostsFile=* ]] || cp "${2#UserKnownHostsFile=}" "$SSH_STAND_IN/known_hosts"; shift ;;
+    esac
+    shift
+done
+echo 'ssh: the stand-in reaches nothing' >&2
+exit 255
+EOF
+chmod +x "$work/ssh-bin/ssh"
+export SSH_STAND_IN=$work/ssh
+mkdir -p "$SSH_STAND_IN"
+deployKey=$'-----BEGIN OPENSSH PRIVATE KEY-----\nc3RhbmQtaW4gZGVwbG95IGtleQ==\n-----END OPENSSH PRIVATE KEY-----'
+APT_DEPLOY_KEY=$deployKey PATH=$work/ssh-bin:$PATH refuses "deploy to GitHub through the stand-in for ssh" \
+    "git couldn't push to git@github.com:parsamlm/reqly-apt.git" publish deploy --work "$runWork" \
+    --tree "$runWork/tree" --to git@github.com:parsamlm/reqly-apt.git --message x
+! grep -qF 'c3RhbmQtaW4gZGVwbG95IGtleQ' <<<"$said" || bad "deploy printed the deploy key."
+call=$(grep -F git-receive-pack "$SSH_STAND_IN/calls") ||
+    bad "git didn't push through ssh: $(cat "$SSH_STAND_IN/calls")"
+for option in "-i $runWork/deploy-key" "-o IdentitiesOnly=yes" "-o IdentityAgent=none" \
+    "-o UserKnownHostsFile=$runWork/known_hosts" "-o GlobalKnownHostsFile=/dev/null" "-o StrictHostKeyChecking=yes" \
+    "-o HostKeyAlgorithms=ssh-ed25519" "-o BatchMode=yes" "git@github.com git-receive-pack 'parsamlm/reqly-apt.git'"; do
+    [[ $call == *"$option"* ]] || bad "deploy's ssh hasn't $option: $call"
+done
+[[ $(<"$SSH_STAND_IN/key") == "$deployKey" && $(<"$SSH_STAND_IN/key-mode") == 600 ]] ||
+    bad "deploy's key file isn't the deploy key, only its owner's."
+hostKey='github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl'
+[[ $(<"$SSH_STAND_IN/known_hosts") == "$hostKey" ]] ||
+    bad "deploy's known hosts are $(<"$SSH_STAND_IN/known_hosts")"
+ok "deploy to GitHub: with the deploy key's file, only its owner's, and GitHub's own host key alone"
+
+[[ -f $runWork/deploy-key ]] || bad "The deploy key's file went before clean."
+passes "clean after a failed deploy" publish clean --work "$runWork"
+[[ ! -e $runWork ]] || bad "clean left $runWork."
+for process in /proc/[0-9]*; do
+    ! tr '\0' ' ' <"$process/cmdline" 2>/dev/null | grep -qE -- "$runWork/gnupg( |\$)" ||
+        bad "A process still runs with the run's GnuPG folder: $(tr '\0' ' ' <"$process/cmdline")"
+done
+passes "clean again" publish clean --work "$runWork"
+ok "clean: the GnuPG folder, the passphrase and the deploy key's file are gone, with no gpg-agent left, and" \
+    "clean again is fine"
+
+# --- A release's run, step after step, as linux-apt.yml has them ------------------------------------
+
+standIn whole
+releasesOf v1.0.1:false:false linux-v1.0.0-beta.1:false:true linux-v1.0.0:false:false linux-v1.0.1:false:false
+published linux-v1.0.1
+latest v1.0.1
+newRun
+: >"$work/output"
+secret=$(secretOf reqly "$passphrase" "$fpr!")
+# Joined with &&, as set -e doesn't stop a list that's followed by ||.
+export EVENT=release TAG=linux-v1.0.1 DRY_RUN=false
+GITHUB_OUTPUT=$work/output publish gate >"$work/whole.log" 2>&1 &&
+    GITHUB_OUTPUT=$work/output publish release >>"$work/whole.log" 2>&1 &&
+    APT_SIGNING_KEY=$secret APT_SIGNING_PASSPHRASE=$passphrase GITHUB_OUTPUT=$work/output \
+        publish key --work "$runWork" >>"$work/whole.log" 2>&1 &&
+    GITHUB_OUTPUT=$work/output publish previous --from "$pages" --out "$runWork-previous" >>"$work/whole.log" 2>&1 &&
+    GITHUB_OUTPUT=$work/output publish build --work "$runWork" --keyring "$committed" --signing-key "$fpr" \
+        --folder "$releases" --previous "$runWork-previous" --out "$runWork-tree" >>"$work/whole.log" 2>&1 &&
+    GITHUB_OUTPUT=$work/output publish deploy --work "$runWork" --tree "$runWork-tree" --to "$pages" \
+        --message 'apt.reqly.net, for linux-v1.0.1' >>"$work/whole.log" 2>&1 &&
+    GITHUB_OUTPUT=$work/output publish clean --work "$runWork" >>"$work/whole.log" 2>&1 ||
+    bad "A release's run failed: $(cat "$work/whole.log")"
+unset EVENT TAG DRY_RUN
+[[ $(cut -d = -f 1 "$work/output" | tr '\n' ' ') == "go signing deploy keyring fingerprint previous tree commit " ]] ||
+    bad "A release's run said $(cat "$work/output")"
+! grep -qF -- "$passphrase" "$work/whole.log" || bad "A release's run printed the passphrase."
+while read -r line; do
+    [[ $line == -----* || -z $line ]] || ! grep -qF -- "$line" "$work/whole.log" ||
+        bad "A release's run printed the secret."
+done <<<"$secret"
+[[ ! -e $runWork && $(git -C "$pages" log -1 --format=%s refs/heads/gh-pages) == 'apt.reqly.net, for linux-v1.0.1' ]] ||
+    bad "A release's run didn't deploy, or left its folder."
+ok "a release's run: gate, release, key, previous, build, deploy and clean, printing no secret"
+
+echo "check-release-scripts.sh: $passed checks passed, in $(($(date +%s) - start)) seconds."
