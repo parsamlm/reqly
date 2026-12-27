@@ -608,11 +608,12 @@ jobs:
 
       # The installed program's update check, with what the self-check runs on headless, as
       # linux-app-elsewhere has it, but for the pictures' tools and fonts, which this part doesn't
-      # use. Its stand-in for apt.reqly.net is a server on 127.0.0.1 in the container.
+      # use. pyatspi hears what screen readers hear once Check Now's check is done. Its stand-in
+      # for apt.reqly.net is a server on 127.0.0.1 in the container.
       - name: Run its update check's self-check
         run: |
           apt-get install -y --no-install-recommends tzdata libgl1-mesa-dri libegl1 fonts-dejavu-core \
-            adwaita-icon-theme libgtk-4-bin xvfb xauth dbus at-spi2-core libglib2.0-bin x11-utils
+            adwaita-icon-theme libgtk-4-bin xvfb xauth dbus at-spi2-core python3-pyatspi libglib2.0-bin x11-utils
           runuser -u tester -- linux/scripts/self-check.sh /usr/lib/reqly/reqly --smoke-parts updates
 
       # apt-repository.sh, which builds apt.reqly.net's tree, on stand-in packages and throwaway

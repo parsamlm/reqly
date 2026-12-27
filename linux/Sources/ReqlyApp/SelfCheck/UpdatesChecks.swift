@@ -283,7 +283,11 @@ extension SelfCheck {
         try require(gtk_root_get_focus(root) == group.checkNow, "Check Now didn't take the focus")
         let fetches = own.fetches
         let found = "Reqly 1.3.0 is available."
-        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 3) {
+        // GTK tells screen readers of an element only once they've read it, as Orca has.
+        _ = try await AccessibilityTree.read(depth: 60, children: 60)
+        let heard = try await AccessibilityTree.events(["object:announcement"], seconds: 5) {
+            // The reader takes a moment to start listening.
+            try? await Task.sleep(for: .milliseconds(1500))
             gtk_widget_activate(group.checkNow)
             try? await self.until("Check Now's check") { own.fetches == fetches + 1 && !own.isChecking }
             try? await self.until("the focus back on Check Now", seconds: 2) {
