@@ -605,8 +605,9 @@ public enum CrashReports {
     /// crashed thread's registers, which can hold what you captured, or else the run's. Of the
     /// run's file, only its header and the lines ``LogLines`` keeps stay, without your home
     /// folder's path or your name, as Reqly's notes and other apps' lines can name what you
-    /// captured, opened or browsed.
-    static func keep(_ crash: Found, in folder: URL, yours: Yours) -> URL {
+    /// captured, opened or browsed. A file that can't be written so, as when the disk is full,
+    /// goes, as it was: what the issue says was read from it already. `writing` writes each.
+    static func keep(_ crash: Found, in folder: URL, yours: Yours, writing: (Int32, Data) -> Bool = writeAll) -> URL {
         var stem = "\(offered)\(stamp(crash.date))"
         var number = 1
         let taken = { (stem: String) in
@@ -618,58 +619,70 @@ public enum CrashReports {
             number += 1
             stem = "\(offered)\(stamp(crash.date))-\(number)"
         }
-        var kept = folder.appending(path: "\(stem).txt")
-        if let run = crash.run {
-            let text = sanitized(([run.head, ""] + crash.lines.kept).joined(separator: "\n") + "\n", yours: yours)
-            if writeNew(Data(text.utf8), to: kept) {
-                unlink(run.file.path)
-            } else if rename(run.file.path, kept.path) != 0 {
-                kept = run.file
+        let run = folder.appending(path: "\(stem).txt")
+        let report = folder.appending(path: "\(stem).json")
+        var kept: URL?
+        if let left = crash.run {
+            let text = sanitized(([left.head, ""] + crash.lines.kept).joined(separator: "\n") + "\n", yours: yours)
+            if rewrite(left.file, with: Data(text.utf8), as: run, writing: writing) {
+                kept = run
             }
         }
         if let file = crash.report?.file {
-            let report = folder.appending(path: "\(stem).json")
-            if keepWithoutMemory(file.url, as: report) || rename(file.url.path, report.path) == 0 {
+            if let data = withoutMemory(file.url), rewrite(file.url, with: data, as: report, writing: writing) {
                 kept = report
             } else {
-                kept = file.url
+                unlink(file.url.path)
             }
         }
-        return kept
+        return kept ?? (crash.report == nil ? run : report)
     }
 
-    /// Writes Swift's report at `url` to `kept`, without its captured memory and its threads'
-    /// registers, and deletes it. Whether it did.
-    private static func keepWithoutMemory(_ url: URL, as kept: URL) -> Bool {
+    /// Swift's report at `url`, without its captured memory and its threads' registers, or `nil`
+    /// when it can't be read.
+    private static func withoutMemory(_ url: URL) -> Data? {
         guard let data = try? Data(contentsOf: url),
             var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else { return false }
+        else { return nil }
         object["capturedMemory"] = nil
         object["threads"] = (object["threads"] as? [[String: Any]])?.map { thread in
             var thread = thread
             thread["registers"] = nil
             return thread
         }
-        guard
-            let rewritten = try? JSONSerialization.data(
-                withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
-            writeNew(rewritten, to: kept)
-        else { return false }
-        unlink(url.path)
+        return try? JSONSerialization.data(
+            withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    }
+
+    /// Writes `data` over the file at `url`, never through a link, emptying it first, which frees
+    /// its room on a full disk, with `writing`, and renames it `kept`, which only you can read.
+    /// Whether it did: when it didn't, the file goes.
+    private static func rewrite(_ url: URL, with data: Data, as kept: URL, writing: (Int32, Data) -> Bool) -> Bool {
+        let fd = open(url.path, O_WRONLY | O_TRUNC | O_CLOEXEC | O_NOFOLLOW)
+        var written = false
+        if fd >= 0 {
+            written = fchmod(fd, 0o600) == 0 && writing(fd, data)
+            close(fd)
+        }
+        guard written, rename(url.path, kept.path) == 0 else {
+            unlink(url.path)
+            return false
+        }
         return true
     }
 
-    /// Writes `data` to a new file at `url`, which only you can read, never through a link.
-    /// Whether it did.
-    private static func writeNew(_ data: Data, to url: URL) -> Bool {
-        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else { return false }
-        let written = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) == $0.count }
-        close(fd)
-        if !written {
-            unlink(url.path)
+    /// Writes all of `data` to `fd`. Whether it did.
+    static func writeAll(_ fd: Int32, _ data: Data) -> Bool {
+        data.withUnsafeBytes { bytes in
+            var offset = 0
+            while offset < bytes.count {
+                let count = write(fd, bytes.baseAddress! + offset, bytes.count - offset)
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { return false }
+                offset += count
+            }
+            return true
         }
-        return written
     }
 
     /// Keeps the newest crashes' files only, by their names, which start with their time.

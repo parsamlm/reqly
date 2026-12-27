@@ -330,6 +330,32 @@ import Testing
         #expect(run.contains("\nBoot: \(left.boot)\n"))
     }
 
+    /// When the files to keep can't be written, as when the disk is full, neither of the crash's
+    /// files stays as it was: Swift's report with the memory it captured, and the run's file with
+    /// Reqly's notes. What the issue says was read before.
+    @Test func keepsNothingPrivateWhenWritesFail() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let left = try Self.copy("glib", to: folder)
+        try Self.addToTheLog(of: left, before: "Reqly: couldn't save the session to /home/tester/Clients/login.reqly\n")
+        let run = try #require(CrashReports.readRun(left.run))
+        let file = try #require(CrashReports.ReportFile(name: left.report.lastPathComponent, in: folder))
+        let crash = CrashReports.Found(
+            run: run, report: (file, try #require(file.report)),
+            lines: CrashReports.LogLines(run.log, process: run.process), date: file.time)
+        // Each write stops short, as with no room left.
+        _ = CrashReports.keep(crash, in: folder, yours: Self.yours) { fd, data in
+            _ = data.prefix(1_024).withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+            return false
+        }
+        for name in Self.names(in: folder) {
+            let text = try String(contentsOf: folder.appending(path: name), encoding: .utf8)
+            #expect(!text.contains("capturedMemory") && !text.contains("\"registers\""), "\(name)")
+            #expect(!text.contains("Reqly: ") && !text.contains("Clients"), "\(name)")
+        }
+        #expect(Self.names(in: folder).isEmpty)
+    }
+
     /// The 5 newest crashes' files are kept, to attach later.
     @Test func keepsTheNewestFive() throws {
         let folder = try scratchFolder()
