@@ -85,20 +85,22 @@ enum Icons {
     static let openFolder = "folder-open-symbolic"
     static let newFolder = "folder-new-symbolic"
 
-    /// The notification area's glyph: the Mac's menu-bar mark, redrawn on a 16-pixel grid, with
-    /// no mask or clip path, so GTK can paint it in the panel's text color as it paints any
-    /// symbolic icon, and with KDE's `current-color-scheme` style, which Plasma paints it by. The
-    /// same as linux/packaging/icons/hicolor/symbolic/apps/net.reqly.Reqly-symbolic.svg, which the
-    /// package installs.
+    /// The notification area's glyph: the Mac's menu-bar mark in Windows' 16-pixel layout, as
+    /// tools/windows_icon.py draws it, with the line across a pixel high and outside the disc, and
+    /// the line inside the disc a pixel above it, so the gap between them shows, as it does on the
+    /// Mac. It has no mask or clip path, so GTK can paint it in the panel's text color as it paints
+    /// any symbolic icon, and it has KDE's `current-color-scheme` style, which Plasma paints it by.
+    /// The same as linux/packaging/icons/hicolor/symbolic/apps/net.reqly.Reqly-symbolic.svg, which
+    /// the package installs.
     static let glyph = """
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
           <style id="current-color-scheme" type="text/css">.ColorScheme-Text { color: #222222; }</style>
           <path class="ColorScheme-Text" fill="currentColor"
-            d="M1.5 7H3.6125A4.5 4.5 0 0 0 3.6125 9H1.5A1 1 0 0 1 1.5 7Z
-              M14.5 7H12.3875A4.5 4.5 0 0 1 12.3875 9H14.5A1 1 0 0 0 14.5 7Z"/>
-          <circle class="ColorScheme-Text" fill="currentColor" fill-opacity="0.38" cx="8" cy="8" r="4.5"/>
+            d="M1 7H3.5279A4.5 4.5 0 0 0 3.5279 8H1Z
+              M15 7H12.4721A4.5 4.5 0 0 1 12.4721 8H15Z"/>
+          <circle class="ColorScheme-Text" fill="currentColor" fill-opacity="0.38" cx="8" cy="7.5" r="4.5"/>
           <path class="ColorScheme-Text" fill="currentColor"
-            d="M4.6459 5H11.3541A4.5 4.5 0 0 1 12.3875 7H3.6125A4.5 4.5 0 0 1 4.6459 5Z"/>
+            d="M4.2583 5H11.7417A4.5 4.5 0 0 1 12.2426 6H3.7574A4.5 4.5 0 0 1 4.2583 5Z"/>
         </svg>
 
         """
