@@ -168,6 +168,42 @@ import Testing
         #expect(await updates.checkIfDue() && updates.fetches == 4)
     }
 
+    /// The app's loop, which waits an hour at most and looks again, in a Reqly that opened with
+    /// the clock ahead, by hours, days or a year, which is put back while Reqly runs, before its
+    /// first check or after it: the first check after that comes 30 seconds after Reqly sees it,
+    /// within the hour, never once the clock has caught up with the opening or the check saved
+    /// then.
+    @Test func checksSoonAfterTheClockIsPutBackWhileItRuns() async throws {
+        for ahead: TimeInterval in [12_600, 2 * 86_400, 30 * 86_400, 365 * 86_400] {
+            for putBack: TimeInterval in [10, 60] {
+                let folder = try scratchFolder()
+                defer { try? FileManager.default.removeItem(at: folder) }
+                try Data("Package: reqly\nVersion: 1.0.0-1\n".utf8).write(to: folder.appending(path: "Packages"))
+                let (updates, store) = try checker(in: folder)
+                // The time the loop has waited, and the clock, ahead until it's put back.
+                var waited: TimeInterval = 0
+                let real = Date(timeIntervalSince1970: 1_800_000_000)
+                updates.now = { real + waited + (waited < putBack ? ahead : 0) }
+                updates.start(waits: false)
+                var checks: [TimeInterval] = []
+                while waited < 400 * 86_400, checks.last.map({ $0 < putBack }) ?? true {
+                    let wait = try #require(updates.dueIn())
+                    if wait > 0 {
+                        waited += wait
+                    } else {
+                        #expect(await updates.checkIfDue())
+                        checks.append(waited)
+                    }
+                }
+                let after = checks.last.map { $0 - putBack }
+                #expect(
+                    after.map { $0 >= 0 && $0 <= 3_630 } == true,
+                    "\(ahead / 86_400) days ahead, put back at \(putBack) s: checks at \(checks)")
+                #expect(store.settings.lastCheckedForUpdates == real + waited)
+            }
+        }
+    }
+
     /// A newer version installed under this copy, as dpkg's record says once the program has been
     /// replaced, and gone again, as after a removal or a downgrade under the same copy: the record
     /// is read each time, and checking by itself stops and comes back with it.

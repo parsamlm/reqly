@@ -97,7 +97,8 @@ struct UpdatesSetup: Equatable, Sendable {
 /// last that reached apt.reqly.net, which Settings keeps, so a Reqly opened again within the day
 /// waits for the rest of it. One that couldn't reach it is tried again an hour later. A time in the
 /// future, as when the clock was ahead as Reqly checked and has been put back since, counts as no
-/// check at all: a day from it would never come while it stays ahead.
+/// check at all: a day from it would never come while it stays ahead. The checker forgets it for
+/// good, and an opening in the future too: see ``UpdatesModel/dueIn()``.
 enum UpdateSchedule {
     static let afterOpening: TimeInterval = 30
     static let between: TimeInterval = 86_400
@@ -257,12 +258,30 @@ final class UpdatesModel {
         return true
     }
 
-    /// Seconds until the next check, or nil once it never checks by itself again.
-    private func dueIn() -> TimeInterval? {
-        guard let openedAt, installed == nil,
+    /// Seconds until the next check, or nil once it never checks by itself again. A clock put
+    /// back past when this run opened, or past the last check or failure, as when it was ahead and
+    /// has been put right since while Reqly runs, counts from now: this run opened now, and the
+    /// check or failure is forgotten for good, since a day from it would come only once the clock
+    /// had caught up with it, and the check after that a day later still.
+    func dueIn() -> TimeInterval? {
+        guard var openedAt, installed == nil,
             setup.checksAutomatically(settingIsOn: store.settings.checksForUpdates)
         else { return nil }
         let now = now()
+        if now < openedAt {
+            openedAt = now
+            self.openedAt = now
+        }
+        if let lastFailed, lastFailed > now {
+            self.lastFailed = nil
+        }
+        if let lastChecked = store.settings.lastCheckedForUpdates, lastChecked > now {
+            do {
+                try store.changeSettings { $0.lastCheckedForUpdates = nil }
+            } catch {
+                AppLog.write("couldn't forget a check for updates saved in the future: \(error.localizedDescription)")
+            }
+        }
         let due = UpdateSchedule.due(
             openedAt: openedAt, lastChecked: store.settings.lastCheckedForUpdates, lastFailed: lastFailed, now: now)
         return UpdateSchedule.wait(until: due, now: now)
