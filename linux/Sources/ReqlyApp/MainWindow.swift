@@ -1373,8 +1373,7 @@ final class MainWindow {
         // the desktop and the libraries.
         let details = app.runDetails
         adw_about_dialog_set_issue_url(dialog, CrashReports.newIssue)
-        let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-        adw_about_dialog_set_debug_info(dialog, details.summary(appID: App.id, home: home))
+        adw_about_dialog_set_debug_info(dialog, details.summary(appID: App.id))
         adw_about_dialog_set_debug_info_filename(dialog, "Reqly Details.txt")
         adw_about_dialog_add_link(dialog, "Sponsor Reqly", App.sponsor)
         adw_about_dialog_set_copyright(dialog, "Copyright © 2026 The Reqly Authors")

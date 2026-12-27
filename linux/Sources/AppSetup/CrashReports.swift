@@ -49,13 +49,62 @@ public enum CrashReports {
         }
 
         /// What About's Troubleshooting page shows, to attach to an issue, with `appID`: one line
-        /// for each, without your home folder's path, which a build of your own may be in.
-        public func summary(appID: String, home: String) -> String {
+        /// for each, without your home folder's path, which a build of your own may be in, or
+        /// your name.
+        public func summary(appID: String, yours: Yours = .current) -> String {
             [
                 "Reqly \(version) (\(appID))", "Program: \(program)", "System: \(system)", "Desktop: \(desktop)",
                 "Libraries: \(libraries)",
-            ].map { CrashReports.sanitized($0, home: home) }.joined(separator: "\n")
+            ].map { CrashReports.sanitized($0, yours: yours) }.joined(separator: "\n")
         }
+    }
+
+    /// What of yours an issue leaves out: your home folder, by each path it goes by, and your
+    /// account's name, which other folders can have, such as /media/<name>, where a USB drive is.
+    public struct Yours: Sendable, Equatable {
+        /// Your home folder's paths, without a slash at the end, the longest first.
+        public var homes: [String]
+        /// Your account's name, and its home folder's own name when it's another.
+        public var names: [String]
+
+        public init(homes: [String], names: [String]) {
+            var seen: Set<String> = []
+            self.homes = homes.map { path in
+                var path = path
+                while path.count > 1, path.hasSuffix("/") {
+                    path.removeLast()
+                }
+                return path
+            }.filter { $0.count > 1 && seen.insert($0).inserted }.sorted { $0.count > $1.count }
+            seen = []
+            self.names = names.filter {
+                !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") && seen.insert($0).inserted
+            }
+        }
+
+        /// Yours, from `home`, with the folder it is once links are followed, and `account`'s home
+        /// and name, as your computer's list of accounts has them, or else `home`'s own name.
+        public init(home: String, account: (home: String, name: String)? = nil) {
+            let homes = [home, account?.home].compactMap { $0 }
+            let names = account.map { [$0.name, URL(filePath: $0.home).lastPathComponent] }
+            self.init(
+                homes: homes + homes.compactMap(CrashReports.realPath),
+                names: names ?? [URL(filePath: home).lastPathComponent])
+        }
+
+        /// Yours on this computer: HOME, and your account's home and name.
+        public static var current: Yours {
+            let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+            guard let account = getpwuid(getuid())?.pointee else { return Yours(home: home) }
+            return Yours(home: home, account: (String(cString: account.pw_dir), String(cString: account.pw_name)))
+        }
+    }
+
+    /// The folder `path` is once links are followed, or `nil` when it isn't there.
+    static func realPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
     }
 
     /// This system's name and version, as os-release gives them, and its processor, such as
@@ -97,20 +146,20 @@ public enum CrashReports {
     // MARK: - This computer
 
     /// What Reqly asks of the computer as it pairs runs with reports: which boot this is and when
-    /// it started, your home folder, and whether a process still runs a program.
+    /// it started, what of yours an issue leaves out, and whether a process still runs a program.
     public struct Machine: Sendable {
         public var bootID: String?
         public var bootTime: Date?
-        public var home: String
+        public var yours: Yours
         public var isRunning: @Sendable (_ process: Int32, _ program: String) -> Bool
 
         public init(
-            bootID: String?, bootTime: Date?, home: String,
+            bootID: String?, bootTime: Date?, yours: Yours,
             isRunning: @escaping @Sendable (_ process: Int32, _ program: String) -> Bool
         ) {
             self.bootID = bootID
             self.bootTime = bootTime
-            self.home = home
+            self.yours = yours
             self.isRunning = isRunning
         }
 
@@ -122,8 +171,7 @@ public enum CrashReports {
             let stat = (try? String(contentsOfFile: "/proc/stat", encoding: .utf8)) ?? ""
             let bootTime = stat.split(separator: "\n").first { $0.hasPrefix("btime ") }
                 .flatMap { Double($0.dropFirst("btime ".count)) }.map { Date(timeIntervalSince1970: $0) }
-            let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-            return Machine(bootID: bootID, bootTime: bootTime, home: home) { process, program in
+            return Machine(bootID: bootID, bootTime: bootTime, yours: .current) { process, program in
                 CrashReports.program(of: process) == program
             }
         }
@@ -147,6 +195,9 @@ public enum CrashReports {
     /// is from a run that crashed, or that ended some other way, as when the computer went off.
     public struct RunFile: Sendable {
         public let url: URL
+        /// The run's process, and when it started.
+        let process: Int32
+        let started: Date
 
         /// Makes the run's file in `folder`, with `details` in its header, and sends the run's
         /// standard error there when `takesStandardError`.
@@ -170,7 +221,7 @@ public enum CrashReports {
             if takesStandardError {
                 dup2(fd, STDERR_FILENO)
             }
-            return RunFile(url: url)
+            return RunFile(url: url, process: process, started: now)
         }
 
         /// Whether a run's file takes its standard error: not when `--log-file` has it, nor when
@@ -180,9 +231,19 @@ public enum CrashReports {
             options.logFile == nil && !isTerminal && (!options.isTestRun || options.smokeCrash != nil)
         }
 
-        /// Deletes it, as Reqly quits cleanly.
+        /// Deletes it, as Reqly quits cleanly, with any report Swift wrote of this run: a fatal
+        /// signal another program sends, as `kill -ABRT` does, has Swift's runtime write one and
+        /// then go on, so a run that quits cleanly didn't crash.
         public func delete() {
             unlink(url.path)
+            let folder = url.deletingLastPathComponent()
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] {
+                if let report = ReportFile(name: name, in: folder), report.process == process,
+                    report.time >= started.addingTimeInterval(-1)
+                {
+                    unlink(report.url.path)
+                }
+            }
         }
     }
 
@@ -198,6 +259,8 @@ public enum CrashReports {
     /// A run's file as it was left: its header, and what its standard error had.
     struct Run {
         var file: URL
+        /// Its header's lines, as they were written.
+        var head: String
         var details: Details
         var process: Int32
         var boot: String?
@@ -226,7 +289,8 @@ public enum CrashReports {
         let modified =
             (try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date) ?? Date()
         return Run(
-            file: file, details: details, process: process, boot: fields["Boot"].flatMap { $0 == "unknown" ? nil : $0 },
+            file: file, head: parts[0], details: details, process: process,
+            boot: fields["Boot"].flatMap { $0 == "unknown" ? nil : $0 },
             started: fields["Started"].flatMap(parseTime), modified: modified,
             log: parts.dropFirst().joined(separator: "\n\n"))
     }
@@ -255,7 +319,9 @@ public enum CrashReports {
     /// What a run's standard error says of how it ended: Swift's `Fatal error` lines, the last
     /// warning or critical from GLib or GTK before the crash, a GLib error, which stops Reqly, and
     /// the lines Swift's runtime and its backtracer write as a crash starts. Nothing else of it
-    /// goes into an issue: Reqly's own notes can name what you captured or opened.
+    /// goes into an issue: Reqly's own notes can name what you captured or opened, and the apps
+    /// Reqly opens through GTK, such as your browser, may write there too, so only GLib's lines
+    /// that name the run's own process count.
     struct LogLines: Equatable {
         var fatalErrors: [String] = []
         var lastWarning: String?
@@ -265,47 +331,57 @@ public enum CrashReports {
         /// Why the program crashed, when Swift's backtracer wrote its report to the standard error.
         var programCrashed: String?
 
-        init(_ log: String) {
-            let lines = log.split(separator: "\n", omittingEmptySubsequences: true).map {
-                $0.trimmingCharacters(in: .whitespaces)
-            }
-            var warnings: [(Int, String)] = []
+        /// The lines of `log`, the standard error of the run of `process`, an issue may show.
+        init(_ log: String, process: Int32) {
+            // At any line's end, a carriage return's too, which Swift's String takes as part of
+            // one character with the line feed after it.
+            let lines = log.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            var warning: Int?
+            var error: Int?
             var crashedAt: Int?
+            var runtime: [Int] = []
             for (index, line) in lines.enumerated() where !line.hasPrefix("Reqly: ") {
+                let isOwn = line.firstMatch(of: Self.glibPrefix).map { Int32($0.1) == process } ?? false
                 if line.hasPrefix("Fatal error") || line.contains(": Fatal error") {
                     if !fatalErrors.contains(line) {
                         fatalErrors.append(line)
                     }
+                    runtime.append(index)
                     crashedAt = crashedAt ?? index
-                } else if line.contains("-ERROR **") || line.contains(": ERROR **") {
-                    glibError = line
+                } else if isOwn, line.contains("-ERROR **") || line.contains(": ERROR **") {
+                    error = index
                     crashedAt = crashedAt ?? index
-                } else if line.contains("-WARNING **") || line.contains("-CRITICAL **")
-                    || line.contains(": WARNING **") || line.contains(": CRITICAL **")
+                } else if isOwn,
+                    line.contains("-WARNING **") || line.contains("-CRITICAL **") || line.contains(": WARNING **")
+                        || line.contains(": CRITICAL **")
                 {
-                    warnings.append((index, line))
+                    if crashedAt == nil {
+                        warning = index
+                    }
                 } else if let match = line.firstMatch(of: #/^\*\*\* (Signal \d+): Backtracing/#) {
                     signal = signal ?? String(match.1)
+                    runtime.append(index)
                     crashedAt = crashedAt ?? index
                 } else if let match = line.firstMatch(of: Self.programCrashed) {
                     programCrashed = programCrashed ?? String(match.1)
+                    runtime.append(index)
                     crashedAt = crashedAt ?? index
+                } else if line.hasPrefix("swift-runtime: ") {
+                    runtime.append(index)
                 }
             }
-            lastWarning = warnings.last { warning in crashedAt.map { warning.0 < $0 } ?? true }?.1
-            // The lines in the order they came, for an issue.
-            var order: [(Int, String)] = []
-            for line in fatalErrors {
-                order.append((lines.firstIndex(of: line) ?? 0, line))
-            }
-            if let lastWarning {
-                order.append((lines.lastIndex(of: lastWarning) ?? 0, lastWarning))
-            }
-            if let glibError {
-                order.append((lines.lastIndex(of: glibError) ?? 0, glibError))
-            }
-            chosen = order.sorted { $0.0 < $1.0 }.map(\.1)
+            lastWarning = warning.map { lines[$0] }
+            glibError = error.map { lines[$0] }
+            // The lines in the order they came, for an issue, and for the crash's kept file.
+            let shown = fatalErrors.compactMap { lines.firstIndex(of: $0) } + [warning, error].compactMap { $0 }
+            chosen = shown.sorted().map { lines[$0] }
+            kept = Set(shown + runtime).sorted().map { lines[$0] }
         }
+
+        /// What GLib writes before a warning, a critical or an error: the program's name and its
+        /// process, as `(net.reqly.Reqly:4943): `, after `** ` when the message has no domain.
+        nonisolated(unsafe) private static let glibPrefix = #/^(?:\*\* )?\([^()]*:(\d+)\): /#
 
         /// The line Swift's backtracer writes as a crash starts, when it writes its report to the
         /// standard error.
@@ -314,6 +390,9 @@ public enum CrashReports {
 
         /// The lines an issue shows, in the order they came.
         private(set) var chosen: [String] = []
+        /// Those, and the rest of what Swift's runtime wrote, in the order they came: what the
+        /// crash's kept file has of the log.
+        private(set) var kept: [String] = []
 
         /// Whether the log says the run crashed.
         var saysItCrashed: Bool { !fatalErrors.isEmpty || glibError != nil || signal != nil || programCrashed != nil }
@@ -426,17 +505,20 @@ public enum CrashReports {
     /// The newest crash of this Reqly, `details.program`, to offer: a run that left its file with
     /// a crash in it, or with Swift's report of one, or a report Swift wrote after `since` without a
     /// run's file, such as from a launch that never got as far as making one. The first time, with
-    /// no `since`, only the runs' files count. Each crash is offered once: its files are renamed
-    /// `Crash-<time>.txt` and `.json`, the newest 5 crashes' kept to attach to an issue, and the
+    /// no `since`, only the runs' files count. Each crash is offered once: its files are kept as
+    /// `Crash-<time>.txt` and `.json`, the newest 5 crashes', to attach to an issue, and the
     /// files of runs that ended without one, as when the computer went off, go, as do reports of
-    /// another program, which aren't Reqly's.
+    /// another program, which aren't Reqly's. Another Reqly's runs, such as a build of your own,
+    /// and their reports, are left for it.
     public static func find(in folder: URL, since: Date?, details: Details, machine: Machine = .current) -> Crash? {
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return nil }
         var runs: [Run] = []
         var running: Set<Int32> = []
+        var others: [Run] = []
         for name in names.sorted() where name.hasPrefix(runPrefix) && name.hasSuffix(".txt") {
-            // Another Reqly's, such as a build of your own, is left alone.
-            guard let run = readRun(folder.appending(path: name)), run.details.program == details.program else {
+            guard let run = readRun(folder.appending(path: name)) else { continue }
+            guard run.details.program == details.program else {
+                others.append(run)
                 continue
             }
             if run.boot == machine.bootID, machine.isRunning(run.process, run.details.program) {
@@ -445,8 +527,8 @@ public enum CrashReports {
             }
             runs.append(run)
         }
-        var reports = names.sorted().compactMap { ReportFile(name: $0, in: folder) }.filter {
-            !running.contains($0.process)
+        var reports = names.sorted().compactMap { ReportFile(name: $0, in: folder) }.filter { report in
+            !running.contains(report.process) && !others.contains { report.pairs(with: $0, machine: machine) }
         }
         var crashes: [Found] = []
         for run in runs {
@@ -459,7 +541,7 @@ public enum CrashReports {
                     unlink(file.url.path)
                 }
             }
-            let lines = LogLines(run.log)
+            let lines = LogLines(run.log, process: run.process)
             guard report != nil || lines.saysItCrashed else {
                 unlink(run.file.path)
                 continue
@@ -469,7 +551,9 @@ public enum CrashReports {
         }
         for file in reports {
             if let since, file.time > since, let report = file.report, report.isFrom(details.program) {
-                crashes.append(Found(run: nil, report: (file, report), lines: LogLines(""), date: file.time))
+                crashes.append(
+                    Found(run: nil, report: (file, report), lines: LogLines("", process: file.process), date: file.time)
+                )
             } else {
                 unlink(file.url.path)
             }
@@ -477,9 +561,9 @@ public enum CrashReports {
         guard let newest = crashes.max(by: { $0.date < $1.date }) else { return nil }
         var offered: Crash?
         for crash in crashes {
-            let file = keep(crash, in: folder)
+            let file = keep(crash, in: folder, yours: machine.yours)
             if crash.date == newest.date, offered == nil {
-                offered = describe(crash, file: file, current: details, home: machine.home)
+                offered = describe(crash, file: file, current: details, yours: machine.yours)
             }
         }
         prune(folder)
@@ -494,10 +578,13 @@ public enum CrashReports {
         var date: Date
     }
 
-    /// Renames a crash's files, `Crash-<time>.txt` and `.json`, so it's offered once and kept, and
-    /// returns the full report's: Swift's, without the memory it captured, which can hold what you
-    /// captured, or else the run's.
-    static func keep(_ crash: Found, in folder: URL) -> URL {
+    /// Keeps a crash's files as `Crash-<time>.txt` and `.json`, so it's offered once, to attach to
+    /// an issue, and returns the full report's: Swift's, without the memory it captured or the
+    /// crashed thread's registers, which can hold what you captured, or else the run's. Of the
+    /// run's file, only its header and the lines ``LogLines`` keeps stay, without your home
+    /// folder's path or your name, as Reqly's notes and other apps' lines can name what you
+    /// captured, opened or browsed.
+    static func keep(_ crash: Found, in folder: URL, yours: Yours) -> URL {
         var stem = "\(offered)\(stamp(crash.date))"
         var number = 1
         let taken = { (stem: String) in
@@ -511,7 +598,10 @@ public enum CrashReports {
         }
         var kept = folder.appending(path: "\(stem).txt")
         if let run = crash.run {
-            if rename(run.file.path, kept.path) != 0 {
+            let text = sanitized(([run.head, ""] + crash.lines.kept).joined(separator: "\n") + "\n", yours: yours)
+            if writeNew(Data(text.utf8), to: kept) {
+                unlink(run.file.path)
+            } else if rename(run.file.path, kept.path) != 0 {
                 kept = run.file
             }
         }
@@ -526,27 +616,38 @@ public enum CrashReports {
         return kept
     }
 
-    /// Writes Swift's report at `url` to `kept`, which only you can read, without its captured
-    /// memory, and deletes it. Whether it did.
+    /// Writes Swift's report at `url` to `kept`, without its captured memory and its threads'
+    /// registers, and deletes it. Whether it did.
     private static func keepWithoutMemory(_ url: URL, as kept: URL) -> Bool {
         guard let data = try? Data(contentsOf: url),
             var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else { return false }
         object["capturedMemory"] = nil
+        object["threads"] = (object["threads"] as? [[String: Any]])?.map { thread in
+            var thread = thread
+            thread["registers"] = nil
+            return thread
+        }
         guard
             let rewritten = try? JSONSerialization.data(
-                withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]),
+            writeNew(rewritten, to: kept)
         else { return false }
-        let fd = open(kept.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else { return false }
-        let written = rewritten.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) == $0.count }
-        close(fd)
-        guard written else {
-            unlink(kept.path)
-            return false
-        }
         unlink(url.path)
         return true
+    }
+
+    /// Writes `data` to a new file at `url`, which only you can read, never through a link.
+    /// Whether it did.
+    private static func writeNew(_ data: Data, to url: URL) -> Bool {
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { return false }
+        let written = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) == $0.count }
+        close(fd)
+        if !written {
+            unlink(url.path)
+        }
+        return written
     }
 
     /// Keeps the newest crashes' files only, by their names, which start with their time.
@@ -562,8 +663,9 @@ public enum CrashReports {
 
     // MARK: - Describing a crash
 
-    /// A crash's facts, in words for an issue, without your home folder's path, or anyone else's.
-    static func describe(_ crash: Found, file: URL, current: Details, home: String) -> Crash {
+    /// A crash's facts, in words for an issue, without your home folder's path, or anyone else's,
+    /// or your name.
+    static func describe(_ crash: Found, file: URL, current: Details, yours: Yours) -> Crash {
         let details = crash.run?.details ?? current
         let report = crash.report?.report
         let lines = crash.lines
@@ -612,7 +714,7 @@ public enum CrashReports {
         }
         return Crash(
             file: file, date: crash.date, title: "Crash: \(kind) in Reqly \(details.version)",
-            body: body.map { sanitized($0, home: home) }.joined(separator: "\n"), frames: count)
+            body: body.map { sanitized($0, yours: yours) }.joined(separator: "\n"), frames: count)
     }
 
     /// The top 16 bits of an arm64 address, which pointer authentication sets in return addresses,
@@ -670,7 +772,7 @@ public enum CrashReports {
     /// encoded, so a `+` stays a `+`. A text too long for a link is cut short, a line at a time,
     /// closing a block of frames it cuts into.
     public static func issueLink(title: String, body: String) -> String {
-        let all = body.split(separator: "\n", omittingEmptySubsequences: false)
+        let all = body.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         var count = all.count
         while true {
             let kept = all.prefix(count)
@@ -722,27 +824,29 @@ public enum CrashReports {
         return result
     }
 
-    /// The text without your home folder's path, which becomes `~`, and with any other folder in
-    /// /home as `/home/…`.
-    public static func sanitized(_ text: String, home: String) -> String {
+    /// The text without your home folder's path, by any of its paths, which becomes `~` wherever
+    /// it is, as on the Mac, with any other folder in /home, /media or /run/media, where a USB
+    /// drive is, as `/home/…`, and your name, wherever a folder's name is it or starts with it
+    /// and `-`, as `/tmp/…` or `/var/tmp/…-1234`.
+    public static func sanitized(_ text: String, yours: Yours) -> String {
         var text = text
-        let home = home.hasSuffix("/") ? String(home.dropLast()) : home
-        if home.count > 1 {
+        for home in yours.homes {
+            text = text.replacingOccurrences(of: home, with: "~")
+        }
+        text = text.replacing(#/\/(home|media|run\/media)\/[^\/\s"':,)]+/#) { "/\($0.1)/…" }
+        for name in yours.names {
             var result = ""
             var rest = text[...]
-            while let range = rest.range(of: home) {
-                let after = rest[range.upperBound...].first
+            while let range = rest.range(of: "/" + name) {
                 result += rest[..<range.lowerBound]
-                if after == nil || after == "/" || after!.isWhitespace || "\"':,)".contains(after!) {
-                    result += "~"
-                } else {
-                    result += rest[range]
-                }
+                // Where the folder's name goes on, it's another's.
+                let goesOn = rest[range.upperBound...].first.map { $0.isLetter || $0.isNumber || $0 == "_" } ?? false
+                result += goesOn ? rest[range] : "/…"
                 rest = rest[range.upperBound...]
             }
             text = result + rest
         }
-        return text.replacing(#/\/home\/[^\/\s"':,)]+/#, with: "/home/…")
+        return text
     }
 
     // MARK: - Small things
