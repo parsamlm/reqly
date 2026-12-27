@@ -300,8 +300,9 @@ jobs:
             [[ -z $left ]] || { echo "::error::Purging left$(printf ' %s' $left) after an install over $tag"; exit 1; }
           done
 
-  # Only for a tag, once every check has passed: linux/scripts/release-draft.sh writes SHA256SUMS
-  # and drafts the release, with GitHub's own token, never as the latest release.
+  # Only for a tag, once every check has passed: linux/scripts/release-draft.sh holds the keyring
+  # the packages carry to the last Linux release's, as linux-apt.yml would once it's published,
+  # writes SHA256SUMS and drafts the release, with GitHub's own token, never as the latest release.
   draft:
     name: Draft the release
     needs: [version, build, check]

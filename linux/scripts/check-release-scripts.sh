@@ -9,7 +9,8 @@
 #   it's installed over, and its warning when the subkey ends within a year with no later one, and
 #   a run by hand's, with the throwaway key and with Reqly's;
 # - release-draft.sh, with a stand-in for gh that keeps what it's asked: the files it checks, the
-#   release it drafts, and what it refuses;
+#   keyring its packages carry against the release before's, the release it drafts, and what it
+#   refuses;
 # - apt-publish.sh's steps, with that stand-in for gh: what gate decides for each event, release's
 #   refusal of a draft, of a release that's the latest, and of a Linux latest release, with the
 #   command it prints; key's refusals of a secret with the main key's secret part, or another
@@ -496,7 +497,9 @@ done
 # A stand-in for gh: it keeps each call's arguments, a line each, in $GH_STAND_IN/calls, and answers
 # from $GH_STAND_IN's files: api <path> from api/<path with each / as _>, or with its .error as an
 # error, or GitHub's 404; release view <tag> from release-<tag>, or its .error, or gh's "release not
-# found"; and release create, whose files must be there, by keeping its arguments in create.
+# found"; release download <tag> by copying the files in download-<tag> that a --pattern matches
+# into its --dir, or with "release not found"; and release create, whose files must be there, by
+# keeping its arguments in create.
 mkdir -p "$work/bin"
 cat >"$work/bin/gh" <<'EOF'
 #!/bin/bash
@@ -524,6 +527,27 @@ elif [[ $1 == release && $2 == view ]]; then
         echo 'release not found' >&2
         exit 1
     fi
+elif [[ $1 == release && $2 == download ]]; then
+    from=$GH_STAND_IN/download-$3 dir=. patterns=()
+    shift 3
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --dir) dir=$2 ;;
+            --pattern) patterns+=("$2") ;;
+            *) echo "The stand-in for gh doesn't know: release download $1" >&2; exit 1 ;;
+        esac
+        shift 2
+    done
+    [[ -d $from ]] || { echo 'release not found' >&2; exit 1; }
+    for file in "$from"/*; do
+        for pattern in "${patterns[@]}"; do
+            # shellcheck disable=SC2053
+            if [[ ${file##*/} == $pattern ]]; then
+                cp "$file" "$dir/"
+                break
+            fi
+        done
+    done
 elif [[ $1 == release && $2 == create ]]; then
     for argument in "$@"; do
         [[ $argument != *.deb && $argument != SHA256SUMS ]] || [[ -f $argument ]] ||
@@ -542,23 +566,38 @@ standIn() {
     mkdir -p "$GH_STAND_IN/api"
     : >"$GH_STAND_IN/calls"
 }
-# A stand-in for a package: its control fields alone.
+# Times and sums as package.sh writes them beside a keyring: an older keyring's, a newer one's, one
+# of other bytes but the older one's time, and one older still.
+sumOf() { printf '%s' "$1" | sha256sum | cut -d ' ' -f 1; }
+stampOld="1600000000 $(sumOf old)" stampNew="1700000000 $(sumOf new)"
+stampSame="1600000000 $(sumOf same)" stampOlder="1500000000 $(sumOf older)"
+# A stand-in for a package: its control fields, and the time and sum beside its keyring, the old
+# keyring's unless another is given, or none.
 fakeDeb() {
-    local version=$1 arch=$2 out=$3 root=$work/deb-root
+    local version=$1 arch=$2 out=$3 stamp=${4:-$stampOld} root=$work/deb-root
     rm -rf "$root"
-    mkdir -p "$root/DEBIAN"
+    mkdir -p "$root/DEBIAN" "$root/usr/share/reqly"
     printf 'Package: reqly\nVersion: %s\nArchitecture: %s\nMaintainer: Reqly CI <ci@reqly.invalid>\n' \
         "$version" "$arch" >"$root/DEBIAN/control"
     printf 'Description: A stand-in for Reqly\n Made by check-release-scripts.sh.\n' >>"$root/DEBIAN/control"
+    [[ $stamp == none ]] || printf '%s\n' "$stamp" >"$root/usr/share/reqly/reqly-archive-keyring.time"
     dpkg-deb --root-owner-group -Zxz -b "$root" "$out" >/dev/null
 }
 draftFolder() {
-    local name=$1 debian=$2 folder=$work/draft-$1
+    local name=$1 debian=$2 stamp=${3:-} folder=$work/draft-$1
     rm -rf "$folder"
     mkdir -p "$folder"
-    fakeDeb "$debian" amd64 "$folder/reqly-$name-amd64.deb"
-    fakeDeb "$debian" arm64 "$folder/reqly-$name-arm64.deb"
+    fakeDeb "$debian" amd64 "$folder/reqly-$name-amd64.deb" "$stamp"
+    fakeDeb "$debian" arm64 "$folder/reqly-$name-arm64.deb" "$stamp"
     echo "$folder"
+}
+# A published release's files, as gh release download gives them.
+releaseFiles() {
+    local tag=$1 debian=$2 stamp=$3 name=${1#linux-v} dir=$GH_STAND_IN/download-$1
+    mkdir -p "$dir"
+    fakeDeb "$debian" amd64 "$dir/reqly-$name-amd64.deb" "$stamp"
+    fakeDeb "$debian" arm64 "$dir/reqly-$name-arm64.deb" "$stamp"
+    (cd "$dir" && sha256sum reqly-*.deb >SHA256SUMS)
 }
 draft() { PATH=$work/bin:$PATH bash "$repo/linux/scripts/release-draft.sh" "$@"; }
 export GH_REPO=parsamlm/reqly
@@ -586,6 +625,7 @@ grep -qx 'release view linux-v1.0.0 --json tagName,isDraft' "$GH_STAND_IN/calls"
 ok "a release's draft: SHA256SUMS, never the latest, the tag GitHub has, with GitHub's notes"
 
 standIn beta
+releaseFiles linux-v1.0.0-beta.1 1.0.0~beta.1-1 "$stampOld"
 folder=$(draftFolder 1.0.0-beta.2 1.0.0~beta.2-1)
 TAG=linux-v1.0.0-beta.2 VERSION=1.0.0-beta.2 DEBIAN=1.0.0~beta.2-1 PREVIOUS=linux-v1.0.0-beta.1 PRERELEASE=true \
     passes "a beta's draft" draft "$folder"
@@ -594,7 +634,43 @@ expected+=" --generate-notes --notes-start-tag linux-v1.0.0-beta.1 --prerelease 
 expected+=" reqly-1.0.0-beta.2-arm64.deb SHA256SUMS "
 [[ $(tr '\n' ' ' <"$GH_STAND_IN/create") == "$expected" ]] ||
     bad "A beta's draft: gh was asked $(<"$GH_STAND_IN/create")"
-ok "a beta's draft: a prerelease, with notes from the beta before"
+grep -qx "release download linux-v1.0.0-beta.1 --dir .* --pattern SHA256SUMS --pattern reqly-1.0.0-beta.1-\*.deb" \
+    "$GH_STAND_IN/calls" ||
+    bad "A beta's draft: it didn't download the beta before's packages: $(<"$GH_STAND_IN/calls")"
+ok "a beta's draft: a prerelease, with notes from the beta before, whose keyring its packages carry"
+
+# The keyring the packages carry, against the release before's: newer passes; the same time with
+# other bytes, or older, stops it, as linux-apt.yml would once it's published.
+export TAG=linux-v1.0.1 VERSION=1.0.1 DEBIAN=1.0.1-1 PREVIOUS=linux-v1.0.0 PRERELEASE=false
+for case in "$stampNew:" "$stampSame:but the same time, 2020-09-13 12:26:40" \
+    "none:reqly-1.0.1-amd64.deb has no reqly-archive-keyring.time as postinst reads it" \
+    "$stampOlder:but older: its time is 2017-07-14 02:40:00, and that one's 2020-09-13 12:26:40"; do
+    stamp=${case%%:*} text=${case#*:}
+    standIn keyring
+    releaseFiles linux-v1.0.0 1.0.0-1 "$stampOld"
+    folder=$(draftFolder 1.0.1 1.0.1-1 "$stamp")
+    if [[ -z $text ]]; then
+        passes "a draft whose keyring is newer than the release before's" draft "$folder"
+        [[ -f $GH_STAND_IN/create ]] || bad "A draft whose keyring is newer: nothing was drafted."
+    else
+        refuses "a draft whose keyring's time is ${stamp%% *}" "$text" draft "$folder"
+        [[ ! -f $GH_STAND_IN/create ]] || bad "release-draft.sh drafted a release whose keyring it refused."
+    fi
+done
+grep -qF "reqly-1.0.1-amd64.deb carries a keyring with other bytes than linux-v1.0.0's reqly-1.0.0-amd64.deb" \
+    <<<"$said" || bad "It didn't name the packages: $said"
+standIn keyring
+releaseFiles linux-v1.0.0 1.0.0-1 "$stampOld"
+fakeDeb 1.0.0-1 arm64 "$GH_STAND_IN/download-linux-v1.0.0/reqly-1.0.0-arm64.deb" "$stampNew"
+folder=$(draftFolder 1.0.1 1.0.1-1 "$stampNew")
+refuses "a release before whose package doesn't match its SHA256SUMS" \
+    "linux-v1.0.0's reqly-1.0.0-arm64.deb doesn't match its SHA256SUMS" draft "$folder"
+standIn keyring
+refuses "a release before that gh can't download" "gh couldn't download linux-v1.0.0's packages" draft "$folder"
+[[ ! -f $GH_STAND_IN/create ]] || bad "release-draft.sh drafted a release it refused."
+ok "a draft's keyring: newer than the release before's passes; the same time with other bytes, older, or no" \
+    "time stop it, as does a release before that doesn't match its SHA256SUMS, or can't be downloaded"
+unset TAG VERSION DEBIAN PREVIOUS PRERELEASE
 
 export TAG=linux-v1.0.0 VERSION=1.0.0 DEBIAN=1.0.0-1 PREVIOUS= PRERELEASE=false
 standIn there
