@@ -8,9 +8,9 @@
 # .deb left out for its keyring isn't in the pool either; the time and sum beside them, two
 # keyrings with other bytes but the same time, as from a clock behind, with one carried only by a
 # release outside both suites, and a keyring older than a lower version's, as with a subkey
-# deleted; the subkey's and the main key's dates, and that no agent signs once it's done; the
-# by-hash files it carries forward, and for how long; that apt reads what it builds, through
-# check; and that check, and apt, refuse a tree that's been changed. Run it as root
+# deleted; the subkey's and the main key's dates, a subkey that has ended, and that no agent signs
+# once it's done; the by-hash files it carries forward, and for how long; that apt reads what it
+# builds, through check; and that check, and apt, refuse a tree that's been changed. Run it as root
 # in a throwaway container of a system Reqly supports, as CI does, with apt-utils, gpg, gpg-agent,
 # gpgv, xz-utils, curl and jq installed:
 #   linux/scripts/check-apt-repository.sh [gpgv|sqv]
@@ -788,6 +788,37 @@ GNUPGHOME=$work/next bash "$script" build --folder "$empty" --keyring "$work/nex
     "$work/tree-next" >"$work/said" 2>&1 || bad "build with a next subkey failed: $(cat "$work/said")"
 ! grep -qF "warning" "$work/said" || bad "build warned: $(cat "$work/said")"
 ok "a subkey that ends within a year, with a next one in the keyring, signs without a warning"
+# A subkey that ended on 2025-07-01, which Debian 13's apt still takes a list from that says it was
+# signed before then, so build warns while --keyring doesn't revoke it. Once --keyring revokes it,
+# as after it leaked, an older .deb whose keyring only has it ended is left out, as it still trusts it.
+install -d -m 0700 "$work/ended"
+ended() { gpg --homedir "$work/ended" --batch --pinentry-mode loopback --passphrase '' "$@" 2>/dev/null; }
+ended --faked-system-time '20250101T000000!' --quick-gen-key 'Ended <ended@reqly.invalid>' ed25519 cert never
+mapfile -t lapsed < <(fingerprints "$work/ended")
+ended --faked-system-time '20250101T000000!' --quick-add-key "${lapsed[0]}" ed25519 sign 2025-07-01
+ended --faked-system-time '20250101T000000!' --quick-add-key "${lapsed[0]}" ed25519 sign never
+mapfile -t lapsed < <(fingerprints "$work/ended")
+gpg --homedir "$work/ended" --batch --export >"$work/ended.pgp"
+GNUPGHOME=$work/ended bash "$script" build --folder "$empty" --keyring "$work/ended.pgp" --signing-key "${lapsed[2]}" \
+    "$work/tree-ended" >"$work/said" 2>&1 || bad "build with a subkey that has ended failed: $(cat "$work/said")"
+grep -qF "The subkey ${lapsed[1]} ended on 2025-07-01, but $work/ended.pgp doesn't revoke it" "$work/said" ||
+    bad "build didn't warn: $(cat "$work/said")"
+ok "a signing subkey that has ended, but isn't revoked, signs with a warning"
+printf 'key 1\nrevkey\ny\n0\n\ny\nsave\n' | ended --command-fd 0 --edit-key "${lapsed[0]}" >/dev/null
+gpgconf --homedir "$work/ended" --kill gpg-agent
+gpg --homedir "$work/ended" --batch --export >"$work/ended-revoked.pgp"
+E=$work/releases-ended
+release "$E" linux-v1.0.0 1.0.0-1 "$work/ended.pgp"
+release "$E" linux-v1.0.1 1.0.1-1 "$work/ended-revoked.pgp"
+GNUPGHOME=$work/ended bash "$script" build --folder "$E" --keyring "$work/ended-revoked.pgp" \
+    --signing-key "${lapsed[2]}" "$work/tree-ended-revoked" >"$work/said" 2>&1 ||
+    bad "build with a subkey that ended, then was revoked, failed: $(cat "$work/said")"
+grep -qF "Leaving reqly 1.0.0-1 for amd64 out of stable: its keyring trusts the subkey ${lapsed[1]} to sign," \
+    "$work/said" || bad "build said: $(cat "$work/said")"
+! grep -qF "doesn't revoke it" "$work/said" || bad "build warned of a revoked subkey: $(cat "$work/said")"
+[[ $(packages "$work/tree-ended-revoked" stable amd64) == 1.0.1-1 ]] ||
+    bad "stable has $(packages "$work/tree-ended-revoked" stable amd64)"
+ok "an older .deb whose keyring has a subkey ended that --keyring revokes is left out, and nothing warns"
 
 # A package's copy of the key may be older than --keyring's, with an earlier end for the subkey, which
 # apt then goes by on the computers that install it.

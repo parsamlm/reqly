@@ -27,9 +27,13 @@
 # name says. Its keyring, which postinst copies into place, must be one package.sh takes, as
 # --keyring is below, and hold the signing subkey, which must not end within 14 days by its own
 # copy of the keys, or a computer that installs it couldn't read the repository. Nor may it trust a
-# subkey to sign that --keyring has revoked, as after a leak, or let end, or that it trusts for
-# longer than --keyring does, or a computer that installs it would trust that subkey again. Beside
-# it, reqly-archive-keyring.time must hold its time and sum as package.sh writes them, or its
+# subkey to sign that --keyring has revoked, as after a leak, or hasn't, or trust one for longer
+# than --keyring does, or a computer that installs it would trust that subkey again. A subkey that
+# has ended counts as trusted: Debian 13's apt still takes a list it signed when the list says it
+# was signed before the end. So once the next subkey signs, revoke the one before, as compromised
+# or with no reason, and after a leak always revoke it: letting it end isn't enough. build warns
+# while --keyring has a signing subkey that has ended but isn't revoked. Beside the keyring,
+# reqly-archive-keyring.time must hold its time and sum as package.sh writes them, or its
 # postinst would fail. An older version whose keyring won't do is left out of the indexes and the
 # pool, with a warning, so the tree doesn't serve it at all, and a suite's newest for an
 # architecture stops the run. So does a .deb whose pool file in --previous has other bytes, since
@@ -425,13 +429,28 @@ checkSigningKey() {
     fi
 }
 
+# Each subkey in --keyring that can sign and has ended, but isn't revoked. Debian 13's apt still
+# takes a list it signed when the list says it was signed before the end, so whoever has its secret
+# part could still sign one: it's revoked once the next one signs.
+checkEnded() {
+    local sub ends
+    while read -r sub ends; do
+        warn "The subkey $sub ended on $(day "$ends"), but $keyring doesn't revoke it, and Debian 13's apt still" \
+            "takes a list it signed that says it was signed before then. Revoke it, as compromised or with no reason," \
+            "and ship the keyring in a release."
+    done < <(keysOf "$keyring" | awk '$1 == "sub" && $3 ~ /s/ && $5 == "e" { print $2, $4 }')
+}
+
 # The keyring a .deb carries, which postinst copies into place, and apt then checks the repository
 # with: it must be one package.sh takes, as --keyring is, with the signing subkey in force, and by
 # its own copy of the keys, which may be older than --keyring's, neither the subkey nor its main
-# key may end within 14 days. Each subkey it trusts to sign must be in force by --keyring too, and
-# end no later there, so a subkey --keyring has revoked or brought the end of forward isn't
-# trusted again on the computers that install it. Sets issue to what's wrong, or nothing, and soon when, by that copy,
-# they end within a year and it has no subkey that ends later.
+# key may end within 14 days. Each subkey it trusts to sign, those that have ended too, must be
+# there and not revoked in --keyring, and end no later there, so a subkey --keyring has revoked or
+# brought the end of forward isn't trusted again on the computers that install it. One that has
+# ended still counts, as Debian 13's apt still takes a list it signed when the list says it was
+# signed before the end: so a subkey that ended, then leaked, is revoked in --keyring, and a copy
+# that only has it ended won't do. Sets issue to what's wrong, or nothing, and soon when, by that
+# copy, they end within a year and it has no subkey that ends later.
 checkCarried() {
     local file=$1 ends whose now what sub theirs
     issue= soon=
@@ -441,18 +460,18 @@ checkCarried() {
         issue="its keyring hasn't the signing subkey $signing, able to sign and in force."
         return 0
     fi
-    # Every subkey that copy trusts to sign, in force and until when, as --keyring has it too.
+    # Every subkey that copy trusts to sign, and until when, as --keyring has it too.
     while read -r sub ends; do
-        if ! hasSigningKey "$keyring" "$sub"; then
-            issue="its keyring trusts the subkey $sub to sign, which $keyring has revoked or let end, or hasn't."
+        theirs=$(keysOf "$keyring" | awk -v fpr="$sub" '$1 == "sub" && $2 == fpr && $3 ~ /s/ && $5 != "r" { print $4 }')
+        if [[ -z $theirs ]]; then
+            issue="its keyring trusts the subkey $sub to sign, which $keyring has revoked, or hasn't."
             return 0
         fi
-        theirs=$(keysOf "$keyring" | awk -v fpr="$sub" '$1 == "sub" && $2 == fpr { print $4 }')
         if [[ $theirs != never && ($ends == never || $ends -gt $theirs) ]]; then
             issue="its keyring trusts the subkey $sub for longer than $keyring does, which ends it on $(day "$theirs")."
             return 0
         fi
-    done < <(keysOf "$file" | awk '$1 == "sub" && $3 ~ /s/ && $5 !~ /[re]/ { print $2, $4 }')
+    done < <(keysOf "$file" | awk '$1 == "sub" && $3 ~ /s/ && $5 != "r" { print $2, $4 }')
     read -r ends whose < <(endOf "$file" "$signing")
     [[ $ends != never ]] || return 0
     now=$(date +%s)
@@ -946,6 +965,7 @@ case $command in
         fi
         checkKeyring "$keyring"
         checkSigningKey
+        checkEnded
         # Signing a line first says now, before any download, whether the subkey and its
         # passphrase are there.
         printf 'Reqly\n' | gpg --batch --yes --pinentry-mode loopback --local-user "$signing!" \

@@ -24,7 +24,8 @@
 # stop apt trusting a subkey, revoke it, never delete it, and revoke it as compromised or with no
 # reason: a keyring that revokes one as superseded, no longer used or for another reason is
 # refused, as Debian 13's apt still takes a list that subkey signed if the list says it was signed
-# before the revocation.
+# before the revocation. Nor is letting a subkey end enough: Debian 13's apt takes a list it signed
+# that says it was signed before the end, so revoke the old one once the next one signs.
 # <out-dir> gets reqly_<version>_<arch>.deb, and beside it reqly_<version>_<arch>.debug, the
 # program's debug information, which the package leaves out: keep it to read crash reports from
 # this build, which name its build ID.
