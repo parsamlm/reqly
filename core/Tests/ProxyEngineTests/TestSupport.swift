@@ -1,6 +1,7 @@
 import Foundation
 import NIOCore
 import NIOHTTP1
+import NIOHTTP2
 import NIOPosix
 import ReqlyModel
 import Synchronization
@@ -29,6 +30,7 @@ func withHarness(
     group: any EventLoopGroup = MultiThreadedEventLoopGroup.singleton,
     _ body: (Harness) async throws -> Void
 ) async throws {
+    allowEnoughOpenFiles()
     let proxy = ProxyServer(group: group)
     let log = EventLog(proxy.events)
     let proxyPort = try await proxy.start(ProxyServer.Configuration(port: 0))
@@ -44,13 +46,45 @@ func withHarness(
     await origin.stop()
 }
 
+/// Lets the test run have as many files open at once as the system allows it, rather than the 1024
+/// Linux starts a program with, as systemd and Docker set it. The suite runs its tests together,
+/// each with servers and connections of its own, and has about a thousand sockets open as they
+/// start, so past 1024 a test's connection failed for too many open files, which Reqly tells the app
+/// as a server that didn't accept the connection. Each harness asks before it opens anything, and as
+/// the tests start together, the first to start raises the limit for the rest.
+func allowEnoughOpenFiles() {
+    #if os(Linux)
+        _ = openFilesAllowed
+    #endif
+}
+
+#if os(Linux)
+    /// The most files the test run may have open at once, raised to the most it may ask for.
+    private let openFilesAllowed: rlim_t = {
+        let resource = __rlimit_resource_t(RLIMIT_NOFILE.rawValue)
+        var limit = rlimit()
+        guard getrlimit(resource, &limit) == 0 else { return 0 }
+        guard limit.rlim_cur < limit.rlim_max else { return limit.rlim_cur }
+        var raised = limit
+        raised.rlim_cur = limit.rlim_max
+        return setrlimit(resource, &raised) == 0 ? raised.rlim_cur : limit.rlim_cur
+    }()
+#endif
+
 /// A port that refuses connections. Nothing listens on port 1, and the system never hands it to
 /// a test's own listener, as it might a port that was only free when it was picked.
 let refusingPort = 1
 
-/// How long a test waits for what it expects before it fails. On a busy CI machine, running
-/// the whole suite at once can hold a test up for several seconds.
-let waitLimit = Duration.seconds(30)
+/// How long a test waits for what it expects before it fails: most of the suite's minute, which still
+/// catches what never comes. On a busy CI machine, running the whole suite at once can hold a test up
+/// for more than half a minute, as when it opens the first connections to a test website.
+let waitLimit = Duration.seconds(50)
+
+/// The checks that send hundreds of requests, or megabytes, which go one at a time, while the other suites' checks
+/// go on at once beside them. All at once, they took so much of a small, busy machine that the others ran past time
+/// limits a test's own waits don't set, as the 20 seconds Reqly waits for an upstream proxy to answer, and the 10
+/// seconds NIO waits for a test's connection to open.
+@Suite(.serialized, .timeLimit(.minutes(1))) struct HeavyTests {}
 
 /// Waits until `condition` holds, checking every 10 ms.
 func waitUntil(timeout: Duration = waitLimit, _ condition: () -> Bool) async throws {
@@ -205,23 +239,79 @@ final class OriginServer: Sendable {
     }
 }
 
+/// How many bytes of its body each `/endless` response had sent when its connection or stream closed,
+/// by the `id` its request named.
+let endlessResponsesClosed = Mutex<[String: Int]>([:])
+
+/// The `/held` responses the test website hasn't sent yet, by the `id` their requests named, in the order the
+/// requests came.
+private let heldResponses = Mutex<[String: [@Sendable () -> Void]]>([:])
+
+/// How many `/held` responses for `id` wait to be sent.
+func heldResponseCount(_ id: String) -> Int {
+    heldResponses.withLock { $0[id]?.count ?? 0 }
+}
+
+/// Has the test website send the first `count` of the `/held` responses for `id` that wait.
+func releaseHeldResponses(_ count: Int, of id: String) {
+    let released = heldResponses.withLock { held in
+        let first = held[id, default: []].prefix(count)
+        held[id]?.removeFirst(first.count)
+        return first
+    }
+    for send in released {
+        send()
+    }
+}
+
 final class OriginHandler: ChannelInboundHandler {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
 
     private var head: HTTPRequestHead?
     private var body = ByteBuffer()
+    /// The `/endless` response being sent: its `id`, and how many bytes of its body have gone.
+    private var endless: (id: String, sent: Int)?
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         switch unwrapInboundIn(data) {
         case .head(let head):
             self.head = head
             body.clear()
+            if head.uri == "/reset-at-head" {
+                // Over HTTP/2, resets the stream as the request's head comes, without its body.
+                context.close(promise: nil)
+            } else if head.uri == "/body-then-no-such-stream" {
+                // Answers as the request's head comes, whether the rest of the request comes or not.
+                self.head = nil
+                respond(to: head, context: context)
+            }
         case .body(var buffer):
             body.writeBuffer(&buffer)
         case .end:
             if let head {
                 respond(to: head, context: context)
+            }
+        }
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        if let endless {
+            endlessResponsesClosed.withLock { $0[endless.id] = endless.sent }
+        }
+        context.fireChannelInactive()
+    }
+
+    /// Sends the next piece of an `/endless` body once the last has gone, right away or after `pause`.
+    private func sendEndlessPiece(of size: Int, every pause: TimeAmount?, context: ChannelHandlerContext) {
+        let piece = ByteBuffer(repeating: UInt8(ascii: "x"), count: size)
+        context.writeAndFlush(wrapOutboundOut(.body(.byteBuffer(piece)))).assumeIsolated().whenSuccess {
+            self.endless?.sent += size
+            let next = { self.sendEndlessPiece(of: size, every: pause, context: context) }
+            if let pause {
+                context.eventLoop.assumeIsolated().scheduleTask(in: pause, next)
+            } else {
+                context.eventLoop.assumeIsolated().execute(next)
             }
         }
     }
@@ -278,6 +368,23 @@ final class OriginHandler: ChannelInboundHandler {
         case "/version":
             // Tells which version of HTTP the request came over.
             send("HTTP/\(head.version.major).\(head.version.minor)", context: context)
+        case "/endless":
+            // A body that never ends, in pieces of `piece` bytes, as fast as the app takes them, or one every
+            // `every` milliseconds, until the connection or stream closes, which `endlessResponsesClosed`
+            // tells by `id`.
+            let query = URLComponents(string: head.uri)?.queryItems ?? []
+            let value = { (name: String) in query.first { $0.name == name }?.value }
+            endless = (value("id") ?? "", 0)
+            let pause = value("every").flatMap(Int64.init).map(TimeAmount.milliseconds)
+            let responseHead = HTTPResponseHead(version: .http1_1, status: .ok)
+            context.writeAndFlush(wrapOutboundOut(.head(responseHead)), promise: nil)
+            sendEndlessPiece(of: value("piece").flatMap(Int.init) ?? 16 << 10, every: pause, context: context)
+        case "/held":
+            // Answers only once the test has `releaseHeldResponses(_:of:)` send it, by the `id` its request named.
+            let id = URLComponents(string: head.uri)?.queryItems?.first { $0.name == "id" }?.value ?? ""
+            let loop = context.eventLoop
+            let send = NIOLoopBound({ self.send("held", context: context) }, eventLoop: loop)
+            heldResponses.withLock { $0[id, default: []].append { loop.execute { send.value() } } }
         case "/trailers":
             // Answers as gRPC does: the body, then the status in trailers.
             context.write(wrapOutboundOut(.head(HTTPResponseHead(version: head.version, status: .ok))), promise: nil)
@@ -294,6 +401,67 @@ final class OriginHandler: ChannelInboundHandler {
         case "/cookies":
             // Tells which Cookie headers arrived, one per line.
             send(head.headers["Cookie"].joined(separator: "\n"), context: context)
+        case "/heads-then-goaway":
+            // Over HTTP/2: once `n` requests have come on the connection, the heads of their responses, and a
+            // GOAWAY that ends every stream on it, all at once.
+            let count = URLComponents(string: head.uri)?.queryItems?.first { $0.name == "n" }?.value.flatMap(Int.init)
+            let stream = try? context.channel.syncOptions?.getOption(HTTP2StreamChannelOptions.streamID)
+            let writer = try? context.channel.parent?.pipeline.syncOperations.handler(type: RawFrameWriter.self)
+            if let count, let stream {
+                writer?.sendHeadsThenGoAway(for: Int(stream), once: count)
+            }
+        case "/no-such-stream":
+            // Over HTTP/2, a frame for a stream the app never opened, which ends the whole connection for
+            // the app, and no answer.
+            let writer = try? context.channel.parent?.pipeline.syncOperations.handler(type: RawFrameWriter.self)
+            writer?.sendData(on: Int(Int32.max))
+        case "/head-then-no-such-stream":
+            // Over HTTP/2, the head of the answer, then a frame for a stream the app never opened, which ends the
+            // whole connection for the app once it has the head, in one write. Then the website reads nothing more on
+            // the connection, so it doesn't answer the app's close, and the connection closes once the app's does.
+            guard let connection = context.channel.parent,
+                let stream = try? context.channel.syncOptions?.getOption(HTTP2StreamChannelOptions.streamID)
+            else { break }
+            let writer = try? connection.pipeline.syncOperations.handler(type: RawFrameWriter.self)
+            writer?.sendHead(on: Int(stream), thenDataOn: Int(Int32.max))
+            (try? connection.pipeline.syncOperations.handler(type: Deafness.self))?.isDeaf = true
+        case "/head-then-no-such-stream-then-end":
+            // Over HTTP/2, the head of the answer, then a frame for a stream the app never opened, which ends the
+            // whole connection for the app once it has the head, in one write. Once the website reads the GOAWAY the
+            // app sends as it takes that frame, so in a later read of the app's, it sends the end of the answer,
+            // with "hello", before it answers the app's close.
+            guard let connection = context.channel.parent,
+                let stream = try? context.channel.syncOptions?.getOption(HTTP2StreamChannelOptions.streamID),
+                let writer = try? connection.pipeline.syncOperations.handler(type: RawFrameWriter.self),
+                let watcher = try? connection.pipeline.syncOperations.handler(type: OriginConnectionWatcher.self)
+            else { break }
+            watcher.whenGoAwayCame = { writer.sendEnd(on: Int(stream), with: "hello") }
+            writer.sendHead(on: Int(stream), thenDataOn: Int(Int32.max))
+        case "/body-then-no-such-stream":
+            // Over HTTP/2, as the request's head comes, 80 KB of body, more than Reqly takes for an app that reads
+            // none of it: the 64 KB the app's window lets through, and the 8 KB NIO holds for the app's stream before
+            // Reqly stops reading. Once Reqly has answered a PING that went after the body, so it has read all of the
+            // body, the end of the stream and a frame for a stream it never opened, which ends the whole connection
+            // for it once it has the end, in one write.
+            guard let connection = context.channel.parent,
+                let stream = try? context.channel.syncOptions?.getOption(HTTP2StreamChannelOptions.streamID),
+                let writer = try? connection.pipeline.syncOperations.handler(type: RawFrameWriter.self),
+                let watcher = try? connection.pipeline.syncOperations.handler(type: OriginConnectionWatcher.self)
+            else { break }
+            context.write(wrapOutboundOut(.head(HTTPResponseHead(version: .http1_1, status: .ok))), promise: nil)
+            let bytes = ByteBuffer(repeating: UInt8(ascii: "x"), count: 80 << 10)
+            context.writeAndFlush(wrapOutboundOut(.body(.byteBuffer(bytes)))).assumeIsolated().whenSuccess {
+                watcher.whenPingAnswered = { writer.sendEnd(on: Int(stream), thenDataOn: Int(Int32.max)) }
+                let ping = HTTP2Frame(streamID: .rootStream, payload: .ping(HTTP2PingData(), ack: false))
+                connection.writeAndFlush(ping, promise: nil)
+            }
+        case "/window-update-of-nothing":
+            // Over HTTP/2, a WINDOW_UPDATE for the connection that adds nothing, which ends the whole connection for
+            // the app, then the answer, in the same write.
+            let writer = try? context.channel.parent?.pipeline.syncOperations.handler(type: RawFrameWriter.self)
+            if let stream = try? context.channel.syncOptions?.getOption(HTTP2StreamChannelOptions.streamID) {
+                writer?.sendWindowUpdateOfNothing(thenHeadOn: Int(stream))
+            }
         case "/chunked-close":
             // As some CDNs answer a request that asks to close: chunked, then closed right away.
             let responseHead = HTTPResponseHead(

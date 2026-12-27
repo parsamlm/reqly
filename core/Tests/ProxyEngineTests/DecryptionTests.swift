@@ -398,12 +398,21 @@ func withDecryptingHarness(
     clientCertificatesFrom clientRoot: RootIdentity? = nil,
     originCertificateHost: String = "127.0.0.1",
     originMaximumTLSVersion: TLSVersion? = nil,
+    originStreamLimit: Int = 100,
+    originResetLimit: Int = 200,
+    proxyOnOneLoop: Bool = false,
     _ body: (DecryptingHarness) async throws -> Void
 ) async throws {
+    allowEnoughOpenFiles()
     let origin = try await SecureOriginServer.start(
         http2: http2Origin, clientCertificatesFrom: clientRoot, certificateHost: originCertificateHost,
-        maximumTLSVersion: originMaximumTLSVersion)
-    let proxy = ProxyServer(extraTrustedRoots: trustTheWebsite ? [try origin.root.certificateDER] : [])
+        maximumTLSVersion: originMaximumTLSVersion, streamLimit: originStreamLimit, resetLimit: originResetLimit)
+    // On one loop, the apps' connections all share it, and with it the connections to each server. It's the
+    // harness's own, as tests that shared one would wait on each other.
+    let oneLoop = proxyOnOneLoop ? MultiThreadedEventLoopGroup(numberOfThreads: 1) : nil
+    let proxy = ProxyServer(
+        group: oneLoop ?? MultiThreadedEventLoopGroup.singleton,
+        extraTrustedRoots: trustTheWebsite ? [try origin.root.certificateDER] : [])
     let log = EventLog(proxy.events)
     let reqlyRoot = try RootIdentity.create()
     let authority = try CertificateAuthority(root: reqlyRoot)
@@ -417,10 +426,12 @@ func withDecryptingHarness(
     } catch {
         await proxy.stop()
         await origin.stop()
+        try? await oneLoop?.shutdownGracefully()
         throw error
     }
     await proxy.stop()
     await origin.stop()
+    try? await oneLoop?.shutdownGracefully()
 }
 
 /// Sends one request on a new HTTP/2 stream.
@@ -566,9 +577,17 @@ final class SecureOriginServer: Sendable {
     let root: RootIdentity
     private let channel: any Channel
     private let accepted: Counter
+    private let open: Counter
+    private let windowIncrease: Counter
+    private let endedForResets: Counter
+    private let closes: Times
 
     final class Counter: Sendable {
         let value = Atomic<Int>(0)
+    }
+
+    final class Times: Sendable {
+        let value = Mutex<[Date]>([])
     }
 
     var authority: String { "127.0.0.1:\(port)" }
@@ -576,10 +595,30 @@ final class SecureOriginServer: Sendable {
     /// How many connections the website accepted.
     var connectionCount: Int { accepted.value.load(ordering: .relaxed) }
 
-    private init(channel: any Channel, root: RootIdentity, accepted: Counter) {
+    /// How many of its connections are still open.
+    var openConnectionCount: Int { open.value.load(ordering: .relaxed) }
+
+    /// The most an app added at once to how much the website may send on an HTTP/2 connection.
+    var largestConnectionWindowIncrease: Int { windowIncrease.value.load(ordering: .relaxed) }
+
+    /// How many of its HTTP/2 connections it ended, with a GOAWAY, as the app reset more of their streams than it
+    /// allows, whether or not a request was still on them.
+    var connectionsEndedForResets: Int { endedForResets.value.load(ordering: .relaxed) }
+
+    /// When each of its connections closed, in order, by its own clock as each did.
+    var connectionCloseTimes: [Date] { closes.value.withLock { $0 } }
+
+    private init(
+        channel: any Channel, root: RootIdentity, accepted: Counter, open: Counter, windowIncrease: Counter,
+        endedForResets: Counter, closes: Times
+    ) {
         self.channel = channel
         self.root = root
         self.accepted = accepted
+        self.open = open
+        self.windowIncrease = windowIncrease
+        self.endedForResets = endedForResets
+        self.closes = closes
         self.port = channel.localAddress!.port!
     }
 
@@ -588,9 +627,13 @@ final class SecureOriginServer: Sendable {
     ///   - clientRoot: Asks apps for a client certificate, which this root must have issued.
     ///   - certificateHost: The host its certificate is for. It listens on 127.0.0.1 whatever it is.
     ///   - maximumTLSVersion: The newest TLS version it speaks, such as 1.2 for an older server.
+    ///   - streamLimit: How many streams it lets an HTTP/2 connection have open at once.
+    ///   - resetLimit: How many of an HTTP/2 connection's streams it lets the app reset within 30 seconds
+    ///     before it closes the connection, as NIO's servers do past 200.
     static func start(
         http2: Bool = false, clientCertificatesFrom clientRoot: RootIdentity? = nil,
-        certificateHost: String = "127.0.0.1", maximumTLSVersion: TLSVersion? = nil
+        certificateHost: String = "127.0.0.1", maximumTLSVersion: TLSVersion? = nil, streamLimit: Int = 100,
+        resetLimit: Int = 200
     ) async throws -> SecureOriginServer {
         let root = try RootIdentity.create()
         let identity = try CertificateAuthority(root: root).identity(for: certificateHost)
@@ -609,16 +652,39 @@ final class SecureOriginServer: Sendable {
             ])
         }
         let tls = try NIOSSLContext(configuration: configuration)
+        let http2Configuration = {
+            var configuration = NIOHTTP2Handler.ConnectionConfiguration()
+            configuration.initialSettings = nioDefaultSettings.map { setting in
+                guard setting.parameter == .maxConcurrentStreams else { return setting }
+                return HTTP2Setting(parameter: .maxConcurrentStreams, value: streamLimit)
+            }
+            return configuration
+        }()
+        let streamConfiguration = {
+            var configuration = NIOHTTP2Handler.StreamConfiguration()
+            configuration.streamResetFrameRateLimit.maximumCount = resetLimit
+            return configuration
+        }()
         let accepted = Counter()
+        let open = Counter()
+        let windowIncrease = Counter()
+        let endedForResets = Counter()
+        let closes = Times()
         let channel = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { channel in
                 accepted.value.add(1, ordering: .relaxed)
+                open.value.add(1, ordering: .relaxed)
+                channel.closeFuture.whenComplete { _ in
+                    closes.value.withLock { $0.append(Date()) }
+                    open.value.subtract(1, ordering: .relaxed)
+                }
                 return channel.eventLoop.makeCompletedFuture {
                     let pipeline = channel.pipeline.syncOperations
                     if clientRoot != nil {
                         try pipeline.addHandler(LingeringClose())
                     }
+                    try pipeline.addHandler(Deafness())
                     try pipeline.addHandler(NIOSSLServerHandler(context: tls))
                     guard http2 else {
                         try pipeline.configureHTTPServerPipeline()
@@ -630,8 +696,10 @@ final class SecureOriginServer: Sendable {
                             channel.eventLoop.makeCompletedFuture {
                                 let pipeline = channel.pipeline.syncOperations
                                 if case .negotiated("h2") = result {
+                                    try pipeline.addHandler(RawFrameWriter())
                                     _ = try pipeline.configureHTTP2Pipeline(
-                                        mode: .server, connectionConfiguration: .init(), streamConfiguration: .init()
+                                        mode: .server, connectionConfiguration: http2Configuration,
+                                        streamConfiguration: streamConfiguration
                                     ) { stream in
                                         stream.eventLoop.makeCompletedFuture {
                                             try stream.pipeline.syncOperations.addHandlers([
@@ -639,6 +707,9 @@ final class SecureOriginServer: Sendable {
                                             ])
                                         }
                                     }
+                                    try pipeline.addHandler(
+                                        OriginConnectionWatcher(
+                                            largestIncrease: windowIncrease, endedForResets: endedForResets))
                                 } else {
                                     try pipeline.configureHTTPServerPipeline()
                                     try pipeline.addHandler(OriginHandler())
@@ -649,11 +720,153 @@ final class SecureOriginServer: Sendable {
             }
             .bind(host: "127.0.0.1", port: 0)
             .get()
-        return SecureOriginServer(channel: channel, root: root, accepted: accepted)
+        return SecureOriginServer(
+            channel: channel, root: root, accepted: accepted, open: open, windowIncrease: windowIncrease,
+            endedForResets: endedForResets, closes: closes)
     }
 
     func stop() async {
         try? await channel.close()
+    }
+}
+
+/// Sits after an HTTP/2 connection's handler on the test website, and notes the most an app adds at once to how much
+/// the website may send on the connection, and whether the handler ended the connection as the app reset more of its
+/// streams than the website allows.
+final class OriginConnectionWatcher: ChannelInboundHandler {
+    typealias InboundIn = HTTP2Frame
+    typealias InboundOut = HTTP2Frame
+
+    private let largestIncrease: SecureOriginServer.Counter
+    private let endedForResets: SecureOriginServer.Counter
+    /// What the website does once the app answers a PING, if anything.
+    var whenPingAnswered: (() -> Void)?
+    /// What the website does once the app sends a GOAWAY, if anything.
+    var whenGoAwayCame: (() -> Void)?
+
+    init(largestIncrease: SecureOriginServer.Counter, endedForResets: SecureOriginServer.Counter) {
+        self.largestIncrease = largestIncrease
+        self.endedForResets = endedForResets
+    }
+
+    func errorCaught(context: ChannelHandlerContext, error: any Error) {
+        if error is NIOHTTP2Errors.ExcessiveRSTFrames {
+            endedForResets.value.add(1, ordering: .relaxed)
+        }
+        context.fireErrorCaught(error)
+    }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        let frame = unwrapInboundIn(data)
+        if case .windowUpdate(let increment) = frame.payload, frame.streamID == .rootStream {
+            largestIncrease.value.max(increment, ordering: .relaxed)
+        } else if case .ping(_, ack: true) = frame.payload, let answered = whenPingAnswered {
+            whenPingAnswered = nil
+            answered()
+        } else if case .goAway = frame.payload, let came = whenGoAwayCame {
+            whenGoAwayCame = nil
+            came()
+        }
+        context.fireChannelRead(data)
+    }
+}
+
+/// Sits under the TLS handler of a connection to the test website, and once told to, drops what the app sends, as
+/// a server that reads nothing more would leave it unread, though the connection still closes as the app's does.
+final class Deafness: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    typealias InboundOut = ByteBuffer
+
+    var isDeaf = false
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        guard !isDeaf else { return }
+        context.fireChannelRead(data)
+    }
+}
+
+/// Sits under an HTTP/2 connection's handler on the test website, to send frames as that handler wouldn't.
+final class RawFrameWriter: ChannelOutboundHandler {
+    typealias OutboundIn = ByteBuffer
+
+    private var context: ChannelHandlerContext?
+    /// The streams whose requests wait for `sendHeadsThenGoAway(for:once:)`.
+    private var waiting: [Int] = []
+
+    func handlerAdded(context: ChannelHandlerContext) {
+        self.context = context
+    }
+
+    func handlerRemoved(context: ChannelHandlerContext) {
+        self.context = nil
+    }
+
+    /// Sends an empty DATA frame for `stream`.
+    func sendData(on stream: Int) {
+        guard let context else { return }
+        var frame = context.channel.allocator.buffer(capacity: 9)
+        Self.write(type: 0, flags: 0, stream: stream, payload: [], to: &frame)
+        context.writeAndFlush(NIOAny(frame), promise: nil)
+    }
+
+    /// Sends the head of a 200 on `stream`, with nothing after it, then an empty DATA frame for `other`, in one write.
+    func sendHead(on stream: Int, thenDataOn other: Int) {
+        guard let context else { return }
+        var frames = context.channel.allocator.buffer(capacity: 19)
+        // HEADERS that end the head, with ":status: 200", entry 8 of HPACK's own table.
+        Self.write(type: 1, flags: 0x4, stream: stream, payload: [0x88], to: &frames)
+        Self.write(type: 0, flags: 0, stream: other, payload: [], to: &frames)
+        context.writeAndFlush(NIOAny(frames), promise: nil)
+    }
+
+    /// Sends an empty DATA frame that ends `stream`, then an empty DATA frame for `other`, in one write.
+    func sendEnd(on stream: Int, thenDataOn other: Int) {
+        guard let context else { return }
+        var frames = context.channel.allocator.buffer(capacity: 18)
+        Self.write(type: 0, flags: 0x1, stream: stream, payload: [], to: &frames)
+        Self.write(type: 0, flags: 0, stream: other, payload: [], to: &frames)
+        context.writeAndFlush(NIOAny(frames), promise: nil)
+    }
+
+    /// Sends a DATA frame with `text` that ends `stream`.
+    func sendEnd(on stream: Int, with text: String) {
+        guard let context else { return }
+        var frame = context.channel.allocator.buffer(capacity: 9 + text.utf8.count)
+        Self.write(type: 0, flags: 0x1, stream: stream, payload: Array(text.utf8), to: &frame)
+        context.writeAndFlush(NIOAny(frame), promise: nil)
+    }
+
+    /// Sends a WINDOW_UPDATE for the connection that adds nothing, which HTTP/2 doesn't allow, then the head of a 204
+    /// that ends `stream`, in one write.
+    func sendWindowUpdateOfNothing(thenHeadOn stream: Int) {
+        guard let context else { return }
+        var frames = context.channel.allocator.buffer(capacity: 23)
+        Self.write(type: 8, flags: 0, stream: 0, payload: [0, 0, 0, 0], to: &frames)
+        // HEADERS that end the head and the stream, with ":status: 204", entry 9 of HPACK's own table.
+        Self.write(type: 1, flags: 0x5, stream: stream, payload: [0x89], to: &frames)
+        context.writeAndFlush(NIOAny(frames), promise: nil)
+    }
+
+    /// Notes a request on `stream`, and once `count` have come, sends the head of a 200 for each, with nothing
+    /// after it, then a GOAWAY that says the server took none of them, all in one write, as a server may close a
+    /// connection whose client resets more of its streams than it allows.
+    func sendHeadsThenGoAway(for stream: Int, once count: Int) {
+        waiting.append(stream)
+        guard waiting.count == count, let context else { return }
+        var frames = context.channel.allocator.buffer(capacity: 10 * count + 17)
+        for stream in waiting {
+            // HEADERS that end the head, with ":status: 200", entry 8 of HPACK's own table.
+            Self.write(type: 1, flags: 0x4, stream: stream, payload: [0x88], to: &frames)
+        }
+        // The last stream the server took, none, and ENHANCE_YOUR_CALM.
+        Self.write(type: 7, flags: 0, stream: 0, payload: [0, 0, 0, 0, 0, 0, 0, 0xb], to: &frames)
+        context.writeAndFlush(NIOAny(frames), promise: nil)
+    }
+
+    private static func write(type: UInt8, flags: UInt8, stream: Int, payload: [UInt8], to buffer: inout ByteBuffer) {
+        buffer.writeBytes([0, 0, UInt8(payload.count), type, flags])
+        buffer.writeInteger(UInt32(stream))
+        buffer.writeBytes(payload)
     }
 }
 

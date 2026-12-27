@@ -517,7 +517,7 @@ import Testing
             harness.proxy.setRules(
                 rules(Rule(name: "Hold", match: RequestMatch(path: "/gzipped"), action: .breakpoint(.response))))
             // The server answers each HEAD with a packed 304 that has no length, which goes on as a
-            // 200, with a body you typed or with the server's empty one.
+            // 200, with a body you typed or with the server's, which it doesn't have.
             let cached: HTTPHeaders = ["If-None-Match": "\"hello\""]
             async let responses = withProxyConnection(port: harness.proxyPort) { app in
                 (
@@ -542,25 +542,27 @@ import Testing
             #expect(typed.headers["Content-Encoding"].isEmpty)
             #expect(typed.headers["Content-Length"] == ["2"])
             #expect(typed.data.isEmpty)
-            // The server's body keeps the server's encoding.
+            // Without a body, it keeps the server's encoding, and has no length, as the server gave it
+            // none.
             #expect(untouched.headers["Content-Encoding"] == ["gzip"])
-            #expect(untouched.headers["Content-Length"] == ["0"])
+            #expect(untouched.headers["Content-Length"].isEmpty)
             #expect(get.body == "hello")
             let later = try await harness.log.wait { $0.filter(\.isResponseEnd).count == 3 }
             let recorded = later.compactMap(\.responseHead)
             #expect(recorded.map { $0.headers["Content-Encoding"] } == [nil, "gzip", nil])
-            #expect(recorded.map { $0.headers["Content-Length"] } == ["2", "0", "5"])
+            #expect(recorded.map { $0.headers["Content-Length"] } == ["2", nil, "5"])
         }
     }
 
     @Test func takesTheEncodingOffAResponseToHEADThatAScriptGivesABody() async throws {
         // The server answers a HEAD with a packed 304 that has no length. A script that makes it a
         // 200 with a body of its own sends that body's length without the server's encoding; one
-        // that changes only the status keeps the server's empty body and its encoding. A GET on the
-        // same connection still works after either.
+        // that changes only the status keeps the server's encoding, and no length, as the server's
+        // response to HEAD has no body to measure. A GET on the same connection still works after
+        // either.
         let cases: [(script: String, encoding: [String], length: [String])] = [
             ("function onResponse(r) { r.status = 200; r.body = 'hi' }", [], ["2"]),
-            ("function onResponse(r) { r.status = 200 }", ["gzip"], ["0"]),
+            ("function onResponse(r) { r.status = 200 }", ["gzip"], []),
         ]
         for (script, encoding, length) in cases {
             try await withHarness { harness in

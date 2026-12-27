@@ -143,6 +143,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         let appKeepsAlive: Bool
         /// The app asked with HEAD, so the response it gets has no body.
         let appAskedForHead: Bool
+        /// The request went to the server as HEAD, so the server's response has no body, whichever
+        /// method the app asked with.
+        var serverAskedForHead = false
         /// What the rules do to this exchange.
         var plan = RulePlan([])
         /// Where the request goes, once the rules have had their say.
@@ -167,6 +170,15 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         /// closes the stream right away, and that's no failure.
         var responseEnded = false
         var serverKeepsAlive = true
+        /// The app's connection can stay open after the response: the server's does, or the response the
+        /// app gets ends on its own, with no body or with a length Reqly gave it, however the server ends
+        /// its own, and its head doesn't say to close.
+        var responseKeepsAlive = true
+        /// The response the app gets can have a body: the app didn't ask with HEAD, and the status the
+        /// rules, a script or a breakpoint leave the response with allows one.
+        var appGetsBody = true
+        /// The server's response has a body: the request didn't go to it as HEAD, and its status allows one.
+        var serverSendsBody = false
         var switchingProtocols = false
         /// What the server agreed to, when it switched to WebSocket.
         var webSocket: WebSocketSettings?
@@ -265,8 +277,20 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
 
     func channelWritabilityChanged(context: ChannelHandlerContext) {
         // A slow app: stop reading from the server until the app catches up.
-        _ = server?.channel?.setOption(.autoRead, value: context.channel.isWritable)
+        if let channel = server?.channel {
+            Self.setReading(channel, context.channel.isWritable)
+        }
         context.fireChannelWritabilityChanged()
+    }
+
+    /// Stops reading from `channel`, or reads from it again. An HTTP/2 stream only notes that it may read on its own,
+    /// and reads again only once asked to, so reading again asks for a read too, which a connection of its own takes
+    /// as it would have anyway.
+    private static func setReading(_ channel: any Channel, _ reads: Bool) {
+        _ = channel.setOption(.autoRead, value: reads)
+        if reads {
+            channel.read()
+        }
     }
 
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
@@ -305,6 +329,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 releaseHeldRequest(body, context: context)
             } else {
                 sendEnd(trailers, for: forwarding.exchange, context: context)
+                // The server may have answered while the app was sending, with a response the app gets no
+                // body of, whose body is still coming.
+                endWithoutTheServersBody(context: context)
             }
         case (.tunnelRequested(let exchange, let authority), .end):
             engine.emit(.requestEnd(exchange, at: Date()))
@@ -377,7 +404,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             engine.emit(.reverseProxy(exchange, route.localAddress))
         }
         if isLoop(target.authority) {
-            reject(exchange, .loopDetected, status: .loopDetected, context: context)
+            reject(
+                exchange, .loopDetected, status: .loopDetected, answeringHead: head.method == .HEAD, context: context)
             return
         }
         var forwarding = Forwarding(
@@ -417,7 +445,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             serverHead.headers.replaceOrAdd(name: "Accept-Encoding", value: "identity")
         }
         if isLoop(destination.authority) {
-            reject(exchange, .loopDetected, status: .loopDetected, context: context)
+            reject(
+                exchange, .loopDetected, status: .loopDetected, answeringHead: forwarding.appAskedForHead,
+                context: context)
             return
         }
         forwarding.destination = destination
@@ -444,6 +474,10 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         _ serverHead: HTTPRequestHead, to destination: Destination, over network: NetworkProfile?,
         for exchange: ExchangeID, context: ChannelHandlerContext
     ) {
+        if case .forwarding(var forwarding) = state {
+            forwarding.serverAskedForHead = serverHead.method == .HEAD
+            state = .forwarding(forwarding)
+        }
         // HTTP/2 can't switch protocols, as WebSocket asks, and plain HTTP is HTTP/1.1.
         let switchesProtocols = serverHead.headers.contains(name: "Upgrade")
         let path = ServerPath(
@@ -499,6 +533,10 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 guard let self, connection === self.server, let context = self.context else { return }
                 if let shared, shared.isUsable {
                     self.reuse(shared, for: connection, exchange: exchange)
+                } else if let shared, shared.hasNoRoomLeft {
+                    // The connection is up, but the requests before this one took the room it had: the first
+                    // to find it so opens another for the pool, and the rest wait for that one.
+                    self.open(connection, for: exchange, context: context)
                 } else {
                     // The server chose HTTP/1.1, or the connection failed: try one of its own.
                     self.connect(connection, for: exchange, offeringHTTP2: true, pool: nil, context: context)
@@ -530,6 +568,15 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         connection.clientCertificate = shared.clientCertificate
         let owners = NIOLoopBound((client: self, connection: connection), eventLoop: context.eventLoop)
         let opened = context.eventLoop.makePromise(of: (any Channel).self)
+        // The stream is open from now, as it's made a moment later, so the requests that come at once see it.
+        // A connection the pool no longer shares, or never did, closes after its last stream, as does one to a
+        // server the pool has another to with nothing on it.
+        let pool = engine.serverPool(on: context.eventLoop)
+        shared.openStreams += 1
+        let closed = {
+            shared.openStreams -= 1
+            pool.closeIfIdle(shared)
+        }
         shared.multiplexer.createStreamChannel(promise: opened) { stream in
             stream.eventLoop.makeCompletedFuture {
                 try stream.pipeline.syncOperations.addHandlers([
@@ -540,6 +587,13 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             }
         }
         opened.futureResult.assumeIsolated().whenComplete { result in
+            switch result {
+            case .success(let stream):
+                shared.streamOpened(stream)
+                stream.closeFuture.assumeIsolated().whenComplete { _ in closed() }
+            case .failure:
+                closed()
+            }
             guard connection === self.server, self.context != nil else {
                 if case .success(let stream) = result { stream.close(promise: nil) }
                 return
@@ -547,15 +601,6 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             switch result {
             case .success(let stream):
                 connection.connected(to: stream)
-                // A connection the pool no longer shares, or never did, closes after its last stream.
-                let pool = self.engine.serverPool(on: stream.eventLoop)
-                shared.openStreams += 1
-                stream.closeFuture.assumeIsolated().whenComplete { _ in
-                    shared.openStreams -= 1
-                    if shared.openStreams == 0, !pool.contains(shared) {
-                        shared.channel.close(promise: nil)
-                    }
-                }
             case .failure(let error):
                 self.closeServer()
                 self.fail(.cannotConnect(Self.describe(error)))
@@ -773,24 +818,33 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         let version = (try? pipeline.nioSSL_tlsVersion()) ?? nil
         let isCurrent = connection === server && context != nil
         if case .negotiated("h2") = result {
-            let multiplexer = try pipeline.configureHTTP2Pipeline(
-                mode: .client, connectionConfiguration: Self.http2Configuration, streamConfiguration: .init()
+            // NIO tells of the frames it sends, among them the GOAWAY that says it's done with the connection, only
+            // to a pipeline set up this way. Its multiplexer for new streams is the same either way.
+            let framesSent = HTTP2FramesSent()
+            try pipeline.addHandler(HTTP2ReadsAfterGoAway(framesSent: framesSent))
+            _ = try pipeline.configureAsyncHTTP2Pipeline(
+                mode: .client, streamDelegate: nil, frameDelegate: framesSent,
+                configuration: NIOHTTP2Handler.Configuration(connection: Self.http2Configuration, stream: .init())
             ) { stream in
                 // Servers don't start streams of their own here, since server push is off.
                 stream.close(promise: nil)
                 return stream.eventLoop.makeSucceededVoidFuture()
             }
-            let shared = HTTP2Connection(
-                key: connection.poolKey, channel: channel, multiplexer: multiplexer, tlsVersion: version?.number)
-            shared.clientCertificate = connection.clientCertificate
+            let multiplexer = try pipeline.handler(type: NIOHTTP2Handler.self).syncMultiplexer()
             let owningPool = pool ?? engine.serverPool(on: channel.eventLoop)
-            try pipeline.addHandler(HTTP2ConnectionWatcher(connection: shared, pool: owningPool))
+            let shared = HTTP2Connection(
+                key: connection.poolKey, channel: channel, multiplexer: multiplexer, tlsVersion: version?.number,
+                pool: owningPool)
+            shared.clientCertificate = connection.clientCertificate
+            try pipeline.addHandler(
+                HTTP2ConnectionWatcher(connection: shared, pool: owningPool, framesSent: framesSent))
             negotiation.finish(pool == nil ? nil : shared, serverChoseHTTP1: false)
             pipeline.removeHandler(negotiation, promise: nil)
-            // A connection opened outside the pool is shared too, if the pool has none to the server.
+            // A connection opened outside the pool is shared too, if the pool has none to the server with room.
             owningPool.adopt(shared)
             guard isCurrent else {
-                if !owningPool.contains(shared) { channel.close(promise: nil) }
+                // The requests waiting for it may have streams on it already.
+                owningPool.closeIfIdle(shared)
                 return
             }
             serverSecured(version, from: connection)
@@ -816,6 +870,16 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     }
 
     /// Settings for HTTP/2 connections to servers: room for big headers, and no server push.
+    ///
+    /// NIO remembers the streams Reqly resets, for the frames the server sent on them before it heard, and takes
+    /// a frame for a stream it has forgotten as the end of the connection. It remembers 32 unless told more, and
+    /// Reqly may reset many more than that on a connection at once, as their heads come in the same read.
+    ///
+    /// Each stream may bring HTTP/2's first window, 64 KB, before Reqly asks for more, which holds a slow app's
+    /// body back at the server. The connection as a whole may bring much more, as browsers let it: NIO asks for
+    /// more on it as the bytes come, whether the streams take them or not, so its window holds nothing back, but
+    /// over a long way to the server, where asking takes a round trip, its streams would share the 64 KB of one,
+    /// as a body no app gets that Reqly leaves to come would with the responses after it.
     private static let http2Configuration: NIOHTTP2Handler.ConnectionConfiguration = {
         var configuration = NIOHTTP2Handler.ConnectionConfiguration()
         configuration.initialSettings = [
@@ -823,6 +887,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             HTTP2Setting(parameter: .maxHeaderListSize, value: 1 << 18),
             HTTP2Setting(parameter: .enablePush, value: 0),
         ]
+        configuration.maximumRecentlyResetStreams = 1024
+        configuration.targetWindowSize = 16 << 20
         return configuration
     }()
 
@@ -837,7 +903,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     }
 
     func serverRead(_ part: HTTPClientResponsePart, from connection: ServerConnection?) {
-        guard connection === server, case .forwarding(var forwarding) = state, let context else { return }
+        guard isCurrentServer(connection), case .forwarding(var forwarding) = state, let context else { return }
         switch part {
         case .head(var head):
             if head.status.code < 200, head.status != .switchingProtocols {
@@ -845,9 +911,14 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 context.writeAndFlush(wrapOutboundOut(.head(appHead(head))), promise: nil)
                 return
             }
-            forwarding.serverKeepsAlive = head.version.major >= 2 || head.isKeepAlive
+            forwarding.serverKeepsAlive =
+                head.version.major >= 2 || Self.keepsAlive(head, toHead: forwarding.serverAskedForHead)
+            forwarding.responseKeepsAlive = forwarding.serverKeepsAlive
             forwarding.switchingProtocols = head.status == .switchingProtocols
             forwarding.webSocket = WebSocketSettings(response: head)
+            let serverSendsBody = !forwarding.serverAskedForHead && Self.statusHasBody(head.status.code)
+            forwarding.serverSendsBody = serverSendsBody
+            let serverEncoding = RuleActions.KeptEncoding(head, body: Data())
             for applied in RuleActions.rewrite(&head, with: forwarding.plan.responseRewrites) {
                 engine.emit(.ruleApplied(forwarding.exchange, applied))
             }
@@ -856,6 +927,28 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 forwarding.heldResponse = (head, Data())
                 state = .forwarding(forwarding)
                 return
+            }
+            let code = head.status.code
+            if !forwarding.switchingProtocols {
+                forwarding.appGetsBody = !forwarding.appAskedForHead && Self.statusHasBody(code)
+                if (100..<200).contains(code) || code == 204 {
+                    // A 1xx or a 204 never has a length, whether the server gave the status or a rule did.
+                    head.headers.remove(name: "Content-Length")
+                    head.headers.remove(name: "Transfer-Encoding")
+                } else if forwarding.appGetsBody, !serverSendsBody {
+                    // The server's response has no body: a rule gave its 304 or 204 a status that has one,
+                    // or a breakpoint or a script sent the app's request as HEAD. Its length and encoding
+                    // are for a body that doesn't come, so the app gets the empty one Reqly has.
+                    head.headers.remove(name: "Transfer-Encoding")
+                    head.headers.replaceOrAdd(name: "Content-Length", value: "0")
+                    serverEncoding?.remove(from: &head.headers, goingWith: Data())
+                }
+                if !forwarding.appGetsBody || !serverSendsBody {
+                    // The app's response ends with its head, however the server ends its own, so the app's
+                    // connection stays open unless the head says to close.
+                    forwarding.responseKeepsAlive =
+                        forwarding.serverKeepsAlive || Self.keepsAlive(head, toHead: true)
+                }
             }
             forwarding.responseStarted = true
             state = .forwarding(forwarding)
@@ -867,6 +960,10 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
                 state = .forwarding(forwarding)
                 return
             }
+            // The app asked with HEAD, which a breakpoint or a script sent as another method, or a rule
+            // gave the response a status that has no body, such as 204 or 304. The app gets no body, and
+            // the exchange records what the app got.
+            guard forwarding.appGetsBody else { return }
             engine.emit(.responseBody(forwarding.exchange, Data(buffer.readableBytesView)))
             context.write(wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
         case .end(let trailers):
@@ -898,6 +995,20 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         }
     }
 
+    /// Whether the server keeps its connection open after the response `head` begins. NIO's decoder
+    /// judges that before it knows a response to HEAD has no body, so to it one with no length ends
+    /// with the connection; a response to HEAD always ends with its head, so its headers alone say.
+    static func keepsAlive(_ head: HTTPResponseHead, toHead: Bool) -> Bool {
+        guard toHead else { return head.isKeepAlive }
+        let headers = HTTPHeaders(head.headers.map { ($0.name, $0.value) })
+        return HTTPResponseHead(version: head.version, status: head.status, headers: headers).isKeepAlive
+    }
+
+    /// Whether a response with this status can have a body. A 1xx, a 204 and a 304 never have one.
+    static func statusHasBody(_ code: UInt) -> Bool {
+        code >= 200 && code != 204 && code != 304
+    }
+
     /// The head as the app gets it. HTTP/2 has no connection-level headers; its codec rejects
     /// them. An app on HTTP/1.1 gets an HTTP/2 server's response as HTTP/1.1.
     private func appHead(_ head: HTTPResponseHead) -> HTTPResponseHead {
@@ -919,15 +1030,39 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         guard case .forwarding(var forwarding) = state else { return }
         forwarding.responseEnded = true
         state = .forwarding(forwarding)
+        // Trailers come after a body, which the app's response doesn't have when the app asked with HEAD,
+        // even if a breakpoint or a script sent the request as a GET whose response has them, or when a
+        // rule, a script or a breakpoint gave it a 204 or a 304. The app gets none, and the exchange shows
+        // none.
+        let trailers = forwarding.appGetsBody ? trailers : nil
         if let trailers, !trailers.isEmpty {
             engine.emit(.responseTrailers(forwarding.exchange, Headers(trailers)))
         }
         engine.emit(.responseEnd(forwarding.exchange, at: Date()))
         let written = context.eventLoop.makePromise(of: Void.self)
-        context.writeAndFlush(wrapOutboundOut(.end(trailers)), promise: written)
+        if forwarding.appAskedForHead, let encoder,
+            let out = try? context.pipeline.syncOperations.context(handler: encoder)
+        {
+            // A response to HEAD has no body, so it ends with its head. The encoder never learns the
+            // request's method: from a head with no length, or one that says the body is chunked, as
+            // a server's to HEAD may, it would end the response with a last chunk, which the app would
+            // read as the start of the next response. From the encoder's place, nothing more goes out.
+            out.writeAndFlush(NIOAny(ByteBuffer()), promise: written)
+        } else {
+            context.writeAndFlush(wrapOutboundOut(.end(trailers)), promise: written)
+        }
         // An HTTP/2 stream is closed by now, and has nothing more to do.
         guard case .forwarding = state else { return }
         finish(forwarding, written: written.futureResult, context: context)
+    }
+
+    /// Whether `connection` is the current exchange's way to its server. A connection Reqly closed while
+    /// its server was still sending a body the app doesn't get may still pass on what it had read, and
+    /// by then the connection may be gone, so those parts come from no connection, and belong to no
+    /// exchange.
+    private func isCurrentServer(_ connection: ServerConnection?) -> Bool {
+        guard let connection else { return false }
+        return connection === server
     }
 
     /// The TLS handshake with the server finished.
@@ -938,13 +1073,41 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     }
 
     func serverReadComplete(from connection: ServerConnection?) {
-        guard connection === server else { return }
-        context?.flush()
+        guard isCurrentServer(connection), let context else { return }
+        endWithoutTheServersBody(context: context)
+        context.flush()
+    }
+
+    /// Ends the app's response, which ended with its head, while the server's body is still to come: the
+    /// app asked with HEAD, which a breakpoint or a script sent as another method, or a rule gave the response
+    /// a status that has no body. The app's next request mustn't wait on a body the app never gets, which may
+    /// be long, or never end, so once the app's request has ended, and the server's body didn't end in the
+    /// read its head came in, the exchange ends, and Reqly lets go of its server. A body that came with its
+    /// head ends the exchange as any other does, and the connection stays.
+    private func endWithoutTheServersBody(context: ChannelHandlerContext) {
+        guard case .forwarding(let forwarding) = state, forwarding.requestEnded, forwarding.responseStarted,
+            !forwarding.responseEnded, !forwarding.appGetsBody, forwarding.serverSendsBody
+        else { return }
+        if let connection = server {
+            server = nil
+            if connection.isStream {
+                // A stream carries this exchange alone, and is left to bring the rest of the body, as a
+                // stream that's reset counts against the resets a server allows on the connection the
+                // requests to it share.
+                connection.letGo()
+            } else {
+                // A connection carries one exchange after another, and closes with the rest of the body.
+                connection.close()
+            }
+            readFromAppAgain()
+        }
+        endResponse(nil, context: context)
     }
 
     func serverInactive(_ connection: ServerConnection?) {
-        guard connection === server else { return }
+        guard isCurrentServer(connection) else { return }
         server = nil
+        readFromAppAgain()
         guard isWaitingOnServer else { return }
         // A stream ends when its connection fails, and the connection knows why.
         if let failure = connection?.shared?.failure {
@@ -959,8 +1122,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
 
     /// The connection to the server failed, for example because its certificate isn't valid.
     func serverFailed(_ error: any Error, from connection: ServerConnection?) {
-        guard connection === server else { return }
+        guard isCurrentServer(connection) else { return }
         server = nil
+        readFromAppAgain()
         if isWaitingOnServer {
             fail(
                 Self.serverFailure(
@@ -988,8 +1152,16 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
 
     func serverWritabilityChanged(_ isWritable: Bool, from connection: ServerConnection?) {
         // A slow server: stop reading from the app until the server catches up.
-        guard connection === server, let context else { return }
-        _ = context.channel.setOption(.autoRead, value: isWritable)
+        guard isCurrentServer(connection), let context else { return }
+        Self.setReading(context.channel, isWritable)
+    }
+
+    /// Reads from the app again, once Reqly is done with its server. Reqly stops reading from the app while
+    /// the server is slow to take what the app sends, until the server catches up, which a connection Reqly
+    /// has let go of, or one that closed, never tells it, and the app's next request would go unread.
+    private func readFromAppAgain() {
+        guard let context, context.channel.isActive else { return }
+        Self.setReading(context.channel, true)
     }
 
     private func finish(_ forwarding: Forwarding, written: EventLoopFuture<Void>, context: ChannelHandlerContext) {
@@ -1003,7 +1175,7 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         if !forwarding.serverKeepsAlive {
             closeServer()
         }
-        if forwarding.appKeepsAlive, forwarding.serverKeepsAlive || isHTTP2, forwarding.requestEnded {
+        if forwarding.appKeepsAlive, forwarding.responseKeepsAlive || isHTTP2, forwarding.requestEnded {
             state = .idle
             drainQueue(context: context)
         } else {
@@ -1036,24 +1208,14 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         }
     }
 
-    /// Answers the app here, and records the answer the way a server's is recorded.
+    /// Answers the app here, and records the answer the way a server's is recorded, framed as any
+    /// whole response is. An answer to HEAD is the head a GET gets, with the length of its body, and
+    /// no body, as a server's is; one with a status that has no body, such as 204 or 304, has none.
     private func respondLocally(status: Int, contentType: String, body: Data, context: ChannelHandlerContext) {
-        guard case .forwarding(var forwarding) = state else { return }
         var headers = HTTPHeaders()
         headers.add(name: "Content-Type", value: contentType)
-        headers.add(name: "Content-Length", value: String(body.count))
         let head = HTTPResponseHead(version: .http1_1, status: HTTPResponseStatus(statusCode: status), headers: headers)
-        forwarding.responseStarted = true
-        state = .forwarding(forwarding)
-        engine.emit(.responseHead(forwarding.exchange, ResponseHead(head), at: Date()))
-        if !body.isEmpty {
-            engine.emit(.responseBody(forwarding.exchange, body))
-        }
-        context.write(wrapOutboundOut(.head(head)), promise: nil)
-        if !body.isEmpty {
-            context.write(wrapOutboundOut(.body(.byteBuffer(ByteBuffer(bytes: body)))), promise: nil)
-        }
-        endResponse(nil, context: context)
+        deliver(head, body: body, trailers: nil, context: context)
     }
 
     /// Sends on a request that was held whole: rewritten, and paused if a breakpoint asks.
@@ -1097,7 +1259,9 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         case .send(let request):
             let (head, destination) = request.applied(to: head, destination: destination)
             if isLoop(destination.authority) {
-                reject(exchange, .loopDetected, status: .loopDetected, context: context)
+                reject(
+                    exchange, .loopDetected, status: .loopDetected, answeringHead: forwarding.appAskedForHead,
+                    context: context)
                 return
             }
             pauseOrSendRequest(head, body: request.body, to: destination, context: context)
@@ -1238,8 +1402,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
 
     /// Sends a whole response to the app, framed for its body as it is now. A response to HEAD or
     /// a 304 has no body, so it keeps the server's Content-Length, and the Content-Encoding `kept`
-    /// names until it goes on with a body, or gets the length of a body a breakpoint or a script
-    /// gave it.
+    /// names until it goes on with a body. A response to HEAD with no length gets the length of the
+    /// body it has, if any: the server's to a GET, one a breakpoint or a script gave it, or Reqly's own.
     private func deliver(
         _ head: HTTPResponseHead, body: Data, kept: RuleActions.KeptEncoding? = nil, trailers: HTTPHeaders?,
         context: ChannelHandlerContext
@@ -1248,10 +1412,13 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         var head = head
         let code = head.status.code
         let hasNoLength = (100..<200).contains(code) || code == 204
-        let statusHasBody = !hasNoLength && code != 304
+        let statusHasBody = Self.statusHasBody(code)
         let hasBody = statusHasBody && !forwarding.appAskedForHead
-        // A response to HEAD without a length would go to the app as chunked, so it gets one.
-        let lengthFromBody = hasBody || (statusHasBody && !head.headers.contains(name: "Content-Length"))
+        // A server's response to HEAD has no body to measure, so one with no length keeps it, as it
+        // would going on unheld, unless a breakpoint or a script gave it a body. It ends at its head.
+        let hasBodyToMeasure = !forwarding.serverAskedForHead || !body.isEmpty
+        let lengthFromBody =
+            hasBody || (statusHasBody && !head.headers.contains(name: "Content-Length") && hasBodyToMeasure)
         head.headers.remove(name: "Transfer-Encoding")
         // A response to HEAD that gets the length of a body it was given loses the server's encoding
         // too. With the server's own body, which it doesn't send, it keeps it.
@@ -1264,6 +1431,10 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         } else if lengthFromBody {
             head.headers.replaceOrAdd(name: "Content-Length", value: String(body.count))
         }
+        forwarding.appGetsBody = hasBody
+        // Framed this way, the response ends on its own, however the server ended its own, so the app's
+        // connection stays open unless the head says to close.
+        forwarding.responseKeepsAlive = forwarding.serverKeepsAlive || Self.keepsAlive(head, toHead: true)
         forwarding.responseStarted = true
         state = .forwarding(forwarding)
         engine.emit(.responseHead(forwarding.exchange, ResponseHead(head), at: Date()))
@@ -1322,13 +1493,14 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         onDecision(decision)
     }
 
-    /// Lets go of the server connection, then closes it. Closing calls `serverInactive` right
-    /// away, and by then the connection mustn't belong to this exchange anymore, or a response
-    /// that just finished would be reported as cut off.
+    /// Lets go of the server connection, then closes it, and reads from the app again. Closing calls
+    /// `serverInactive` right away, and by then the connection mustn't belong to this exchange anymore,
+    /// or a response that just finished would be reported as cut off.
     private func closeServer() {
-        let closing = server
+        guard let closing = server else { return }
         server = nil
-        closing?.close()
+        closing.close()
+        readFromAppAgain()
     }
 
     /// Ends the current exchange with an error. An app that hasn't seen a response yet gets a
@@ -1341,7 +1513,8 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
             state = .closed
             context.close(promise: nil)
         } else {
-            respond(.badGateway, failure.message, context: context, close: true)
+            respond(
+                .badGateway, failure.message, context: context, close: true, answeringHead: forwarding.appAskedForHead)
         }
     }
 
@@ -1555,10 +1728,11 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         _ exchange: ExchangeID,
         _ failure: ExchangeFailure,
         status: HTTPResponseStatus,
+        answeringHead: Bool = false,
         context: ChannelHandlerContext
     ) {
         engine.emit(.failed(exchange, failure, at: Date()))
-        respond(status, failure.message, context: context, close: true)
+        respond(status, failure.message, context: context, close: true, answeringHead: answeringHead)
     }
 
     /// Answers with Reqly's setup page for devices, or the certificate it offers. These are
@@ -1597,10 +1771,11 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
     }
 
     /// Answers the app itself, for a request Reqly can't or won't forward. With `exchange`, the
-    /// answer is recorded as the exchange's response.
+    /// answer is recorded as the exchange's response. An answer to HEAD is the head alone, with the
+    /// length of the message a GET gets.
     private func respond(
         _ status: HTTPResponseStatus, _ message: String, context: ChannelHandlerContext, close: Bool,
-        recordingAs exchange: ExchangeID? = nil
+        recordingAs exchange: ExchangeID? = nil, answeringHead: Bool = false
     ) {
         state = close ? .closed : .idle
         let body = ByteBuffer(string: message + "\n")
@@ -1613,11 +1788,15 @@ final class ClientConnectionHandler: ChannelInboundHandler, RemovableChannelHand
         let head = HTTPResponseHead(version: .http1_1, status: status, headers: headers)
         if let exchange {
             engine.emit(.responseHead(exchange, ResponseHead(head), at: Date()))
-            engine.emit(.responseBody(exchange, Data(body.readableBytesView)))
+            if !answeringHead {
+                engine.emit(.responseBody(exchange, Data(body.readableBytesView)))
+            }
             engine.emit(.responseEnd(exchange, at: Date()))
         }
         context.write(wrapOutboundOut(.head(head)), promise: nil)
-        context.write(wrapOutboundOut(.body(.byteBuffer(body))), promise: nil)
+        if !answeringHead {
+            context.write(wrapOutboundOut(.body(.byteBuffer(body))), promise: nil)
+        }
         let written = context.eventLoop.makePromise(of: Void.self)
         context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: written)
         if close {
