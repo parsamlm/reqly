@@ -79,7 +79,9 @@ extension RulePlan.LocalAnswer {
         }
         switch self {
         case .block(let rule, .status(let code)):
-            let note = "Reqly blocked this request with the rule “\(rule.name)”.\n"
+            // A 205 asks the app to reset what it shows, and has no content (RFC 9110, section 15.3.6), so it goes
+            // without the note, with a length of 0.
+            let note = code == 205 ? "" : "Reqly blocked this request with the rule “\(rule.name)”.\n"
             done(
                 .respond(status: code, contentType: "text/plain; charset=utf-8", body: Data(note.utf8)),
                 AppliedRule(name: rule.name, kind: .block, detail: "Answered with \(code)."))
