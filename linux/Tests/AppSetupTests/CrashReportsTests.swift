@@ -518,6 +518,37 @@ import Testing
                 + "** (reqly:7): ERROR **: 10:00:02.000: stopped\n", process: 7)
         #expect(plain.lastWarning == "** (reqly:7): WARNING **: 10:00:00.000: mine")
         #expect(plain.glibError == "** (reqly:7): ERROR **: 10:00:02.000: stopped")
+        // Only Swift's own Fatal error lines, which start the line: not another process's, though
+        // its line says "Fatal error", as a browser Reqly opened may write.
+        let children = CrashReports.LogLines(
+            "(firefox:5120): Gtk-WARNING **: 10:00:00.000: Fatal error loading https://secret.example.com/account\n"
+                + "(firefox:5120): Gtk-WARNING **: 10:00:00.100: https://secret.example.com/a: Fatal error: gone\n"
+                + "(firefox:5120): Fatal error: in a child, https://secret.example.com/x?token=abc\n"
+                + "[5120:5120:1227/100000.000000:ERROR:render_frame.cc(1)] Fatal error for https://secret.example.com\n"
+                + "nautilus: Fatal error: https://secret.example.com/y\n", process: 7)
+        #expect(children.chosen.isEmpty && children.fatalErrors.isEmpty && !children.saysItCrashed)
+        let swift = CrashReports.LogLines(
+            "ReqlyApp/SmokeCrash.swift:79: Fatal error: smokeCrashInCore: on purpose\n"
+                + "Swift/ContiguousArrayBuffer.swift:600: Fatal error: Index out of range\n"
+                + "ReqlyApp/App.swift:12: Fatal error\nFatal error: Unexpectedly found nil\n", process: 7)
+        #expect(swift.fatalErrors.count == 4 && swift.saysItCrashed)
+    }
+
+    /// A run that ended without a report, as when the computer went off, whose only Fatal error
+    /// line is another process's, such as a browser Reqly opened, didn't crash: it goes, and isn't
+    /// offered.
+    @Test func aRunWithAChildsFatalErrorGoes() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let left = try Self.copy("glib", to: folder)
+        try FileManager.default.removeItem(at: left.report)
+        let text = try String(contentsOf: left.run, encoding: .utf8)
+        let log =
+            "Reqly: capturing on port 9090\n"
+            + "(firefox:5120): Gtk-WARNING **: 10:00:00.000: Fatal error loading https://bank.example.com/account\n"
+        try Data(text.components(separatedBy: "\n\n")[0].appending("\n\n\(log)").utf8).write(to: left.run)
+        #expect(CrashReports.find(in: folder, since: nil, details: Self.details, machine: Self.machine(left)) == nil)
+        #expect(Self.names(in: folder).isEmpty)
     }
 
     /// A link to a new issue encodes every character but letters, digits and -._~, and a text too

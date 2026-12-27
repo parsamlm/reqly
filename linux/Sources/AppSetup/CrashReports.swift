@@ -320,8 +320,9 @@ public enum CrashReports {
     /// warning or critical from GLib or GTK before the crash, a GLib error, which stops Reqly, and
     /// the lines Swift's runtime and its backtracer write as a crash starts. Nothing else of it
     /// goes into an issue: Reqly's own notes can name what you captured or opened, and the apps
-    /// Reqly opens through GTK, such as your browser, may write there too, so only GLib's lines
-    /// that name the run's own process count.
+    /// Reqly opens through GTK, such as your browser, may write there too, so of GLib's lines only
+    /// those that name the run's own process count, and of the rest, only Swift's own, which start
+    /// the line, as `Fatal error: …` or `ReqlyApp/App.swift:12: Fatal error: …`.
     struct LogLines: Equatable {
         var fatalErrors: [String] = []
         var lastWarning: String?
@@ -342,8 +343,13 @@ public enum CrashReports {
             var crashedAt: Int?
             var runtime: [Int] = []
             for (index, line) in lines.enumerated() where !line.hasPrefix("Reqly: ") {
-                let isOwn = line.firstMatch(of: Self.glibPrefix).map { Int32($0.1) == process } ?? false
-                if line.hasPrefix("Fatal error") || line.contains(": Fatal error") {
+                let glib = line.firstMatch(of: Self.glibPrefix)
+                // Another process's, such as your browser's.
+                if let glib, Int32(glib.1) != process {
+                    continue
+                }
+                let isOwn = glib != nil
+                if line.firstMatch(of: Self.fatalErrorLine) != nil {
                     if !fatalErrors.contains(line) {
                         fatalErrors.append(line)
                     }
@@ -382,6 +388,10 @@ public enum CrashReports {
         /// What GLib writes before a warning, a critical or an error: the program's name and its
         /// process, as `(net.reqly.Reqly:4943): `, after `** ` when the message has no domain.
         nonisolated(unsafe) private static let glibPrefix = #/^(?:\*\* )?\([^()]*:(\d+)\): /#
+
+        /// What Swift's runtime writes as a fatal error stops the program: `Fatal error`, after the
+        /// Swift file and line when it says them, then `: ` and why, unless there's no why.
+        nonisolated(unsafe) private static let fatalErrorLine = #/^(?:[^\s:]+\.swift:\d+: )?Fatal error(?:: |$)/#
 
         /// The line Swift's backtracer writes as a crash starts, when it writes its report to the
         /// standard error.
