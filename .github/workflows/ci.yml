@@ -403,6 +403,41 @@ jobs:
             echo "$file: $said"
           done
 
+      # The licenses list's From your system names each library the program and the backtracer need,
+      # and no other but the other architecture's loader, so the list never says Reqly uses a library
+      # it doesn't. package.sh reads the list beside it, so each case is a copy of the script with a
+      # list of its own: one without the Vulkan loader, and one with a library nothing needs. Both
+      # stop before anything is built, in a second or two.
+      - name: Check that it refuses a licenses list that names other libraries
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/listed.py" <<'EOF'
+          import json, sys
+          listed = json.load(sys.stdin)
+          libraries = listed["system"]["libraries"]
+          if sys.argv[1] == "missing":
+              libraries[:] = [library for library in libraries if "libvulkan.so.1" not in library["files"]]
+          else:
+              libraries.append({"name": "Planted", "license": "MIT License", "files": ["libplanted.so.1"]})
+          json.dump(listed, sys.stdout)
+          EOF
+          arch=${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}
+          for case in 'missing:needs libraries the licenses list' 'unused:names libraries neither'; do
+            name=${case%%:*} reason=${case#*:} copy=$RUNNER_TEMP/listed-$name
+            install -d -o ubuntu -g ubuntu "$copy/linux/scripts" "$copy/linux/packaging" "$copy/out"
+            install -m 0755 linux/scripts/package.sh "$copy/linux/scripts/"
+            python3 "$RUNNER_TEMP/listed.py" "$name" < linux/packaging/acknowledgements.json \
+              > "$copy/linux/packaging/acknowledgements.json"
+            if said=$(runuser -u ubuntu -- "$copy/linux/scripts/package.sh" linux/.build/release/reqly 1.0.0~~ci1-1 \
+              "$arch" linux/.build/package/ci-keyring.pgp "$copy/out" 2>&1); then
+              echo "::error::package.sh packed a list with $name libraries"; exit 1
+            fi
+            if ! grep -qF -- "$reason" <<< "$said"; then
+              echo "::error::package.sh refused the list with $name libraries otherwise: $said"; exit 1
+            fi
+            echo "$name: $said"
+          done
+
       - name: Keep it with the run
         uses: actions/upload-artifact@v7
         with:

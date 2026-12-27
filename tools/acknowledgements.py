@@ -1190,8 +1190,9 @@ def linux_list(arguments, warnings):
 
 # The libraries Reqly for Linux's program, and its backtracer, use from your system, which the package
 # doesn't carry but depends on: each with its license by name, as its project gives it, and the files the
-# programs need, as readelf says, which linux/scripts/package.sh checks this names. Your system's packages
-# have their licenses' texts, so the list and About name them in a section of their own, without them.
+# programs need, as readelf says, with the loader for each architecture. linux/scripts/package.sh checks this
+# names each file they need, and no other but the other architecture's loader. Your system's packages have
+# their licenses' texts, so the list and About name them in a section of their own, without them.
 LGPL_2_1 = "GNU Lesser General Public License 2.1 or later"
 LINUX_SYSTEM = {
     "title": "From your system",

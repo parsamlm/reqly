@@ -64,9 +64,10 @@ appID=net.reqly.Reqly
 [[ $(id -u) -ne 0 ]] || fail "Run it as an ordinary account, not as root. dpkg-deb makes root the files' owner anyway."
 [[ $version =~ ^[0-9][A-Za-z0-9.+~]*-[1-9][0-9]*$ ]] ||
     fail "$version isn't a Debian version such as 1.0.0-1 or 1.0.0~beta.1-1."
+# The other architecture's loader, which the licenses list names too.
 case $arch in
-    amd64) machine='Advanced Micro Devices X86-64' ;;
-    arm64) machine=AArch64 ;;
+    amd64) machine='Advanced Micro Devices X86-64' otherLoader=ld-linux-aarch64.so.1 ;;
+    arm64) machine=AArch64 otherLoader=ld-linux-x86-64.so.2 ;;
     *) fail "$arch isn't amd64 or arm64." ;;
 esac
 [[ -f $program && -x $program ]] || fail "There's no program at $program."
@@ -188,17 +189,25 @@ for pair in "Swift $swift" "ICU $icu"; do
             "Update LINUX_RUNTIMES in tools/acknowledgements.py, and the texts it asks for."
 done
 # The package carries no library, so every one the program and the backtracer need is your
-# system's, and the list's From your system names it, with its license.
-unnamed=$({ readelf -d "$program" && readelf -d "$backtracer"; } | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' |
-    LC_ALL=C sort -u | perl -MJSON::PP -e '
-        open(my $file, "<", $ARGV[0]) or die "$ARGV[0]: $!\n";
-        my $list = decode_json(do { local $/; <$file> });
-        my %named = map { map { ($_ => 1) } @{$_->{files}} } @{$list->{system}{libraries} // []};
-        while (my $name = <STDIN>) { chomp $name; print "$name\n" unless $named{$name}; }' \
-        "$packaging/acknowledgements.json") || fail "Couldn't read the libraries the program needs."
+# system's, and the list's From your system names it, with its license: the libraries they name,
+# and the loader that starts them. And it names no other, but the other architecture's loader, so
+# it never says Reqly uses a library it no longer does.
+needed=$({ readelf -d "$program" && readelf -d "$backtracer"; } | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' &&
+    { readelf -l "$program" && readelf -l "$backtracer"; } | sed -n 's|.*program interpreter: .*/\([^/]*\)\]$|\1|p') ||
+    fail "Couldn't read the libraries the program needs."
+needed=$(LC_ALL=C sort -u <<<"$needed")
+named=$(perl -MJSON::PP -e '
+    my $list = decode_json(do { local $/; <STDIN> });
+    print map { map { "$_\n" } @{$_->{files}} } @{$list->{system}{libraries} // []};' \
+    <"$packaging/acknowledgements.json" | LC_ALL=C sort -u) || fail "Couldn't read the licenses list's libraries."
+unnamed=$(LC_ALL=C comm -23 <(printf '%s\n' "$needed") <(printf '%s\n' "$named"))
+unused=$(LC_ALL=C comm -13 <(printf '%s\n' "$needed") <(printf '%s\n' "$named") | grep -vxF "$otherLoader" || true)
 [[ -z $unnamed ]] || fail "The program or the backtracer needs libraries the licenses list's From your" \
     "system doesn't name: $(paste -sd ' ' <<<"$unnamed"). Add each to LINUX_SYSTEM in" \
     "tools/acknowledgements.py, with its license, and run it again."
+[[ -z $unused ]] || fail "The licenses list's From your system names libraries neither the program nor the" \
+    "backtracer needs: $(paste -sd ' ' <<<"$unused"). Take each out of LINUX_SYSTEM in" \
+    "tools/acknowledgements.py, and run it again."
 built=$(grep -a -o -m1 'Swift version [0-9][0-9.]*' "$program" | head -n1 | sed 's/Swift version //' || true)
 [[ $built == "$swift" ]] ||
     fail "$program was built with Swift ${built:-of no version it names}, not this toolchain's $swift."
