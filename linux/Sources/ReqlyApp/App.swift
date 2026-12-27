@@ -4,6 +4,7 @@ import CGtk
 import CGtkSource
 import Foundation
 import GtkBinding
+import LinuxDesktop
 import ReqlyBuild
 
 /// Reqly for Linux: the application, its windows and its actions.
@@ -158,12 +159,53 @@ final class App {
             return false
         }
         guard g_application_get_is_remote(cast(application)) != 0 else { return false }
-        g_action_group_activate_action(cast(application), "start-capturing", nil)
-        // GApplication sends it without waiting, so it goes before this Reqly ends.
-        if let connection = g_application_get_dbus_connection(cast(application)) {
-            g_dbus_connection_flush_sync(connection, nil, nil)
+        guard let connection = g_application_get_dbus_connection(cast(application)),
+            let path = g_application_get_dbus_object_path(cast(application))
+        else { return true }
+        // GtkApplication hands on a launch's token only from a display, which this Reqly never
+        // opens, so the token goes as GtkApplication's would, which the Reqly that's running
+        // keeps for its window. The call waits for the answer, so it's there before this one ends.
+        let call = variantTuple([
+            g_variant_new_string("start-capturing"), variantArray(of: "v", []),
+            variantArray(of: "{sv}", Self.launchToken(Self.startingEnvironment())),
+        ])
+        let id = string(g_application_get_application_id(cast(application))) ?? Self.id
+        if let answer = g_dbus_connection_call_sync(
+            connection, id, path, "org.gtk.Actions", "Activate", call, nil, G_DBUS_CALL_FLAGS_NONE, 5000, nil, &error)
+        {
+            g_variant_unref(answer)
+        } else {
+            AppLog.write("couldn't hand Start Capturing to the Reqly that's running: \(message(error))")
         }
         return true
+    }
+
+    /// The environment this launch started with, as the desktop set it. GDK takes the desktop's
+    /// token out of the environment as it loads, so the apps Reqly starts don't inherit it, but
+    /// Linux keeps the first one in /proc.
+    private static func startingEnvironment() -> [String: String] {
+        let data = (try? Data(contentsOf: URL(filePath: "/proc/self/environ"))) ?? Data()
+        var environment: [String: String] = [:]
+        for entry in data.split(separator: 0) {
+            let line = String(decoding: entry, as: UTF8.self)
+            guard let equals = line.firstIndex(of: "=") else { continue }
+            environment[String(line[..<equals])] = String(line[line.index(after: equals)...])
+        }
+        return environment
+    }
+
+    /// The token the desktop gave this launch, in `environment`, as GtkApplication's platform data
+    /// names it: Wayland's activation token and X11's startup ID, each falling back to the other,
+    /// as desktops set both, or one.
+    private static func launchToken(_ environment: [String: String]) -> [OpaquePointer?] {
+        let wayland = environment["XDG_ACTIVATION_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
+        let x11 = environment["DESKTOP_STARTUP_ID"].flatMap { $0.isEmpty ? nil : $0 }
+        let tokens = [("activation-token", wayland ?? x11), ("desktop-startup-id", x11 ?? wayland)]
+        return tokens.compactMap { name, token in
+            token.map {
+                g_variant_new_dict_entry(g_variant_new_string(name), g_variant_new_variant(g_variant_new_string($0)))
+            }
+        }
     }
 
     /// The first Reqly only: its styles, its actions and the signals it quits on, then the session.

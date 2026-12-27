@@ -122,8 +122,9 @@ enum TrayMenu {
 /// When the live window comes back while Reqly hides in the panel and its icon has gone, as
 /// GNOME's goes each time the screen locks: once no watcher has come back for 10 seconds of the
 /// session unlocked, as Windows brings its window back when its icon goes. A lock stops the
-/// clock, and an unlock starts it again from the start. Times are seconds, from a clock that only
-/// goes forward.
+/// clock, and an unlock starts it again from the start. A watcher that has come back but not yet
+/// answered holds the window back until it does: see ``Tray``. Times are seconds, from a clock
+/// that only goes forward.
 struct IconAbsence: Equatable {
     static let wait = 10.0
     /// Whether the icon has gone.
@@ -166,7 +167,9 @@ struct IconAbsence: Equatable {
 ///
 /// When the watcher goes while Reqly hides in the panel, Reqly waits for it, and registers again
 /// as soon as one comes back; if none has after 10 seconds while the session isn't locked, the
-/// live window shows again: see ``IconAbsence``.
+/// live window shows again: see ``IconAbsence``. One that came back in time but is slow to
+/// answer, as GNOME's extension is until GNOME Shell has started, is waited for, up to the 25
+/// seconds Reqly gives it.
 @MainActor
 final class Tray {
     unowned let app: App
@@ -313,7 +316,9 @@ final class Tray {
     }
 
     /// Waits until the icon has been gone for 10 seconds of the session unlocked, then asks
-    /// logind once more, and shows the live window if the session still isn't locked.
+    /// logind once more, and shows the live window if the session still isn't locked, unless a
+    /// watcher that's back hasn't answered yet: its answer, as ``itemChanged()`` hears it, says
+    /// whether the icon shows, or the window does.
     private func checkAbsence() {
         absenceCheck?.cancel()
         absenceCheck = nil
@@ -326,6 +331,7 @@ final class Tray {
                 guard let self else { return }
                 absence.lockChanged(isLocked: lock.isLocked, at: Self.now())
                 if absence.isDue(at: Self.now()) {
+                    guard item?.state != .registering else { return }
                     gaveUp()
                 } else {
                     checkAbsence()
@@ -337,10 +343,13 @@ final class Tray {
     /// No watcher came back in time: the live window shows again if Reqly hid in the panel, and
     /// the icon holds Reqly no more, though it still registers if a watcher comes.
     private func gaveUp() {
-        AppLog.write("no notification area came back in \(Int(IconAbsence.wait)) seconds, so Reqly shows its window")
+        let shows = app.hidesInPanel
+        AppLog.write(
+            "no notification area came back in \(Int(IconAbsence.wait)) seconds"
+                + (shows ? ", so Reqly shows its window" : ""))
         absence = IconAbsence()
         absenceCheck = nil
-        if app.hidesInPanel {
+        if shows {
             app.presentLive(fromDesktop: true)
         }
         release()
@@ -423,7 +432,7 @@ final class Tray {
             app.presentLive(fromDesktop: true)?.showHTTPSSettings()
         case TrayMenu.devices:
             Self.keep(token)
-            app.showDevices()
+            app.showDevicesFromPanel()
         case TrayMenu.openReqly:
             Self.keep(token)
             app.presentLive(fromDesktop: true)
@@ -471,9 +480,12 @@ final class Tray {
 
 extension App {
     /// Whether Reqly hides in the panel: the live window doesn't show, but it has shown, or
-    /// capturing goes on without it, as a start from the panel's menu leaves it.
+    /// capturing goes on without it, as a start from the panel's menu leaves it, or no window of
+    /// Reqly's shows at all, as once the only file's window has closed and Stop Capturing came
+    /// from the menu, as on Windows.
     var hidesInPanel: Bool {
-        !(liveWindow?.isShowing ?? false) && (model.liveWindowHasShown || model.capture != .stopped)
+        !(liveWindow?.isShowing ?? false)
+            && (model.liveWindowHasShown || model.capture != .stopped || fileWindows.isEmpty)
     }
 
     /// Whether closing the live window hides it into the panel, which goes on capturing, rather
@@ -496,12 +508,27 @@ extension App {
         sendNotification(notice)
     }
 
+    /// Devices… in the panel's menu: the Devices window alone, as the Mac's and Windows' panels open
+    /// it, made if it isn't open, belonging to the live window, which stays as it is, hidden in
+    /// the panel or not. Before the live window was ever made, as in a Reqly started with only a
+    /// file, the live window shows first, as Devices in the main menu shows it.
+    func showDevicesFromPanel() {
+        guard !isQuitting else { return }
+        guard let liveWindow else {
+            presentLive(fromDesktop: true)?.showDevices()
+            return
+        }
+        liveWindow.showDevices()
+    }
+
     /// The desktop file's Start Capturing, `app.start-capturing`, which a later launch with
-    /// `--start-capturing` sends the Reqly that runs, as the panel's menu does it: with the icon,
-    /// capturing starts and the window stays as it is; without one, the live window shows, as a
-    /// launch shows it, and capturing starts.
+    /// `--start-capturing` sends the Reqly that runs, with the token the desktop gave it, as the
+    /// panel's menu does it: with the icon, capturing starts and the window stays as it is;
+    /// without one, the live window shows, as a launch shows it, and capturing starts. Either way
+    /// the desktop hears that the launch is done, as with the icon no window may show.
     func startCapturingFromDesktop() {
         guard !isQuitting else { return }
+        defer { ActivationToken.launchIsDone() }
         if let tray, tray.showsIcon {
             tray.startCapturing(token: nil)
             return

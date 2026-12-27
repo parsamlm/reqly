@@ -133,11 +133,14 @@ public final class StatusNotifierItem {
     private var watch: UInt32 = 0
     private var hostSignals: UInt32 = 0
     private var hostProperty: UInt32 = 0
-    /// The watcher there now, by its unique name, while there's one.
-    private var watcher: String?
     /// Counts each start and stop, so an answer that comes after the item stopped, or started
     /// again, changes nothing.
     private var generation = 0
+    /// Counts each registration, and each time the watcher goes or another takes its name, so an
+    /// answer from a watcher that has gone, or to an earlier registration, changes nothing. Not
+    /// the watcher's unique name: GNOME's extension serves each of its watchers from GNOME Shell's
+    /// own connection.
+    private var attempt = 0
     /// Whether the watcher that's there has taken the item, so its answer about a host counts.
     private var isTaken = false
 
@@ -194,6 +197,7 @@ public final class StatusNotifierItem {
             guard let self, self.generation == generation else { return }
             guard owned != nil else {
                 problem = "Reqly couldn't take the name \(busName) on the session bus."
+                attempt += 1
                 isTaken = false
                 state = .noWatcher
                 return
@@ -201,7 +205,7 @@ public final class StatusNotifierItem {
             if watch == 0 {
                 watch = busWatch(Self.watcherName, on: connection) { [weak self] owner in
                     guard let self, self.generation == generation else { return }
-                    watcher = owner
+                    attempt += 1
                     if owner != nil {
                         register()
                     } else {
@@ -227,7 +231,6 @@ public final class StatusNotifierItem {
         }
         hostSignals = 0
         hostProperty = 0
-        watcher = nil
         if ownership != 0 {
             g_bus_unown_name(ownership)
             ownership = 0
@@ -241,17 +244,22 @@ public final class StatusNotifierItem {
 
     /// Registers with the watcher that's on the bus, by the item's name. When it doesn't take the
     /// item, or doesn't answer in time, Reqly asks it again a few seconds later, for as long as
-    /// it's there.
+    /// it's there. Only the answer to this registration counts, from the watcher it went to: one
+    /// that answers after another has taken its name, as GNOME's extension waits behind a watcher
+    /// that had the name first, changes nothing.
     private func register() {
         let generation = generation
-        let watcher = watcher
+        attempt += 1
+        let attempt = attempt
         isTaken = false
         state = .registering
         busCall(
             "RegisterStatusNotifierItem", of: Self.watcherName, at: Self.watcherPath, on: Self.watcherName,
             with: variantTuple([g_variant_new_string(busName)]), over: connection, seconds: Self.registrationSeconds
         ) { [weak self] answer in
-            guard let self, self.generation == generation, state == .registering else { return }
+            guard let self, self.generation == generation, self.attempt == attempt, state == .registering else {
+                return
+            }
             switch answer {
             case .success:
                 registered += 1
@@ -263,8 +271,8 @@ public final class StatusNotifierItem {
                 state = .noWatcher
                 Task { [weak self] in
                     try? await Task.sleep(for: .seconds(Self.retrySeconds))
-                    guard let self, self.generation == generation, state == .noWatcher, watcher != nil,
-                        self.watcher == watcher
+                    // Not once the watcher has gone, or another has come, which registers itself.
+                    guard let self, self.generation == generation, self.attempt == attempt, state == .noWatcher
                     else { return }
                     register()
                 }
@@ -285,14 +293,16 @@ public final class StatusNotifierItem {
     }
 
     /// Reads whether a host shows icons, once the watcher has taken the item. A watcher that
-    /// doesn't say counts as one with a host.
+    /// doesn't say counts as one with a host. The answer counts only from the watcher that took
+    /// the item, while it's still there.
     private func readHost() {
         let generation = generation
+        let attempt = attempt
         busRead(
             "IsStatusNotifierHostRegistered", of: Self.watcherName, at: Self.watcherPath, on: Self.watcherName,
             over: connection
         ) { [weak self] answer in
-            guard let self, self.generation == generation, isTaken else { return }
+            guard let self, self.generation == generation, self.attempt == attempt, isTaken else { return }
             switch answer {
             case .success(let value): state = .registered(hostShows: variantBool(value) ?? true)
             case .failure: state = .registered(hostShows: true)

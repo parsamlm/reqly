@@ -31,13 +31,13 @@ enum NotificationServer: Equatable, Sendable {
 
 extension Attention {
     /// The app's action that shows it, which its notification's default action runs: show-paused,
-    /// with the request's ID, review-device, with the device's, or show-live-traffic, which brings
-    /// the live window back, as a launch does.
+    /// with the request's ID, review-device, with the device's, or show-live, which brings the
+    /// live window back, as a launch does.
     var action: String {
         switch subject {
         case .paused: "show-paused"
         case .deviceWaiting: "review-device"
-        case .stillRunning: "show-live-traffic"
+        case .stillRunning: "show-live"
         }
     }
 

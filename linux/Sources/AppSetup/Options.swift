@@ -38,7 +38,8 @@ public struct Options: Sendable, Equatable {
     /// Whether capturing starts at once, in place of the choice in your settings.
     public var startsCapturing: Bool?
     /// `--start-capturing`: the desktop file's Start Capturing. Capturing starts in the Reqly that's
-    /// running, through its `start-capturing` action, or else in this one, which starts.
+    /// running, through its `start-capturing` action, or else in this one, which starts. It takes
+    /// no files: the Reqly that's running gets only the action, and files open without capturing.
     public var startCapturing = false
     /// A JSON file that stands in for your desktop's proxy settings, so the switch runs without
     /// changing yours.
@@ -201,6 +202,9 @@ public struct Options: Sendable, Equatable {
             default:
                 throw UsageError("Reqly has no option \(name). See reqly --help.")
             }
+        }
+        if startCapturing, !files.isEmpty {
+            throw UsageError("--start-capturing takes no files. Open them with reqly <file>.")
         }
     }
 
