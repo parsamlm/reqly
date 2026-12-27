@@ -253,7 +253,10 @@ final class AppModel {
                 [weak self] event in
                 // The main queue runs its work in the order it's queued, so the events stay in
                 // the session's order, as rows events need: each applies to the version before.
-                DispatchQueue.main.async { self?.handle(event) }
+                DispatchQueue.main.async {
+                    SmokeCrash.takingEvent()
+                    self?.handle(event)
+                }
             }
         } catch {
             problem = error.message

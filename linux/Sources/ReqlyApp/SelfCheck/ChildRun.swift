@@ -21,16 +21,20 @@ struct ChildFiles {
     /// What its log has, or nothing when it has none.
     var log: String { (try? String(contentsOf: folder.appending(path: "Reqly.log"), encoding: .utf8)) ?? "" }
 
+    /// Its Crashes folder, unless the command line leaves it to the run.
+    var crashes: URL { folder.appending(path: "Crashes") }
+
     /// Its command line: its files and stand-ins, with its log unless `logs` is false, so its
-    /// standard error stays where it was started with, and with ``restoreFile`` unless
-    /// `namesRestoreFile` is false.
-    func arguments(logs: Bool = true, namesRestoreFile: Bool = true) -> [String] {
+    /// standard error stays where it was started with, with ``restoreFile`` unless
+    /// `namesRestoreFile` is false, and with ``crashes`` unless `namesCrashes` is false.
+    func arguments(logs: Bool = true, namesRestoreFile: Bool = true, namesCrashes: Bool = true) -> [String] {
         func file(_ name: String) -> String { folder.appending(path: name).path }
         return [
             "--settings-file", file("Settings.json"), "--rules-file", file("Rules.json"),
             "--connections-file", file("Connections.json"), "--protobuf-file", file("Protobuf.json"),
             "--devices-file", file("Devices.json"), "--sessions-folder", sessions.path,
-            "--crash-reports-folder", file("Crashes"), "--proxy-settings-stand-in", standIn.path,
+        ] + (namesCrashes ? ["--crash-reports-folder", crashes.path] : []) + [
+            "--proxy-settings-stand-in", standIn.path,
             "--root-stand-in", file("Root.dat"), "--root-file", file("Certificate.dat"),
             "--secrets-stand-in", file("Secrets.json"), "--allows-network-devices", "no",
             "--checks-for-updates", "no", "--has-seen-welcome", "yes",
@@ -48,19 +52,34 @@ final class ChildRun {
     let identifier: String
 
     /// Starts Reqly with `arguments`, and its standard error going to the file at `standardError`,
-    /// such as `/dev/full`, or the self-check's own, with the self-check's environment and
-    /// `environment`.
-    init(_ arguments: [String], standardError: String? = nil, environment: [String: String] = [:]) throws {
-        let launcher = g_subprocess_launcher_new(GSubprocessFlags(rawValue: 0))!
+    /// such as `/dev/full`, or to `standardErrorDescriptor`, which it takes, such as a socket's, or
+    /// else the self-check's own, with the self-check's environment and
+    /// `environment`, without the variables in `unsetting`. `program` starts it in place of this
+    /// program, such as the launcher, which a bare name finds on the environment's PATH, and
+    /// `folder` is where it starts in place of the self-check's.
+    init(
+        _ arguments: [String], standardError: String? = nil, standardErrorDescriptor: Int32? = nil,
+        environment: [String: String] = [:], unsetting: [String] = [], program: String? = nil, folder: String? = nil
+    ) throws {
+        let flags = program.map { !$0.contains("/") } == true ? G_SUBPROCESS_FLAGS_SEARCH_PATH_FROM_ENVP.rawValue : 0
+        let launcher = g_subprocess_launcher_new(GSubprocessFlags(rawValue: flags))!
         defer { g_object_unref(raw(launcher)) }
         if let standardError {
             g_subprocess_launcher_set_stderr_file_path(launcher, standardError)
+        } else if let standardErrorDescriptor {
+            g_subprocess_launcher_take_stderr_fd(launcher, standardErrorDescriptor)
         }
         for (name, value) in environment {
             g_subprocess_launcher_setenv(launcher, name, value, 1)
         }
+        for name in unsetting {
+            g_subprocess_launcher_unsetenv(launcher, name)
+        }
+        if let folder {
+            g_subprocess_launcher_set_cwd(launcher, folder)
+        }
         var error: UnsafeMutablePointer<GError>?
-        let started = withCStrings([ProxyGuard.currentExecutable] + arguments) {
+        let started = withCStrings([program ?? ProxyGuard.currentExecutable] + arguments) {
             g_subprocess_launcher_spawnv(launcher, $0, &error)
         }
         guard let started else { throw SelfCheck.Failure("Reqly didn't start: \(message(error))") }

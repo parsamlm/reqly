@@ -161,7 +161,7 @@ let package = Package(
                 .product(name: "CoreInterface", package: "core-interface"),
                 .product(name: "ReqlyModel", package: "core"),
             ],
-            exclude: ["DebianVersions.txt"]
+            exclude: ["Crashes", "DebianVersions.txt"]
         ),
         .testTarget(name: "LinuxUpdatesTests", dependencies: ["LinuxUpdates"]),
         .testTarget(

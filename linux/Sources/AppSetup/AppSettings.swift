@@ -46,6 +46,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// The newest version Reqly has said is out, so it says so once for each, as a notification
     /// or in Settings. Linux's own.
     public var notifiedUpdate: String?
+    /// When Reqly last looked for reports of its own crashes, so it offers each once: see
+    /// ``CrashReports``. Kept as an ISO 8601 time, as Windows keeps it.
+    public var crashReportsCheckedAt: Date?
 
     public init() {}
 
@@ -93,6 +96,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         if let version = try? container.decodeIfPresent(String.self, forKey: .notifiedUpdate), !version.isEmpty {
             notifiedUpdate = version
         }
+        if let text = try? container.decodeIfPresent(String.self, forKey: .crashReportsCheckedAt) {
+            crashReportsCheckedAt = CrashReports.parseTime(text)
+        } else if let seconds = try? container.decodeIfPresent(Double.self, forKey: .crashReportsCheckedAt) {
+            // As JSONEncoder writes a date by itself.
+            crashReportsCheckedAt = Date(timeIntervalSinceReferenceDate: seconds)
+        }
     }
 
     /// A time in ISO 8601, as Windows writes one, with a fraction of a second or without, such as
@@ -121,7 +130,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public func save(to file: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        encoder.dateEncodingStrategy = .iso8601
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var container = encoder.singleValueContainer()
+            try container.encode(date.formatted(CrashReports.isoTime))
+        }
         let data = try encoder.encode(self)
         let folder = file.deletingLastPathComponent()
         try FileManager.default.createDirectory(

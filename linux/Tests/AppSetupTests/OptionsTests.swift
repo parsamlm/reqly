@@ -241,6 +241,25 @@ import Testing
         }
     }
 
+    /// The self-check's crash part crashes copies of Reqly on purpose, where --smoke-crash says,
+    /// which makes a test run.
+    @Test func takesWhereToCrash() throws {
+        for kind in Options.SmokeCrash.allCases {
+            let options = try Options(["--smoke-crash", kind.rawValue])
+            #expect(options.smokeCrash == kind && options.isTestRun && !options.setsSystemProxy)
+        }
+        #expect(
+            Options.SmokeCrash.allCases.map(\.rawValue) == ["core", "main-thread", "signal", "idle", "event", "glib"])
+        #expect(try Options([]).smokeCrash == nil)
+        #expect(
+            throws: Options.UsageError("--smoke-crash takes core, main-thread, signal, idle, event, glib, not soon.")
+        ) {
+            try Options(["--smoke-crash", "soon"])
+        }
+        #expect(throws: Options.UsageError("--smoke-crash needs a value.")) { try Options(["--smoke-crash"]) }
+        #expect(Options.help.contains("--smoke-crash <kind>"))
+    }
+
     @Test func takesTheLastOfAnOptionGivenTwice() throws {
         let options = try Options(["--port", "9191", "--sets-system-proxy", "yes", "--port", "9292"])
         #expect(options.port == 9292)

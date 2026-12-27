@@ -138,7 +138,7 @@ import Testing
 
     /// The update check's switch is on at first, as on Windows and the Mac, and its last time is
     /// read as Windows writes it, with seven digits of a second's fraction or none, and written in
-    /// ISO 8601 too.
+    /// ISO 8601 too, to the millisecond, as Settings writes every time.
     @Test func remembersTheUpdateCheck() throws {
         let folder = try scratchFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -167,9 +167,33 @@ import Testing
         settings.notifiedUpdate = "1.1.0-beta.1"
         try settings.save(to: file)
         let saved = try String(contentsOf: file, encoding: .utf8)
-        #expect(saved.contains(#""lastCheckedForUpdates" : "2026-10-16T09:41:00Z""#))
+        #expect(saved.contains(#""lastCheckedForUpdates" : "2026-10-16T09:41:00.000Z""#))
         #expect(saved.contains(#""checksForUpdates" : false"#) && saved.contains(#""notifiedUpdate" : "1.1.0-beta.1""#))
         #expect(AppSettings.load(from: file) == settings)
+    }
+
+    /// When Reqly last looked for crash reports: an ISO 8601 time, as Windows keeps it, or the
+    /// seconds JSONEncoder writes by itself.
+    @Test func keepsWhenItLookedForCrashes() throws {
+        let folder = try scratchFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appending(path: "Settings.json")
+        #expect(AppSettings().crashReportsCheckedAt == nil)
+        var settings = AppSettings()
+        settings.crashReportsCheckedAt = Date(timeIntervalSince1970: 1_798_361_590.5)
+        try settings.save(to: file)
+        let saved = try String(contentsOf: file, encoding: .utf8)
+        #expect(saved.contains(#""crashReportsCheckedAt" : "2026-12-27T08:53:10.500Z""#))
+        let read = AppSettings.load(from: file).crashReportsCheckedAt
+        #expect(abs((read ?? .distantPast).timeIntervalSince(settings.crashReportsCheckedAt!)) < 0.001)
+
+        try Data(#"{"crashReportsCheckedAt": "2026-12-27T08:53:10Z", "proxyPort": 9191}"#.utf8).write(to: file)
+        #expect(AppSettings.load(from: file).crashReportsCheckedAt == Date(timeIntervalSince1970: 1_798_361_590))
+        try Data(#"{"crashReportsCheckedAt": 820053190}"#.utf8).write(to: file)
+        #expect(AppSettings.load(from: file).crashReportsCheckedAt == Date(timeIntervalSinceReferenceDate: 820_053_190))
+        try Data(#"{"crashReportsCheckedAt": "yesterday", "proxyPort": 9191}"#.utf8).write(to: file)
+        settings = AppSettings.load(from: file)
+        #expect(settings.crashReportsCheckedAt == nil && settings.proxyPort == 9191)
     }
 
     @Test func savesAFileOnlyYouCanRead() throws {

@@ -34,6 +34,12 @@ public func lineBufferedOutput() {
     reqly_line_buffered_stdout()
 }
 
+/// GLib's messages to the standard error from now on, never the systemd journal, as GLib's own
+/// writer may go on sending them after the standard error changes: see the shim. Once only.
+public func logToStandardStreams() {
+    reqly_log_to_standard_streams()
+}
+
 /// G_OBJECT_TYPE_NAME, such as "AdwHeaderBar".
 public func typeName(_ object: UnsafeMutableRawPointer?) -> String {
     String(cString: reqly_type_name(object))

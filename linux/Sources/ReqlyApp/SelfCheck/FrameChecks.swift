@@ -18,7 +18,8 @@ extension SelfCheck {
     /// The shortcuts have their actions; the Rules button and Shift+Ctrl+B turn Breakpoints on and
     /// off, and the button says so, and Shift+Ctrl+B, Shift+Ctrl+T and Space in the Rules menu to
     /// screen readers too; Keyboard Shortcuts opens over the window Ctrl+? is pressed in, focused,
-    /// and closes; the new actions wait behind a dialog; Shift+Ctrl+D runs Devices, not GTK's
+    /// and closes; the new actions wait behind a dialog; F1 opens Help, over About too, which a
+    /// test run only notes; Shift+Ctrl+D runs Devices, not GTK's
     /// Inspector; a file's window has no capture switch or Rules button, the Request menu's entries
     /// in its rows' menu, and Show Live Traffic; Ctrl+W closes it, but not the live window; the new
     /// events reach the app's model. GTK warns of nothing meanwhile.
@@ -30,6 +31,7 @@ extension SelfCheck {
             ("the Rules button", { try await self.checkRulesButton(window) }),
             ("Keyboard Shortcuts", { try await self.checkShortcutsDialog(window) }),
             ("behind a dialog", { try await self.checkBehindADialog(window) }),
+            ("F1", { try await self.checkHelpKey(window) }),
             ("Shift+Ctrl+D", { try await self.checkDevicesKey(window) }),
             ("a file's window", { try await self.checkFileWindow(window) }),
             ("files that don't open", { try await self.checkFilesThatDontOpen() }),
@@ -55,7 +57,8 @@ extension SelfCheck {
             ("win.copy-curl", "<Control><Alt>c"), ("app.breakpoints", "<Shift><Control>b"),
             ("app.slow-network", "<Shift><Control>t"), ("app.continue-all", "<Control><Alt>Return"),
             ("app.show-rules", "<Control><Alt>r"), ("app.devices", "<Shift><Control>d"),
-            ("app.shortcuts", "<Control>question"), ("app.settings", "<Control>comma"), ("app.quit", "<Control>q"),
+            ("app.shortcuts", "<Control>question"), ("app.help", "F1"), ("app.settings", "<Control>comma"),
+            ("app.quit", "<Control>q"),
         ]
         let listed = Set(
             ShortcutList.sections.flatMap(\.items).flatMap { $0.keys.split(separator: " ") }.map(String.init))
@@ -314,6 +317,29 @@ extension SelfCheck {
         try await until("About to close") { window.about == nil }
         await settle()
         note("behind About, the new actions did nothing")
+    }
+
+    /// F1 opens Help, reqly.net's docs, which a test run only notes, from the window and with
+    /// About open over it, as Help doesn't wait for a dialog. About, not Settings, which Reqly
+    /// keeps: GTK 4.14 complains as Settings opens again after screen readers read Reqly's windows
+    /// (``settingsOpenedAgain``), as earlier parts had them do.
+    private func checkHelpKey(_ window: MainWindow) async throws {
+        var count = Links.opened.count
+        try FakeInput.press("F1", in: window.window)
+        try await until("F1 to open Help") { Links.opened.count > count && Links.opened.last == Links.help }
+        activate("about")
+        try await until("About to open") { window.about.map { gtk_widget_get_mapped($0) != 0 } ?? false }
+        // libadwaita 1.5 doesn't close a dialog that's still opening.
+        await settle()
+        count = Links.opened.count
+        try FakeInput.press("F1", in: window.window)
+        try await until("F1 to open Help over About") {
+            Links.opened.count > count && Links.opened.last == Links.help
+        }
+        adw_dialog_close(cast(try present(window.about, "About closed")))
+        try await until("About to close") { window.about == nil }
+        await settle()
+        note("F1 opened Help, \(Links.help), from the window and over About")
     }
 
     /// Shift+Ctrl+D, GTK's own key for its Inspector too, runs Devices: GTK asks nothing about

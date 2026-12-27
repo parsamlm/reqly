@@ -43,11 +43,13 @@ final class SelfCheck {
             + bodyParts + inspectParts + filesParts + composerParts + resendParts + breakpointsParts + rulesParts
             + scriptsParts + slowNetworkParts + connectionsParts + protobufParts + devicesParts + emulatorsParts
             + androidAppParts + messagesParts + welcomeParts + frameParts + trayParts + updatesParts + openFilesParts
+            + crashParts
     }
 
     /// Parts that run only when `--smoke-parts` names them, never in the whole self-check.
     static var partsByName: [Part] {
         speedParts + notificationProbeParts + toastSlidesParts + standInParts + emulatorsStandInParts + trayCopyParts
+            + crashOfferParts
     }
 
     let app: App

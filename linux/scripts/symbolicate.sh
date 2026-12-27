@@ -1,0 +1,178 @@
+#!/bin/bash
+# Says where in Reqly's code each frame of a crash's crashed thread was: the function and the line,
+# from that build's debug information. The package's program goes without it, so its frames give
+# offsets and function names, such as "4  reqly  +0xf1e270  static SmokeCrash.crash(_:app:) + 835",
+# which this gives as "4  reqly  static SmokeCrash.crash(_:app:) at SmokeCrash.swift:42".
+#   linux/scripts/symbolicate.sh <report> [<folder, or .debug file>]
+# The report is the issue's text, saved to a file, or Swift's report of the crash, a JSON file in
+# ~/.local/state/reqly/Crashes, either Crash-<time>.json, which Reqly kept, or the
+# reqly-<process>-<time>.json Swift wrote. The issue says Reqly's version, such as 1.0.0 in its
+# "- Reqly 1.0.0, build ..." line, and the JSON's Crash-<time>.txt beside it does. That version's
+# debug information is in a folder named for it, linux/.build/symbols/1.0.0, unless the second
+# argument says where, or names the file: package.sh writes reqly_<package version>_<arch>.debug,
+# such as reqly_1.0.0-1_arm64.debug, beside each package, and CI keeps it with the run, so put
+# each release's there, in its version's folder. Of the files there, the one with the report's
+# build ID is used, so it's the same build's. For a build of your own, give its program, which
+# has its debug information. It needs Swift's toolchain, for its llvm-symbolizer and
+# swift-demangle, readelf, and python3 for a JSON report.
+set -euo pipefail
+
+fail() {
+    echo "symbolicate.sh: $*" >&2
+    exit 1
+}
+[[ $# -ge 1 && $# -le 2 && -f $1 ]] ||
+    fail "give it a crash's report: linux/scripts/symbolicate.sh <report> [<folder, or .debug file>]"
+report=$1
+symbols=${2:-}
+root=$(cd "$(dirname "$0")/../.." && pwd)
+for tool in llvm-symbolizer swift-demangle readelf; do
+    command -v "$tool" >/dev/null || fail "there's no $tool. It's in Swift's toolchain, or binutils for readelf."
+done
+
+# The frames, one a line: the frame's number, its image, its offset in the image, and how it was
+# reached, pc for the first, async for an async function's resume point, and ret for a return
+# address, which is just past its call, maybe on the next line; then what the report said of it.
+version=
+build=
+frames=
+if [[ $(head -c 1 "$report") == "{" ]]; then
+    command -v python3 >/dev/null || fail "reading Swift's JSON needs python3."
+    frames=$(python3 -I - "$report" <<'EOF'
+import json, sys
+
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+images = report.get("images") or []
+print("build", (images[0].get("buildId") if images else None) or "")
+bases = {}
+for image in images:
+    if image.get("name") and image.get("baseAddress"):
+        bases.setdefault(image["name"], int(image["baseAddress"], 16))
+thread = next((t for t in report.get("threads") or [] if t.get("crashed")), None)
+for number, frame in enumerate((thread or {}).get("frames") or []):
+    if frame.get("thunk"):
+        continue
+    image = frame.get("image") or "?"
+    address = int(frame.get("address") or "0", 16) & 0x0000FFFFFFFFFFFF
+    kind = {"programCounter": "pc", "asyncResumePoint": "async"}.get(frame.get("kind"), "ret")
+    said = frame.get("description") or ""
+    said = "" if said == "<unknown>" else said
+    if image in bases and address >= bases[image]:
+        print(number, image, hex(address - bases[image]), kind, said)
+    else:
+        print(number, image, "-", kind, hex(address), said)
+EOF
+    )
+    build=$(sed -n 's/^build //p' <<<"$frames")
+    frames=$(sed '/^build /d' <<<"$frames")
+    beside=${report%.json}.txt
+    [[ ! -f $beside ]] || version=$(sed -n '1s/^Reqly \([^ ]*\)$/\1/p' "$beside")
+else
+    # The issue: "- Reqly 1.0.0, build <ID>", then the crashed thread's frames, in a block, such as
+    # "3  reqly  +0xf1e7ac  smokeCrashInGLib() + 43" or "7  reqly  +0x1c7868  [async]  …".
+    version=$(sed -n 's/^- Reqly \([^ ,]*\).*/\1/p' "$report" | head -n 1)
+    build=$(sed -n 's/^- Reqly [^ ,]*, build \([0-9a-f]*\).*/\1/p' "$report" | head -n 1)
+    frames=$(awk '
+        /^Thread [0-9]+.* crashed:/ { thread = 1; next }
+        thread && /^```/ { if (++fences == 2) exit; next }
+        thread && fences == 1 && $1 ~ /^[0-9]+$/ && $3 ~ /^\+0x[0-9a-f]+$/ {
+            kind = $1 == 0 ? "pc" : ($4 == "[async]" ? "async" : "ret")
+            said = $0
+            sub(/^[0-9]+  [^ ]+  \+0x[0-9a-f]+(  \[async\])?(  )?/, "", said)
+            print $1, $2, substr($3, 2), kind, said
+        }
+        thread && fences == 1 && $1 ~ /^[0-9]+$/ && $3 ~ /^0x[0-9a-f]+$/ {
+            print $1, $2, "-", ($1 == 0 ? "pc" : "ret"), $3
+        }
+    ' "$report")
+fi
+[[ -n $frames ]] || fail "$report has no frames of a crashed thread."
+
+# The debug information: the file, or of the folder's, or every version's when the report doesn't
+# say its version, the one with the report's build ID.
+idOf() { readelf -n "$1" 2>/dev/null | sed -n 's/.*Build ID: //p'; }
+if [[ -f $symbols ]]; then
+    debug=$symbols
+    [[ -z $build || $(idOf "$debug") == "$build" ]] || echo "symbolicate.sh: $debug is build $(idOf "$debug")," \
+        "but the report's is $build: the lines would be another build's." >&2
+else
+    if [[ -z $symbols ]]; then
+        if [[ -n $version ]]; then
+            symbols=$root/linux/.build/symbols/$version
+        else
+            symbols=$root/linux/.build/symbols
+        fi
+    fi
+    [[ -d $symbols ]] ||
+        fail "there's no $symbols. Put the release's .debug files there, such as reqly_1.0.0-1_arm64.debug."
+    [[ -n $build ]] || fail "the report doesn't say its build ID: give the .debug file to use."
+    debug=
+    while IFS= read -r -d '' file; do
+        if [[ $(idOf "$file") == "$build" ]]; then
+            debug=$file
+            break
+        fi
+    done < <(find -L "$symbols" -name '*.debug' -type f -print0)
+    [[ -n $debug ]] || fail "no .debug file in $symbols is build $build."
+fi
+echo "${version:+Reqly $version, }build ${build:-unknown}, with $debug"
+
+# A frame's offset is from where the program starts in memory, its first segment's place in the
+# file, which is 0 for a program that can load anywhere, as Reqly's is.
+first=$(readelf -l -W "$debug" 2>/dev/null | awk '$1 == "LOAD" { print $3; exit }')
+first=$((${first:-0} & ~0xfff))
+lookups=()
+while read -r number image offset kind said; do
+    [[ $image == reqly && $offset != - ]] || continue
+    at=$((offset + first))
+    [[ $kind != ret ]] || at=$((at - 1))
+    lookups+=("$(printf '0x%x' "$at")")
+done <<<"$frames"
+
+# Each address's answers, which end in a blank line: a function's name and its place, for each
+# function inlined there, then the one it was inlined into. Swift's names are made short, as
+# Swift's backtracer makes them.
+answers=
+if [[ ${#lookups[@]} -gt 0 ]]; then
+    answers=$(printf '%s\n' "${lookups[@]}" |
+        llvm-symbolizer --obj="$debug" --inlines --functions=linkage --no-demangle --output-style=LLVM |
+        awk '/^$/ { print "--"; next } !name { name = $0; next } { print name "\t" $0; name = "" }' |
+        swift-demangle --simplified --compact)
+fi
+
+index=0
+places=()
+while IFS= read -r line; do
+    if [[ $line == -- ]]; then
+        index=$((index + 1))
+        continue
+    fi
+    places[index]+=$line$'\n'
+done <<<"$answers"
+
+index=0
+while read -r number image offset kind said; do
+    if [[ $offset == - ]]; then
+        echo "$number  $image  $said"
+        continue
+    elif [[ $image != reqly ]]; then
+        echo "$number  $image  +$offset${said:+  $said}"
+        continue
+    fi
+    found=${places[index]:-}
+    index=$((index + 1))
+    shown=0
+    count=$(grep -c . <<<"$found" || true)
+    while IFS=$'\t' read -r function place; do
+        [[ -n $function ]] || continue
+        file=${place%%:*}
+        row=${place#*:}
+        row=${row%%:*}
+        [[ $function != '??' && $file != '??' && $row != 0 ]] || continue
+        shown=$((shown + 1))
+        inlined=
+        [[ $shown -ge $count ]] || inlined='[inlined] '
+        echo "$number  reqly  $inlined$function at $(basename "$file"):$row"
+    done <<<"$found"
+    [[ $shown -gt 0 ]] || echo "$number  reqly  +$offset${said:+  $said}"
+done <<<"$frames"

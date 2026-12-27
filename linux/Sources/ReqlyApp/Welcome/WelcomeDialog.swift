@@ -267,6 +267,12 @@ final class WelcomeDialog {
         (observer, httpsObserver) = (nil, nil)
         if Self.current === self {
             Self.current = nil
+            // The offer to report a crash waits for Welcome.
+            let app = window.app
+            idle {
+                app.offerCrash()
+                return false
+            }
         }
     }
 
