@@ -20,7 +20,8 @@ import Scripts
 /// talk to each other directly.
 ///
 /// It's the last handler on the app's connection, so it also hears of a close that comes from
-/// elsewhere, as when capturing stops.
+/// elsewhere, as when capturing stops. On HTTP/2 it's the last on a stream, and `TunnelStreams`,
+/// the last on the connection, tells it.
 final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandler {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundIn = HTTPServerResponsePart
@@ -118,12 +119,14 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
         try channel.pipeline.syncOperations.addHandlers([encoder, decoder, handler])
     }
 
-    /// Sets up one HTTP/2 stream inside a decrypted tunnel.
+    /// Sets up one HTTP/2 stream inside a decrypted tunnel, one of the connection's `streams`.
     static func configureDecryptedStream(
-        _ stream: any Channel, engine: EngineContext, connectionID: ConnectionID, authority: Authority
+        _ stream: any Channel, engine: EngineContext, connectionID: ConnectionID, authority: Authority,
+        streams: TunnelStreams
     ) throws {
         let handler = ClientConnectionHandler(
-            id: connectionID, mode: .decrypted(authority, http2: true), engine: engine, encoder: nil, decoder: nil)
+            id: connectionID, mode: .decrypted(authority, http2: true), engine: engine, encoder: nil, decoder: nil,
+            streams: streams)
         try stream.pipeline.syncOperations.addHandlers([HTTP2FramePayloadToHTTP1ServerCodec(), handler])
     }
 
@@ -202,27 +205,35 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
     private var context: ChannelHandlerContext?
     private var state = State.idle
     private var server: ServerConnection?
-    /// Requests the app sent before the current response finished (HTTP pipelining). Once the
-    /// connection ends, Reqly takes none of them, and records each as an exchange that failed.
+    /// Requests the app sent before the current response finished (HTTP pipelining), and what it sends once Reqly is
+    /// done with the connection, which is closing. Once the connection ends, Reqly takes none of them, and records
+    /// each as an exchange that failed.
     private var queued = CircularBuffer<HTTPServerRequestPart>()
+    /// Set once the connection ends: the failure the requests Reqly didn't take fail with, and the exchange of the one
+    /// whose end hasn't come yet.
+    private var ending: (failure: ExchangeFailure, unfinished: ExchangeID?)?
     /// What to do once you decide at a breakpoint.
     private var onDecision: ((PausedDecision) -> Void)?
     /// The app's connection came from this computer, as an Android emulator's do, not from a
     /// device on the network.
     private var isFromThisComputer = false
+    /// The streams of the app's connection, on HTTP/2, which this one is among.
+    private let streams: TunnelStreams?
 
     private init(
         id: ConnectionID,
         mode: Mode,
         engine: EngineContext,
         encoder: HTTPResponseEncoder?,
-        decoder: ByteToMessageHandler<HTTPRequestDecoder>?
+        decoder: ByteToMessageHandler<HTTPRequestDecoder>?,
+        streams: TunnelStreams? = nil
     ) {
         self.id = id
         self.mode = mode
         self.engine = engine
         self.encoder = encoder
         self.decoder = decoder
+        self.streams = streams
     }
 
     private var isHTTP2: Bool {
@@ -234,6 +245,7 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
         // An HTTP/2 stream has its connection's address.
         let address = context.channel.remoteAddress
         isFromThisComputer = !engine.isDevice(ClientAddress(ip: address?.ipAddress ?? "", port: 0))
+        streams?.opened(self)
     }
 
     /// Would connecting here reach Reqly itself? For an app on this computer, 10.0.2.2 is this
@@ -243,16 +255,28 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
     }
 
     func handlerRemoved(context: ChannelHandlerContext) {
+        streams?.closed(self)
+        if let ending, let exchange = ending.unfinished {
+            // The app hadn't sent all of it. Once the connection has closed, nothing more comes.
+            engine.emit(.failed(exchange, ending.failure, at: Date()))
+            self.ending?.unfinished = nil
+        }
         self.context = nil
     }
 
     // MARK: - From the app
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        // Reqly is done with the connection, which is closing: what the app sends now is left out, as
-        // what it sends once the connection has closed is.
-        if case .closed = state { return }
         let part = unwrapInboundIn(data)
+        // Reqly is done with the connection, which is closing, but it reads what the app sends until it closes, as a
+        // close inside a decrypted tunnel waits for the app's close_notify, and what came in the same read as a
+        // request Reqly answered and closed the connection for comes after. Reqly takes none of it, and records it
+        // with the requests that wait, at once if the connection has ended.
+        if case .closed = state {
+            queued.append(part)
+            recordWaiting()
+            return
+        }
         // What comes after the requests that wait goes after them too.
         if !queued.isEmpty {
             queued.append(part)
@@ -283,12 +307,19 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
         context.close(mode: mode, promise: promise)
     }
 
+    /// Reqly is closing the HTTP/2 connection this stream is on. The stream closes only once the connection has, which
+    /// may wait for the app's close_notify.
+    func connectionCloses() {
+        endConnection()
+    }
+
     /// Ends what the app's connection carries, as it closes, whether the app closes it or Reqly does: the
-    /// exchange still going fails, and so does each request that waits, which Reqly takes none of. Reqly is
-    /// done with the connection at once, as a close Reqly starts inside a decrypted tunnel waits for the
-    /// app's close_notify, and a response that ended meanwhile would have Reqly take the next request.
+    /// exchange still going fails, and so does each request that waits, which Reqly takes none of, and what
+    /// the app sends from now on. Reqly is done with the connection at once, as a close Reqly starts inside a
+    /// decrypted tunnel waits for the app's close_notify, and a response that ended meanwhile would have
+    /// Reqly take the next request.
     private func endConnection() {
-        let failure: ExchangeFailure = engine.isStopping ? .captureStopped : .appClosed()
+        let failure: ExchangeFailure = ending?.failure ?? (engine.isStopping ? .captureStopped : .appClosed())
         switch state {
         case .forwarding(let forwarding):
             if forwarding.isPaused {
@@ -304,37 +335,41 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
             break
         }
         state = .closed
-        recordWaiting(failing: failure)
+        if ending == nil {
+            ending = (failure, nil)
+        }
+        recordWaiting()
         closeServer()
     }
 
-    /// Records each request that waits as an exchange that failed with `failure`: its head, and the
-    /// body and end the app sent for it, with nothing from a server, as none reached one. A request
-    /// `begin(_:context:)` wouldn't record as an exchange, such as a `CONNECT` or one for the setup page,
-    /// isn't recorded.
-    private func recordWaiting(failing failure: ExchangeFailure) {
-        var exchange: ExchangeID?
-        for part in queued {
-            switch part {
+    /// Once the connection has ended, records each request that waits as an exchange that failed: its head, as
+    /// `begin(_:context:)` records one, and the body and end the app sent for it, with nothing from a server, as none
+    /// reached one. One whose end hasn't come fails once the connection has closed, as more of it may come until then.
+    ///
+    /// A request for the setup page isn't recorded, as `begin(_:context:)` doesn't record one. Nor is a `CONNECT`,
+    /// left out on purpose: Reqly records one to a host it doesn't decrypt, or one that would reach Reqly itself, as an
+    /// exchange when it takes it, but one that waits opens no tunnel. Nothing after a `CONNECT` is read as HTTP.
+    private func recordWaiting() {
+        guard var ending else { return }
+        while !queued.isEmpty {
+            switch queued.removeFirst() {
             case .head(let head):
-                exchange = if case .server(let target) = asked(head) { record(head, to: target).exchange } else { nil }
+                let head = received(head)
+                ending.unfinished =
+                    if case .server(let target) = asked(head) { record(head, to: target).exchange } else { nil }
             case .body(let buffer):
-                if let exchange {
+                if let exchange = ending.unfinished {
                     engine.emit(.requestBody(exchange, Data(buffer.readableBytesView)))
                 }
             case .end:
-                if let exchange {
+                if let exchange = ending.unfinished {
                     engine.emit(.requestEnd(exchange, at: Date()))
-                    engine.emit(.failed(exchange, failure, at: Date()))
+                    engine.emit(.failed(exchange, ending.failure, at: Date()))
                 }
-                exchange = nil
+                ending.unfinished = nil
             }
         }
-        if let exchange {
-            // The app hadn't sent all of it.
-            engine.emit(.failed(exchange, failure, at: Date()))
-        }
-        queued.removeAll()
+        self.ending = ending
     }
 
     func channelWritabilityChanged(context: ChannelHandlerContext) {
@@ -356,11 +391,12 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
     }
 
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
-        // A request Reqly can't read gets an answer that says so, unless a response is still going, or requests
-        // wait, which Reqly takes once it's done with the read a response ended in: the answer would go ahead of
-        // their responses, and the app would take it for the next one's. Then the connection only closes, as it
-        // does on any other error, and the exchange still going fails, as does each request that waits, which
-        // Reqly doesn't take.
+        // A request Reqly can't read gets an answer that says so only when Reqly waits for the next one, with none
+        // waiting. Otherwise the connection only closes, as it does on any other error: in the middle of a request,
+        // while a response goes on, or with requests that wait, which Reqly takes once it's done with the read a
+        // response ended in, as the answer would go ahead of their responses, and the app would take it for the next
+        // one's. Reqly is done with the connection at once: the exchange still going fails, and so does each request
+        // that waits, which Reqly doesn't take, and anything the app sends as the connection closes.
         if error is HTTPParserError, case .idle = state, queued.isEmpty {
             respond(.badRequest, "Reqly couldn't read this request.", context: context, close: true)
         } else {
@@ -476,11 +512,16 @@ final class ClientConnectionHandler: ChannelDuplexHandler, RemovableChannelHandl
         return (exchange, request)
     }
 
-    private func begin(_ head: HTTPRequestHead, context: ChannelHandlerContext) {
+    /// A request's head as Reqly records it and sends it on: on HTTP/2, with its cookies in one header.
+    private func received(_ head: HTTPRequestHead) -> HTTPRequestHead {
+        guard isHTTP2 else { return head }
         var head = head
-        if isHTTP2 {
-            head.headers = Self.joiningCookies(head.headers)
-        }
+        head.headers = Self.joiningCookies(head.headers)
+        return head
+    }
+
+    private func begin(_ head: HTTPRequestHead, context: ChannelHandlerContext) {
+        let head = received(head)
         let target: ProxyTarget
         switch asked(head) {
         case .tunnel:

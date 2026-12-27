@@ -1,5 +1,7 @@
+import CertificateAuthority
 import Foundation
 import NIOCore
+import NIOHTTP1
 import NIOPosix
 import ProxyEngine
 import ReqlyModel
@@ -9,7 +11,8 @@ import Testing
 /// Requests an app sends behind one whose response hasn't all gone, which wait for it (HTTP pipelining), when the
 /// app's connection closes first, by the app or by Reqly: Reqly takes none of them, over plain HTTP or inside a
 /// decrypted tunnel, and records each as an exchange that failed, with what the app sent for it and nothing from a
-/// server, as none reached one.
+/// server, as none reached one. It does the same with what the app sends once Reqly is done with the connection, which
+/// is closing, such as a request on a new stream of an HTTP/2 connection.
 @Suite(.timeLimit(.minutes(1))) struct RequestsThatWaitTests {
     /// How the app's connection closes.
     enum Close: String, CaseIterable, Sendable {
@@ -99,7 +102,21 @@ import Testing
         }
     }
 
-    @Test func takesNoneAsAResponseEndsWhileADecryptedTunnelCloses() async throws {
+    /// How Reqly comes to close a decrypted tunnel itself.
+    enum TunnelClose: CaseIterable, Sendable {
+        /// The app sends something Reqly can't read.
+        case garbage
+        /// The host is no longer decrypted, so Reqly closes the tunnel, which was decrypted the old way.
+        case decryptionChanges
+        /// Capturing stops.
+        case captureStops
+
+        /// What the exchanges the close cuts short fail with.
+        var failure: ExchangeFailure { self == .captureStops ? .captureStopped : .appClosed() }
+    }
+
+    @Test(arguments: TunnelClose.allCases)
+    func takesNoneAsAResponseEndsWhileADecryptedTunnelCloses(_ close: TunnelClose) async throws {
         // Reqly's close of a decrypted tunnel waits for the app's close_notify, which an app that doesn't read yet
         // doesn't send. Reqly is done with the connection meanwhile, so the first response, which the server sends
         // now, doesn't end, as it couldn't reach the app, and the second request doesn't go.
@@ -111,8 +128,8 @@ import Testing
             try await waitUntil { heldResponseCount(id) == 1 }
             let channel = app.connection.channel
             try await channel.setOption(.autoRead, value: false).get()
-            try await app.startClosing(.garbage)
-            // Once Reqly has read it, which the first exchange failing says, or after a second.
+            let stopping = try await app.startClosingTheTunnel(close)
+            // Once Reqly is done with the connection, which the first exchange failing says, or after a second.
             await failedRecord(of: "/held?id=\(id)", in: app.log, waiting: .seconds(1))
             releaseHeldResponses(1, of: id)
             try await waitUntil { heldResponsesSent(id) == 1 }
@@ -120,14 +137,139 @@ import Testing
             #expect(heldResponseCount(waiting) == 0)
             let second = await failedRecord(of: "/held?id=\(waiting)", in: app.log)
             #expect(second.map(\.name) == ["requestHead", "requestEnd", "failed"])
-            #expect(second.compactMap(\.failure) == [.appClosed()])
+            #expect(second.compactMap(\.failure) == [close.failure])
             // Nor does the session show the first response whole, which the app couldn't get.
             let first = await failedRecord(of: "/held?id=\(id)", in: app.log, waiting: .zero)
-            #expect(first.compactMap(\.failure) == [.appClosed()])
+            #expect(first.compactMap(\.failure) == [close.failure])
             #expect(first.filter(\.isResponseEnd).isEmpty)
             try await channel.setOption(.autoRead, value: true).get()
             channel.read()
             try await waitUntil { !channel.isActive }
+            await stopping?.value
+            releaseHeldResponses(1, of: waiting)
+        }
+    }
+
+    @Test(arguments: [TunnelClose.decryptionChanges, .captureStops])
+    func takesNoneOnHTTP2WhileReqlyClosesADecryptedTunnel(_ close: TunnelClose) async throws {
+        // The same over HTTP/2, where the streams would hear of the close only once it's done, as their connection
+        // does: the response on one stream doesn't end, and a request the app sends on a new stream meanwhile doesn't
+        // go, and is recorded as one that waited, with its head as Reqly records any, its cookies in one header.
+        try await withDecryptingHarness { harness in
+            let (channel, opened) = try await harness.openTunnel(inside: .http2, trusting: harness.reqlyRoot, to: nil)
+            let multiplexer = try #require(opened)
+            let authority = harness.origin.authority
+            let id = UUID().uuidString
+            let late = UUID().uuidString
+            let firstStream = Task {
+                try? await sendOverStream(multiplexer, .GET, "/held?id=\(id)", authority: authority)
+            }
+            try await waitUntil { heldResponseCount(id) == 1 }
+            try await channel.setOption(.autoRead, value: false).get()
+            let stopping = startClosingTunnels(close, proxy: harness.proxy, authority: harness.authority)
+            await failedRecord(of: "/held?id=\(id)", in: harness.log, waiting: .seconds(1))
+            let cookies = HTTPHeaders([("cookie", "a=1"), ("cookie", "b=2")])
+            let lateStream = Task {
+                try? await sendOverStream(multiplexer, .GET, "/held?id=\(late)", authority: authority, headers: cookies)
+            }
+            _ = try await harness.log.wait { $0.contains { $0.requestHead?.target == "/held?id=\(late)" } }
+            try await Task.sleep(for: .milliseconds(200))
+            let second = await failedRecord(of: "/held?id=\(late)", in: harness.log, waiting: .zero)
+            #expect(second.map(\.name) == ["requestHead", "requestEnd", "failed"])
+            #expect(second.first?.requestHead?.headers.values(named: "Cookie") == ["a=1; b=2"])
+            #expect(second.compactMap(\.failure) == [close.failure])
+            #expect(heldResponseCount(late) == 0)
+            releaseHeldResponses(1, of: id)
+            try await waitUntil { heldResponsesSent(id) == 1 }
+            try await Task.sleep(for: .milliseconds(300))
+            let first = await failedRecord(of: "/held?id=\(id)", in: harness.log, waiting: .zero)
+            #expect(first.compactMap(\.failure) == [close.failure])
+            #expect(first.filter(\.isResponseEnd).isEmpty)
+            try await channel.setOption(.autoRead, value: true).get()
+            channel.read()
+            try await waitUntil { !channel.isActive }
+            firstStream.cancel()
+            lateStream.cancel()
+            await stopping?.value
+            releaseHeldResponses(1, of: late)
+        }
+    }
+
+    @Test(arguments: [false, true]) func recordsOneThatWaitsWhoseEndNeverCame(decrypted: Bool) async throws {
+        // The app sends half the body of a request that waits, then closes: what came is recorded, and the request
+        // fails.
+        try await withWaitingApp(decrypted: decrypted) { app in
+            let id = UUID().uuidString
+            let waiting = UUID().uuidString
+            try await app.connection.send(
+                app.request("GET", "/held?id=\(id)")
+                    + app.request("POST", "/held?id=\(waiting)", headers: "Content-Length: 10\r\n") + "half!")
+            try await waitUntil { heldResponseCount(id) == 1 }
+            try await Task.sleep(for: .milliseconds(100))
+            try await app.close(.app)
+            let second = await failedRecord(of: "/held?id=\(waiting)", in: app.log)
+            #expect(second.map(\.name) == ["requestHead", "requestBody", "failed"])
+            #expect(Data(second.compactMap(\.requestData).joined()) == Data("half!".utf8))
+            #expect(second.compactMap(\.failure) == [.appClosed()])
+            releaseHeldResponses(1, of: id)
+        }
+    }
+
+    @Test func recordsWhatCameBehindOneReqlyAnswersAndClosesTheConnectionFor() async throws {
+        // A loop, as below, with nothing before it, and a request right behind it, which Reqly reads in the same read:
+        // it takes it no more than one that waited, and records it the same way.
+        try await withWaitingApp(decrypted: false) { app in
+            let behind = UUID().uuidString
+            try await app.connection.send(
+                "POST http://127.0.0.1:\(app.proxyPort)/loop HTTP/1.1\r\nHost: 127.0.0.1:\(app.proxyPort)\r\n"
+                    + "Content-Length: 0\r\n\r\n" + app.request("GET", "/held?id=\(behind)"))
+            let loop = await failedRecord(of: "/loop", in: app.log)
+            #expect(loop.compactMap(\.failure) == [.loopDetected])
+            let second = await failedRecord(of: "/held?id=\(behind)", in: app.log)
+            #expect(second.map(\.name) == ["requestHead", "requestEnd", "failed"])
+            #expect(second.compactMap(\.failure) == [.appClosed()])
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(heldResponseCount(behind) == 0)
+            #expect(app.connection.received.all.text.contains("508 Loop Detected"))
+        }
+    }
+
+    @Test func recordsWhatTheAppSendsWhileADecryptedTunnelCloses() async throws {
+        // Reqly closes the connection for the second request, as a Block rule says, and its close waits for the app's
+        // close_notify, which an app that doesn't read yet doesn't send. What the app sends meanwhile is recorded as
+        // the third request is, and goes nowhere.
+        try await withWaitingApp(decrypted: true) { app in
+            app.proxy.setRules(
+                RuleSet(
+                    rules: [
+                        Rule(name: "Shut", match: RequestMatch(path: "/blocked"), action: .block(.closeConnection))
+                    ],
+                    kindsOn: [.block]))
+            let id = UUID().uuidString
+            let waiting = UUID().uuidString
+            let later = UUID().uuidString
+            try await app.connection.send(
+                app.request("GET", "/held?id=\(id)") + app.request("GET", "/blocked")
+                    + app.request("GET", "/held?id=\(waiting)"))
+            try await waitUntil { heldResponseCount(id) == 1 }
+            let channel = app.connection.channel
+            try await channel.setOption(.autoRead, value: false).get()
+            releaseHeldResponses(1, of: id)
+            let blocked = await failedRecord(of: "/blocked", in: app.log)
+            #expect(blocked.compactMap(\.failure) == [.blocked(rule: "Shut")])
+            try await app.connection.send(app.request("GET", "/held?id=\(later)"))
+            try await Task.sleep(for: .milliseconds(300))
+            try await channel.setOption(.autoRead, value: true).get()
+            channel.read()
+            try await waitUntil { !channel.isActive }
+            for target in ["/held?id=\(waiting)", "/held?id=\(later)"] {
+                let record = await failedRecord(of: target, in: app.log)
+                #expect(record.map(\.name) == ["requestHead", "requestEnd", "failed"])
+                #expect(record.compactMap(\.failure) == [.appClosed()])
+            }
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(heldResponseCount(waiting) == 0)
+            #expect(heldResponseCount(later) == 0)
         }
     }
 
@@ -235,8 +377,9 @@ import Testing
     }
 
     @Test func recordsNoneOfTheRequestsThatWaitThatArentTraffic() async throws {
-        // One for Reqly's setup page, and a CONNECT, which Reqly records as a tunnel, not as an exchange, once it
-        // takes it. Nothing after a CONNECT is read as HTTP.
+        // One for Reqly's setup page, which isn't traffic, and a CONNECT, left out on purpose: Reqly records one to a
+        // host it doesn't decrypt as an exchange when it takes it, but one that waits opens no tunnel. Nothing after a
+        // CONNECT is read as HTTP.
         try await withWaitingApp(decrypted: false) { app in
             let id = UUID().uuidString
             let waiting = UUID().uuidString
@@ -285,6 +428,8 @@ struct WaitingApp {
     let log: EventLog
     let proxy: ProxyServer
     let proxyPort: Int
+    /// What Reqly makes certificates with, inside a decrypted tunnel.
+    let authority: CertificateAuthority?
     /// The proxy's one event loop, when it has one, for a test to hold up.
     let loop: (any EventLoop)?
     /// Where the test website is, as an absolute URL, over plain HTTP.
@@ -313,6 +458,32 @@ struct WaitingApp {
             try await connection.channel.close(mode: .output)
         }
     }
+
+    /// Has Reqly close the app's decrypted tunnel, as `close` says, without waiting for the close to finish, which may
+    /// wait for the app. Capturing stopping finishes in the task it gives.
+    func startClosingTheTunnel(_ close: RequestsThatWaitTests.TunnelClose) async throws -> Task<Void, Never>? {
+        guard close != .garbage else {
+            try await startClosing(.garbage)
+            return nil
+        }
+        return startClosingTunnels(close, proxy: proxy, authority: try #require(authority))
+    }
+}
+
+/// Has `proxy` close the decrypted tunnels it has, when the host is no longer decrypted or capturing stops, as `close`
+/// says, without waiting for the close to finish. Capturing stopping finishes in the task it gives.
+func startClosingTunnels(
+    _ close: RequestsThatWaitTests.TunnelClose, proxy: ProxyServer, authority: CertificateAuthority
+) -> Task<Void, Never>? {
+    switch close {
+    case .garbage:
+        return nil
+    case .decryptionChanges:
+        proxy.setDecryption(authority: authority, hosts: [HostPattern]())
+        return nil
+    case .captureStops:
+        return Task { await proxy.stop() }
+    }
 }
 
 /// Runs `body` with an app's connection through a new proxy, on one event loop of its own with `oneLoop`.
@@ -324,7 +495,7 @@ func withWaitingApp(decrypted: Bool, oneLoop: Bool = false, _ body: (WaitingApp)
                 try await body(
                     WaitingApp(
                         connection: connection, log: harness.log, proxy: harness.proxy, proxyPort: harness.proxyPort,
-                        loop: harness.proxyLoop, origin: nil, host: host))
+                        authority: harness.authority, loop: harness.proxyLoop, origin: nil, host: host))
             }
         }
         return
@@ -336,7 +507,8 @@ func withWaitingApp(decrypted: Bool, oneLoop: Bool = false, _ body: (WaitingApp)
                 try await body(
                     WaitingApp(
                         connection: connection, log: harness.log, proxy: harness.proxy, proxyPort: harness.proxyPort,
-                        loop: group?.next(), origin: harness.originURL, host: "127.0.0.1:\(harness.origin.port)"))
+                        authority: nil, loop: group?.next(), origin: harness.originURL,
+                        host: "127.0.0.1:\(harness.origin.port)"))
             }
         }
     } catch {

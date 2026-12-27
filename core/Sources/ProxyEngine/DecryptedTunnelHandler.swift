@@ -41,6 +41,7 @@ final class DecryptedTunnelHandler: ChannelInboundHandler, RemovableChannelHandl
             let connectionID = self.connectionID
             let authority = pending.authority
             if negotiated == "h2" {
+                let streams = NIOLoopBound(TunnelStreams(), eventLoop: context.eventLoop)
                 _ = try context.pipeline.syncOperations.configureHTTP2Pipeline(
                     mode: .server,
                     connectionConfiguration: .init(),
@@ -48,9 +49,11 @@ final class DecryptedTunnelHandler: ChannelInboundHandler, RemovableChannelHandl
                 ) { stream in
                     stream.eventLoop.makeCompletedFuture {
                         try ClientConnectionHandler.configureDecryptedStream(
-                            stream, engine: engine, connectionID: connectionID, authority: authority)
+                            stream, engine: engine, connectionID: connectionID, authority: authority,
+                            streams: streams.value)
                     }
                 }
+                try context.pipeline.syncOperations.addHandler(streams.value)
             } else {
                 try ClientConnectionHandler.configureDecrypted(
                     context.channel, engine: engine, connectionID: connectionID, authority: authority)
@@ -136,5 +139,44 @@ final class DecryptedTunnelHandler: ChannelInboundHandler, RemovableChannelHandl
             code.removeFirst("ALERT_".count)
         }
         return code.lowercased().replacingOccurrences(of: "_", with: " ")
+    }
+}
+
+/// The streams of an app's HTTP/2 connection inside a decrypted tunnel. It's the last handler on the connection, so it
+/// hears of a close that comes from elsewhere, as when capturing stops, and tells each stream at once.
+///
+/// Reqly's close waits for the app's close_notify, and the streams would hear of it only once that came. A response
+/// that ended meanwhile would be recorded whole, and a request on a new stream would go to the server, though the app
+/// could get neither. Once the connection is closing, Reqly takes no request on it, and records each as one that
+/// waited.
+final class TunnelStreams: ChannelOutboundHandler {
+    typealias OutboundIn = HTTP2Frame
+
+    private var open: [ObjectIdentifier: ClientConnectionHandler] = [:]
+    private var isClosing = false
+
+    /// A stream's handler is on its way. On a connection that's closing, the stream ends at once.
+    func opened(_ stream: ClientConnectionHandler) {
+        if isClosing {
+            stream.connectionCloses()
+        } else {
+            open[ObjectIdentifier(stream)] = stream
+        }
+    }
+
+    func closed(_ stream: ClientConnectionHandler) {
+        open[ObjectIdentifier(stream)] = nil
+    }
+
+    func close(context: ChannelHandlerContext, mode: CloseMode, promise: EventLoopPromise<Void>?) {
+        if mode == .all, !isClosing {
+            isClosing = true
+            let streams = open.values
+            open = [:]
+            for stream in streams {
+                stream.connectionCloses()
+            }
+        }
+        context.close(mode: mode, promise: promise)
     }
 }

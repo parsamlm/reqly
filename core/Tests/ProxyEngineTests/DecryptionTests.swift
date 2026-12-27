@@ -351,7 +351,9 @@ struct DecryptingHarness {
         return multiplexer
     }
 
-    private func openTunnel(
+    /// Opens a tunnel as `withSecureConnection` does: the app's connection, and the multiplexer for its streams on
+    /// HTTP/2.
+    func openTunnel(
         inside: Inside,
         trusting root: RootIdentity,
         to target: String?,
