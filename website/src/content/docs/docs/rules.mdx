@@ -83,7 +83,7 @@ When something pauses, Reqly's taskbar button flashes. If you closed Reqly's win
 A pause lasts until you decide. Reqly lays out JSON bodies for editing, and sets Content-Length from the body.
 
 :::note
-A 205 has no body, so a response you give a 205 at a breakpoint goes without one, from the versions after Reqly 1.0.1 for Mac and Reqly for Windows 1.0.0-beta.2, and in Reqly for Linux. One the server sent with a 205 keeps its body.
+A 205 has no body, so a response you give a 205 at a breakpoint goes without one, from the versions after Reqly 1.0.1 for Mac and Reqly for Windows 1.0.0-beta.2, and in Reqly for Linux. One the server sent with a 205 keeps the body it has: the server's, or one you give it.
 :::
 
 ## Map Local

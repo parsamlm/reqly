@@ -125,7 +125,7 @@ In `onResponse`, `request` is the request as it went to the server. Changing it 
 
 | Property | What it is |
 |---|---|
-| `status` | The status code, such as `200`. One below 200 can't end a response, so the response keeps its own. A 205 a script gives goes without a body. A server's own keeps its body. |
+| `status` | The status code, such as `200`. One below 200 can't end a response, so the response keeps its own. A 205 a script gives goes without a body. A server's own keeps the body it has: the server's, or one the script gives it. |
 | `reason` | The reason phrase, such as `"OK"`. A new status gets its standard reason. |
 | `headers`, `body`, `json` | As for the request. |
 
