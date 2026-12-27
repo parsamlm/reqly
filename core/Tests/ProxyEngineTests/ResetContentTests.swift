@@ -143,6 +143,37 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true]) func leavesOutTheServersEncoding(held: Bool) async throws {
+        // The body the server packed is left out, and so is its encoding, for an app and for a request Reqly sends,
+        // with the response passed on or held whole for a script.
+        try await withHarness { harness in
+            var rules = [
+                Rule(name: "Reset", match: RequestMatch(path: "/gzipped"), action: .rewrite([.setStatus(205)]))
+            ]
+            if held {
+                rules.append(
+                    Rule(
+                        name: "Look", match: RequestMatch(path: "/gzipped"),
+                        action: .script(Script(code: "function onResponse(r) {}"))))
+            }
+            harness.proxy.setRules(RuleSet(rules: rules, kindsOn: [.rewrite, .script]))
+            let (head, rest) = try await headThenGet(
+                port: harness.proxyPort, head: proxyRequest("GET", harness.originURL, "/gzipped"),
+                get: proxyRequest("GET", harness.originURL, "/hello"))
+            #expect(head.hasPrefix("HTTP/1.1 205 Reset Content\r\n"))
+            #expect(head.contains("Content-Length: 0\r\n"))
+            #expect(!head.lowercased().contains("content-encoding"))
+            #expect(rest.hasPrefix("HTTP/1.1 200 OK\r\n"))
+            let url = try #require(URL(string: "\(harness.originURL)/gzipped"))
+            _ = harness.proxy.send(OutgoingRequest(method: "GET", url: url))
+            let recorded = try await recordedResponses(harness.log, count: 3)
+            #expect(recorded.map(\.head.status) == [205, 200, 205])
+            #expect(recorded.map { $0.head.headers["Content-Length"] } == ["0", "5", "0"])
+            #expect(recorded.map { $0.head.headers["Content-Encoding"] } == [nil, nil, nil])
+            #expect(recorded.map(\.body) == [Data(), Data("hello".utf8), Data()])
+        }
+    }
+
     @Test(arguments: [false, true]) func passesOnAServersOwn(held: Bool) async throws {
         let server = try await CannedOriginServer.start { _, _ in
             ("HTTP/1.1 205 Reset Content\r\nContent-Length: 5\r\n\r\nhello", false)
