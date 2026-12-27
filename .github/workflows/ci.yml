@@ -465,13 +465,14 @@ jobs:
   # reqly --version, and must bring GTK's SVG loader, without which GTK 4.14 and 4.18 show no
   # symbolic icon, Adwaita's or Reqly's own; then, after a purge, with them. In between, the desktop
   # file and the AppStream metainfo it installs are checked, the app's icon at its 8 sizes, the
-  # notification area's glyph, and the launcher's Crashes folder: only its account can open it. Those installs write add_repository=no
-  # and check every source first, as linux-app-elsewhere does. On Ubuntu 24.04 x64, the build's own
-  # system, lintian checks the package, failing on any error or warning its overrides don't explain,
-  # and dpkg-shlibdeps says what the programs need, each of which Depends must name or bring: a
-  # library counts when apt-cache depends, following only Depends, reaches it from the package. Then
-  # the apt repository's script is checked, and what the package does to apt, through a repository
-  # built from it, mostly without add_repository=no.
+  # notification area's glyph, and the launcher's Crashes folder: only its account can open it.
+  # Those installs write add_repository=no and check every source first, as linux-app-elsewhere
+  # does. On Ubuntu 24.04 x64, the build's own system, lintian checks the package, failing on any
+  # error or warning its overrides don't explain, and dpkg-shlibdeps says what the programs need,
+  # each of which Depends must name or bring: a library counts when apt-cache depends, following
+  # only Depends, reaches it from the package. Then the apt repository's script is checked, and
+  # what the package does to apt, through a repository built from it, mostly without
+  # add_repository=no.
   linux-package:
     name: Linux package on ${{ matrix.system.name }} (${{ matrix.arch }})
     needs: linux-app-release
