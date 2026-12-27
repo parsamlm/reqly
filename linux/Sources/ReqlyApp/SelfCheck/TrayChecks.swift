@@ -673,8 +673,7 @@ extension SelfCheck {
                 found.append("\(size) px \(scheme.name): \(glyphPixels)")
             }
         }
-        note(
-            "the glyph, from \(paths.sorted().joined(separator: ", ")), drawn light and dark: \(found.joined(separator: ", "))"
-        )
+        let from = paths.sorted().joined(separator: ", ")
+        note("the glyph, from \(from), drawn light and dark: \(found.joined(separator: ", "))")
     }
 }
