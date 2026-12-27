@@ -13,16 +13,17 @@ extension SelfCheck {
     /// The update check, against a stand-in for apt.reqly.net over HTTPS on 127.0.0.1, whose
     /// throwaway authority only these checks trust, as `--updates-trust` names it, with stand-ins
     /// for apt's sources and dpkg's database, which the system's dpkg-query reads. This run's own
-    /// check never checks, as a test run's:
-    /// its Settings › General says so, for the build this is, and Check for Updates… fetches
-    /// nothing. Then checks of the part's own, each from a command line, as a package's build's,
-    /// whatever this build is: up to date; a newer version, with its words, the panel's entry and
-    /// the notification, once; a beta that sees betas and a release that ignores them; the three
-    /// states of apt's source, and what Settings shows for each; a newer version installed under
-    /// this copy; the schedule, and nothing fetched with the switch off or `--checks-for-updates
-    /// no`; a status other than 200, a feed nobody answers at, and a certificate nothing but the
-    /// throwaway authority trusts. Then the app's own check, pointed at the stand-in, as the app
-    /// shows what it finds, and put back. Never apt.reqly.net itself.
+    /// check never checks, as a test run's: its Settings › General says so, for the build this is,
+    /// and Check for Updates… fetches nothing. Then checks of the part's own, each from a command
+    /// line, as a package's build's, whatever this build is: up to date; a newer version, with its
+    /// words, the panel's entry and the notification, once; a beta that sees betas and a release
+    /// that ignores them; the three states of apt's source, and what Settings shows for each; a
+    /// newer version installed under this copy, and one still being installed, in dpkg's journal
+    /// alone; dpkg's own database, never the ones `DPKG_ADMINDIR` and `DPKG_ROOT` name; the
+    /// schedule, and nothing fetched with the switch off or `--checks-for-updates no`; a status
+    /// other than 200, a feed nobody answers at, and a certificate nothing but the throwaway
+    /// authority trusts. Then the app's own check, pointed at the stand-in, as the app shows what
+    /// it finds, and put back. Never apt.reqly.net itself.
     func checkUpdates() async throws {
         try await checkOwnUpdates()
         let ownSetup = model.updates.setup
