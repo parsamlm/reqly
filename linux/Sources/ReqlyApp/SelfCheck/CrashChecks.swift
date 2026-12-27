@@ -216,9 +216,10 @@ extension SelfCheck {
     /// Escape does; what the issue says, wrapped in its box, which screen readers call Crash
     /// details, and which has the crash's log lines and the kind's function, and no Reqly note or
     /// home folder; its link, under 7,500 bytes, strictly encoded. Escape closes it, opening
-    /// nothing. Shown again: Copy Details, which copies it, Show in Files and Report on GitHub…,
-    /// which a test run only notes, and which closes it. Then the crash's files are kept, renamed,
-    /// without the run's others, and your settings say when Reqly looked.
+    /// nothing. Shown again: Copy Details, which copies it, Show in Files, and then Enter, which is
+    /// Report on GitHub…, both of which a test run only notes, and which closes it. Then the
+    /// crash's files are kept, renamed, without the run's others, and your settings say when Reqly
+    /// looked.
     func checkCrashOffer() async throws {
         try await until("Welcome, as Reqly first opens", seconds: 30) { WelcomeDialog.current != nil }
         let welcome = try present(WelcomeDialog.current, "Welcome didn't show")
@@ -340,13 +341,17 @@ extension SelfCheck {
         try require(tooltip == CrashOffer.showHelp, "Show in Files' tooltip is “\(tooltip)”")
         gtk_widget_activate(again.showButton)
         try await until("Show in Files to be noted") { Links.opened.last == crash.file.path }
+        // Enter, with the keyboard's focus where the offer put it, is Report on GitHub….
         let reportAgain = try present(
             button(saying: CrashOffer.report, under: again.alert), "the offer has no Report on GitHub…")
-        gtk_widget_activate(reportAgain)
-        try await until("Report on GitHub… to be noted, and the offer to close", seconds: 10) {
+        try require(
+            gtk_root_get_focus(cast(window.window)) == reportAgain,
+            "Report on GitHub… doesn't have the keyboard's focus once the offer shows again")
+        try FakeInput.press("Return", in: window.window)
+        try await until("Enter to have Report on GitHub… noted, and the offer to close", seconds: 10) {
             Links.opened.last == link && CrashOffer.current == nil
         }
-        note("Copy Details copied it, Show in Files and Report on GitHub… were noted, and the offer closed")
+        note("Copy Details copied it, Show in Files was noted, Enter had Report on GitHub… noted, and the offer closed")
 
         // The crash's files, renamed, and nothing else of its run.
         let folder = model.folders.crashReportsFolder
