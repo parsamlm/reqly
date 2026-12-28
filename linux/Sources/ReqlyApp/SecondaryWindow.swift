@@ -89,10 +89,19 @@ func showsDialog(_ window: Widget) -> Bool {
 
 /// Gives `widget` the keyboard shortcut `keys`, such as `<Control>w`, which runs `body` while the
 /// keyboard's focus is in it, or in its window for a window. `body` says whether it took the keys,
-/// or let them go on to the widgets under it.
+/// or let them go on to the widgets under it. With `inDialogsToo`, it runs before them, as the
+/// app's shortcuts do, and while the focus is in one of its menus, or in a dialog over it, which
+/// from libadwaita 1.7 on keeps the keys pressed in it from every shortcut outside it, the app's
+/// among them.
 @MainActor
-func addKeys(_ keys: String, to widget: Widget, _ body: @escaping @MainActor () -> Bool) {
+func addKeys(
+    _ keys: String, to widget: Widget, inDialogsToo: Bool = false, _ body: @escaping @MainActor () -> Bool
+) {
     let shortcuts = gtk_shortcut_controller_new()!
+    if inDialogsToo {
+        gtk_event_controller_set_propagation_phase(shortcuts, GTK_PHASE_CAPTURE)
+        gtk_event_controller_set_propagation_limit(shortcuts, GTK_LIMIT_NONE)
+    }
     let trigger = gtk_shortcut_trigger_parse_string(keys)
     let action = gtk_callback_action_new(runKeys, Box<@MainActor () -> Bool>(body).retained(), releaseContext)
     gtk_shortcut_controller_add_shortcut(cast(shortcuts), gtk_shortcut_new(trigger, action))

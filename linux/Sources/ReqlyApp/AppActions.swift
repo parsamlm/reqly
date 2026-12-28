@@ -15,9 +15,12 @@ extension App {
     /// open, and Show Live Traffic brings the live window to the front, once the menu has closed:
     /// see ``afterMenu(_:)`` and ``ActivationToken``. While a dialog shows, the shortcuts wait, as
     /// the windows' own do; Quit, Settings, Check for Updates…, About, Help and the three that
-    /// Settings › HTTPS has too don't, as before. Help and Report a Problem… open your browser: see
-    /// ``Links``.
+    /// Settings › HTTPS has too don't, as before, and their keys reach them over a dialog too: see
+    /// ``letKeysThroughDialogs(in:)``. Help and Report a Problem… open your browser: see ``Links``.
     func addActions() {
+        connect(application, "window-added") { [weak self] (arguments: Arguments) in
+            self?.letKeysThroughDialogs(in: cast(arguments.object(1)))
+        }
         add("new-request", accelerator: "<Control>n") { [weak self] in self?.forLive { $0.newRequest() } }
         add("open", accelerator: "<Control>o") { [weak self] in self?.inFront { $0.openFiles() } }
         add("show-live-traffic") { [weak self] in self?.afterMenu { self?.presentLive() } }
@@ -128,7 +131,39 @@ extension App {
         g_object_unref(raw(action))
         if let accelerator {
             withCStrings([accelerator]) { gtk_application_set_accels_for_action(cast(application), "app.\(name)", $0) }
+            if !waitsForDialogs {
+                Self.keysThroughDialogs.append((accelerator, name))
+            }
         }
+    }
+
+    /// The keys of the actions that don't wait for a dialog, and their names: F1's Help, Ctrl+,'s
+    /// Settings and Ctrl+Q's Quit.
+    private static var keysThroughDialogs: [(keys: String, action: String)] = []
+
+    /// Lets the keys of the actions that don't wait for a dialog reach them in `window`, one of
+    /// Reqly's, while a dialog shows over it too, as they do with libadwaita 1.5. From 1.7 on, a
+    /// dialog keeps the keys pressed in it, where the keyboard's focus is while it shows, from every
+    /// shortcut outside it, the app's among them, so F1 did nothing over About. GTK runs a window's
+    /// newest controller first, so these come before the app's shortcuts, which the window has from
+    /// the start. They take the keys only while a dialog shows, and only where the app's took them
+    /// with 1.5: in the window and its dialog, and not in a menu, which is a surface of its own.
+    /// Otherwise the app's run, as ever.
+    private func letKeysThroughDialogs(in window: Widget) {
+        for (keys, name) in Self.keysThroughDialogs {
+            addKeys(keys, to: window, inDialogsToo: true) { [weak self] in
+                guard let self, showsDialog(window), Self.focusIsOnSurface(of: window) else { return false }
+                g_action_group_activate_action(cast(application), name, nil)
+                return true
+            }
+        }
+    }
+
+    /// Whether the keyboard's focus in `window` is on the window's own surface, as in a dialog over
+    /// it, and not in a menu, or nowhere, when keys go to the window itself.
+    private static func focusIsOnSurface(of window: Widget) -> Bool {
+        guard let focus = gtk_root_get_focus(cast(window)) else { return true }
+        return raw(gtk_widget_get_native(focus)) == raw(window)
     }
 
     private func action(_ name: String) -> OpaquePointer? {

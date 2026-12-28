@@ -319,10 +319,12 @@ extension SelfCheck {
         note("behind About, the new actions did nothing")
     }
 
-    /// F1 opens Help, reqly.net's docs, which a test run only notes, from the window and with
-    /// About open over it, as Help doesn't wait for a dialog. About, not Settings, which Reqly
-    /// keeps: GTK complains as Settings opens again once screen readers have read Reqly's windows
-    /// while it was closed (``settingsOpenedAgain``), as earlier parts have them do.
+    /// F1 opens Help, reqly.net's docs, which a test run only notes, once, from the window and with
+    /// About open over it, as Help doesn't wait for a dialog: pressed with the keyboard's focus in
+    /// About, where yours is while it shows, and where libadwaita 1.7 and later keep the keys from
+    /// the app's shortcuts. About, not Settings, which Reqly keeps: GTK complains as Settings opens
+    /// again once screen readers have read Reqly's windows while it was closed
+    /// (``settingsOpenedAgain``), as earlier parts have them do.
     private func checkHelpKey(_ window: MainWindow) async throws {
         var count = Links.opened.count
         try FakeInput.press("F1", in: window.window)
@@ -331,6 +333,8 @@ extension SelfCheck {
         try await until("About to open") { window.about.map { gtk_widget_get_mapped($0) != 0 } ?? false }
         // libadwaita 1.5 doesn't close a dialog that's still opening.
         await settle()
+        try require(Links.opened.count == count + 1, "F1 opened Help \(Links.opened.count - count) times")
+        try await until("the keyboard's focus in About") { window.about.map { hasFocus(inside: $0) } ?? false }
         count = Links.opened.count
         try FakeInput.press("F1", in: window.window)
         try await until("F1 to open Help over About") {
@@ -339,7 +343,8 @@ extension SelfCheck {
         adw_dialog_close(cast(try present(window.about, "About closed")))
         try await until("About to close") { window.about == nil }
         await settle()
-        note("F1 opened Help, \(Links.help), from the window and over About")
+        try require(Links.opened.count == count + 1, "F1 over About opened Help \(Links.opened.count - count) times")
+        note("F1 opened Help, \(Links.help), once from the window and once over About, with the keyboard's focus in it")
     }
 
     /// Shift+Ctrl+D, GTK's own key for its Inspector too, runs Devices: GTK asks nothing about
