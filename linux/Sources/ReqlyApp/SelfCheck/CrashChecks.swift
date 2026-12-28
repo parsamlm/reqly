@@ -27,15 +27,16 @@ extension SelfCheck {
     /// Each of `--smoke-crash`'s kinds, in a copy of Reqly of its own, with Swift's backtracer set
     /// as the launcher sets it: each must end Reqly with a signal, and leave Swift's report in its
     /// Crashes folder, whose first image is this program and whose crashed thread names the kind's
-    /// function, within the time the plan expects; and the run's file, with the run's standard
-    /// error. Each report's frames are counted, and where its stack ends is noted, to see whether a
-    /// system cuts stacks short, and each crash's files are kept with the pictures. Then a copy
-    /// started on the last crash's folder offers to report it: see ``checkCrashOffer()``; and one
-    /// with only the first crash's report, newer than when it last looked: see
-    /// ``checkOfferAlone(after:)``. Then GLib's crash with the journal as the standard error: see
-    /// ``checkJournal(backtracer:)``. Then the launcher: once with `XDG_STATE_HOME` set, where the
-    /// crash's report must go in the folder Reqly reads, and once as plain `reqly`, from a folder
-    /// whose own `swift-backtrace` must not run.
+    /// function, but for GLib's crash where GLib keeps no frame pointers, whose report stops in
+    /// GLib (see ``stopsInGLib(_:)``), within the time the plan expects; and the run's file, with
+    /// the run's standard error. Each report's frames are counted, and where its stack ends is
+    /// noted, to see whether a system cuts stacks short, and each crash's files are kept with the
+    /// pictures. Then a copy started on the last crash's folder offers to report it: see
+    /// ``checkCrashOffer()``; and one with only the first crash's report, newer than when it last
+    /// looked: see ``checkOfferAlone(after:)``. Then GLib's crash with the journal as the standard
+    /// error: see ``checkJournal(backtracer:)``. Then the launcher: once with `XDG_STATE_HOME` set,
+    /// where the crash's report must go in the folder Reqly reads, and once as plain `reqly`, from
+    /// a folder whose own `swift-backtrace` must not run.
     func checkCrashes() async throws {
         let program = ProxyGuard.currentExecutable
         let beside = URL(filePath: program).deletingLastPathComponent().appending(path: "swift-backtrace").path
@@ -131,7 +132,8 @@ extension SelfCheck {
                 lines.contains { $0.contains("Gtk-CRITICAL **") }, "\(name): the run's file has no GTK critical")
         }
 
-        // Swift's report, which names the kind's function, from the program's own image.
+        // Swift's report, from the program's own image, which names the kind's function, or for
+        // GLib's, stops in GLib where GLib keeps no frame pointers.
         let data = try Data(contentsOf: report)
         let read = try JSONDecoder().decode(SwiftReport.self, from: data)
         let image = read.images?.first?.path ?? "none"
@@ -140,10 +142,15 @@ extension SelfCheck {
             read.threads?.first { $0.crashed == true }, "\(name): the report has no crashed thread")
         let frames = thread.frames ?? []
         let function = "smokeCrash" + Self.functionName(kind)
-        let named = try present(
-            frames.firstIndex { ($0.description ?? "").hasPrefix(function) },
+        let named = frames.firstIndex { ($0.description ?? "").hasPrefix(function) }
+        try require(
+            named != nil || (kind == .glib && Self.stopsInGLib(read)),
             "\(name): the crashed thread's \(frames.count) frames don't name \(function): "
                 + frames.prefix(8).map { "\($0.image ?? "?") \($0.description ?? "?")" }.joined(separator: " | "))
+        let place =
+            named.map { "\(function) at frame \($0)" }
+            ?? "all GLib's, where Swift's backtracer stops, as GLib keeps no frame pointers here, so they name "
+            + "neither \(function) nor any of Reqly's functions"
         // From the crash, as the run noted it, to the program's end.
         let crashedAt = lines.first { $0.contains("crashing on purpose") }.flatMap {
             $0.components(separatedBy: " at ").last.flatMap {
@@ -155,7 +162,7 @@ extension SelfCheck {
         note(
             "\(name): \(reportName), \(format(took)) s from the crash to the end (Swift's backtracer "
                 + "\(format(read.backtraceTime)) s), \(frames.count) frames on thread “\(thread.name ?? "?")”, "
-                + "\(function) at frame \(named), down to \(bottom); \(String(format: "%.1f", seconds)) s in all")
+                + "\(place), down to \(bottom); \(String(format: "%.1f", seconds)) s in all")
         // A crash with no time would pass however long the report took.
         let measured = try present(
             took, "\(name): the run's file has no “crashing on purpose, … at <time>” to time Swift's report from")
@@ -182,6 +189,38 @@ extension SelfCheck {
         case .idle: "InIdle"
         case .event: "InEvent"
         case .glib: "InGLib"
+        }
+    }
+
+    /// Whether `report`, Swift's of GLib's crash, stops in GLib, as it does on x86-64 where GLib
+    /// keeps no frame pointers, as Debian 13 builds it: the report is x86-64's, every frame of its
+    /// crashed thread is GLib's, and this process's GLib keeps none. GLib 2.84 stops Reqly with a
+    /// breakpoint in g_logv, which keeps values of its own in %rbp, where a frame pointer would be,
+    /// and on Linux, Swift 6.4.1's backtracer follows frame pointers alone, whatever its unwind
+    /// setting says, so it stops at g_logv's frame. A user's report of such a crash then says where
+    /// in GLib it stopped, and its log lines what GLib said, but not which of Reqly's functions
+    /// called GLib. Ubuntu's GLib keeps frame pointers, since 24.04, and on arm64 the backtracer
+    /// gets past GLib to Reqly's frames.
+    private static func stopsInGLib(_ report: SwiftReport) -> Bool {
+        let frames = report.threads?.first { $0.crashed == true }?.frames ?? []
+        return report.architecture == "x86_64" && !frames.isEmpty
+            && frames.allSatisfy { $0.image?.hasPrefix("libglib-2.0.so.") == true } && glibKeepsNoFramePointers
+    }
+
+    /// Whether the GLib this process has keeps no frame pointers, on x86-64: whether none of
+    /// g_malloc, g_log and g_logv, which GLib's error goes through, has `mov %rsp,%rbp`, 48 89 e5,
+    /// which sets one, in its first 24 bytes. Ubuntu's have it by their 13th byte, after
+    /// `push %rbp`; Debian 13's don't.
+    private static var glibKeepsNoFramePointers: Bool {
+        guard let process = dlopen(nil, RTLD_NOW) else { return false }
+        defer { dlclose(process) }
+        let setsFramePointer: [UInt8] = [0x48, 0x89, 0xe5]
+        return ["g_malloc", "g_log", "g_logv"].allSatisfy { name in
+            guard let start = dlsym(process, name) else { return false }
+            let bytes = Array(UnsafeRawBufferPointer(start: start, count: 24))
+            return !(0...(bytes.count - setsFramePointer.count)).contains {
+                bytes[$0..<$0 + setsFramePointer.count].elementsEqual(setsFramePointer)
+            }
         }
     }
 
@@ -270,9 +309,10 @@ extension SelfCheck {
     /// buttons, in the Mac's and Windows' order, Report on GitHub… the default, with the keyboard's
     /// focus, and Don't Report what Escape does; what the issue says, which you can select, from its
     /// top, with nothing selected, wrapped in its box, which screen readers call Crash details, and
-    /// which has the crash's log lines and the kind's function, and no Reqly note or home folder;
-    /// its link, under 7,500 bytes, strictly encoded. Escape closes it, opening nothing, with the
-    /// window's focus on a widget that shows. Shown again from no focus, screen readers hear
+    /// which has the crash's log lines and the kind's function, or GLib's frame where the report
+    /// stops in GLib (see ``stopsInGLib(_:)``), and no Reqly note or home folder; its link, under
+    /// 7,500 bytes, strictly encoded. Escape closes it, opening nothing, with the window's focus on
+    /// a widget that shows. Shown again from no focus, screen readers hear
     /// Report on GitHub… take it; Copy Details copies it, Show in Files, and then Enter, which is
     /// Report on GitHub…, both of which a test run only notes, close it, with the focus again on a
     /// widget that shows. Welcome, shown again from the menu and closed, doesn't offer it again.
@@ -383,8 +423,19 @@ extension SelfCheck {
         }
         try require(
             crash.title == "Crash: GLib error in Reqly \(App.version)", "the issue's title is “\(crash.title)”")
-        for expected in ["smokeCrashInGLib", "Gtk-CRITICAL **", "GLib-ERROR **", "- Reqly \(App.version), build "] {
+        // The kind's function, or GLib's frame, where the report stops in GLib.
+        let swiftReport = (try? Data(contentsOf: crash.file)).flatMap {
+            try? JSONDecoder().decode(SwiftReport.self, from: $0)
+        }
+        let inGLib = swiftReport.map(Self.stopsInGLib) ?? false
+        let frame = inGLib ? "  libglib-2.0.so." : "smokeCrashInGLib"
+        for expected in [frame, "Gtk-CRITICAL **", "GLib-ERROR **", "- Reqly \(App.version), build "] {
             try require(crash.body.contains(expected), "the issue doesn't have “\(expected)”")
+        }
+        if inGLib {
+            note(
+                "its \(crash.frames) frames are all GLib's, where Swift's backtracer stopped, as GLib keeps no frame "
+                    + "pointers here, so they name neither smokeCrashInGLib nor any of Reqly's functions")
         }
         let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
         try require(!crash.body.contains("Reqly: ") && !crash.body.contains(home), "the issue has a note or \(home)")
@@ -702,6 +753,8 @@ private struct SwiftReport: Decodable {
     var threads: [Thread]?
     var images: [Image]?
     var backtraceTime: Double?
+    /// The crashed program's, such as x86_64 or arm64.
+    var architecture: String?
 
     struct Thread: Decodable {
         var name: String?

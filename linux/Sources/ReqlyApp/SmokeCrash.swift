@@ -119,7 +119,8 @@ func smokeCrashInGLib() -> Never {
 }
 
 /// g_malloc keeps no frame record of its own, so Swift's backtracer, which follows them, misses
-/// the function that calls it: this one, and not ``smokeCrashInGLib()``.
+/// the function that calls it: this one, and not ``smokeCrashInGLib()``. Where GLib keeps no frame
+/// pointers at all, on x86-64 as Debian 13 builds it, the report has GLib's frame alone.
 @inline(never)
 private func askGLibForTooMuchMemory() -> Never {
     _ = g_malloc(gsize.max)
