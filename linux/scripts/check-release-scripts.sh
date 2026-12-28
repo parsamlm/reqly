@@ -7,8 +7,8 @@
 #   for a tag, a tag whose commit isn't on main and a published release whose prerelease flag isn't
 #   its tag's among them, and every pass, a release's and a beta's, with what it says, the releases
 #   it's installed over, and its warnings when the subkey ends within a year, to add the next one or
-#   to switch to it, and the day linux-apt.yml stops signing with it, and a run by hand's, with the
-#   throwaway key and with Reqly's;
+#   to switch to it, and the day linux-apt.yml stops signing with it, with a switch only when the
+#   subkey ends before its main key, and a run by hand's, with the throwaway key and with Reqly's;
 # - release-draft.sh, with a stand-in for gh that keeps what it's asked: the files it checks, the
 #   keyring its packages carry against the release before's, that the tag still names the run's
 #   commit, the release it drafts, and what it refuses;
@@ -160,6 +160,8 @@ newKey half-year '' never 200d >/dev/null
 newKey half-year-later '' never 200d never >/dev/null
 newKey twenty-later '' never 20d never >/dev/null
 newKey main-year '' 200d never >/dev/null
+newKey main-month '' 20d never >/dev/null
+newKey main-month-later '' 20d 2y never >/dev/null
 mapfile -t encrypt < <(newKey encrypt '' never)
 gpg --homedir "$work/keys/encrypt" --batch --pinentry-mode loopback --passphrase '' --quick-add-key "${encrypt[0]}" \
     cv25519 encr never 2>/dev/null
@@ -382,6 +384,21 @@ APT_SIGNING_FINGERPRINT=${keys[1]} passes "keyring fortnight" version tag linux-
 grep -qF "Publish this release before then, so it's signed with the subkey computers trust now." <<<"$told" ||
     bad "keyring fortnight: it didn't say to publish the release before linux-apt.yml stops: $told"
 ! grep -qiF 'switch to the next subkey' <<<"$told" || bad "keyring fortnight: it said to switch to a subkey: $told"
+# When the main key ends first, every subkey ends with it, so it says to extend the main key's end,
+# and never to switch: not with a signing subkey that never ends and no other, nor with one that
+# ends after the main key and a later one beside it.
+for name in main-month main-month-later; do
+    keyring "$name"
+    mapfile -t keys < <(fingerprints "$committed")
+    APT_SIGNING_FINGERPRINT=${keys[1]} passes "keyring $name" version tag linux-v1.0.0 --releases "$lists/mac.json"
+    for text in "the main key ends on $(date -u -d '+20 days' +%F), and the subkey ${keys[1]} with it, so" \
+        "linux-apt.yml stops signing with it from $(date -u -d '+6 days' +%F), 14 days before." \
+        "Publish this release before then, so it's signed with the subkey computers trust now." \
+        "Switching to another subkey can't help, as every subkey ends with the main key: extend the main key's end"; do
+        grep -qF -- "$text" <<<"$told" || bad "keyring $name: it didn't say: $text. It said: $told"
+    done
+    ! grep -qiF 'switch to the next subkey' <<<"$told" || bad "keyring $name: it said to switch to a subkey: $told"
+done
 keyring half-year-later
 mapfile -t keys < <(fingerprints "$committed")
 APT_SIGNING_FINGERPRINT=${keys[1]} passes "keyring half-year-later" version tag linux-v1.0.0 \
@@ -389,7 +406,8 @@ APT_SIGNING_FINGERPRINT=${keys[1]} passes "keyring half-year-later" version tag 
 ! grep -qF 'stops signing with it' <<<"$told" || bad "keyring half-year-later: it said $told"
 ok "a subkey that ends in 20 days, with one that ends later: a warning that names the later one, to switch to it," \
     "and the day linux-apt.yml stops signing with the one that ends, which it doesn't say 200 days ahead, and to" \
-    "switch first only once a published release carries the later one, which it doesn't say with none"
+    "switch first only once a published release carries the later one, which it doesn't say with none, nor when" \
+    "the main key ends first, in 20 days, where it says to extend the main key's end"
 
 # --- release-version.sh: what a tag stops on --------------------------------------------------------
 

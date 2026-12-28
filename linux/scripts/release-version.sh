@@ -35,7 +35,9 @@
 #   carries that keyring, and otherwise to switch the secrets and the variable to that one, as
 #   apt.reqly.net is still signed with the subkey that ends. Within 30 days, it also says the day
 #   linux-apt.yml stops signing with it, 14 days before its end, which this release must be
-#   published before.
+#   published before; when the subkey ends before its main key, to switch to a later subkey first
+#   only if a published release carries it; and when the main key ends first, to extend its end,
+#   as every subkey ends with it.
 # rehearsal is for a run by hand, numbered <run>, which builds and checks, and drafts nothing. It
 # makes the same checks, for linux-v<App.version>, and says, as warnings, what a tag would stop on,
 # but stops only when App.version doesn't start with a version's three numbers, such as 1.0.0 in
@@ -261,7 +263,7 @@ else
         # still signed with this subkey, and Ubuntu's apt refuses what it signed once it ends.
         now=$(date +%s)
         year=$((now + 365 * 86400))
-        later=$(awk -v ends="$ends" '$1 == "sub" && $3 ~ /s/ && $5 !~ /[reid]/ &&
+        later=$(awk -v fpr="$fingerprint" -v ends="$ends" '$1 == "sub" && $2 != fpr && $3 ~ /s/ && $5 !~ /[reid]/ &&
             ($4 == "never" || (ends != "never" && $4 + 0 > ends + 0)) { printf "%s%s", (n++ ? " " : ""), $2 }' \
             <<<"$keys")
         if [[ $mainEnds != never && $mainEnds -lt $year ]]; then
@@ -281,20 +283,31 @@ else
         fi
         # linux-apt.yml stops signing with it 14 days before it ends, or its main key does, and this
         # release is published only once its run is done and you've read its draft. Switching to a
-        # later subkey first is right only when a published release carries it already: computers
-        # that have only this subkey can't read what the later one signs, so they'd never get this
-        # release, which brings it to them.
-        first=$ends
-        [[ $mainEnds == never || ($first != never && $first -le $mainEnds) ]] || first=$mainEnds
+        # later subkey first is right only when this subkey ends before its main key, and a
+        # published release carries the later one already: computers that have only this subkey
+        # can't read what the later one signs, so they'd never get this release, which brings it to
+        # them. When the main key ends first, or with it, every subkey ends then too, so no switch
+        # helps: only a keyring with the main key's end extended does.
+        first=$mainEnds subkeyFirst=false
+        if [[ $ends != never && ($mainEnds == never || $ends -lt $mainEnds) ]]; then
+            first=$ends subkeyFirst=true
+        fi
         if [[ $first != never ]] && ((first - now < 30 * 86400)); then
-            next=
-            if [[ -n $later ]]; then
-                next=" Switch to the next subkey first only if a published release, not only a beta, carries it"
-                next+=" already, as private/releasing.md's calendar says."
+            if $subkeyFirst; then
+                whose="the subkey $fingerprint ends on $(date -u -d "@$first" +%F)"
+                next=
+                if [[ -n $later ]]; then
+                    next=" Switch to the next subkey first only if a published release, not only a beta, carries"
+                    next+=" it already, as private/releasing.md's calendar says."
+                fi
+            else
+                whose="the main key ends on $(date -u -d "@$first" +%F), and the subkey $fingerprint with it"
+                next=" Switching to another subkey can't help, as every subkey ends with the main key: extend the"
+                next+=" main key's end, and ship the keyring in a release."
             fi
-            warn "In $keyringPath, the subkey $fingerprint, or its main key, ends on $(date -u -d "@$first" +%F)," \
-                "so linux-apt.yml stops signing with it from $(date -u -d "@$((first - 14 * 86400))" +%F), 14 days" \
-                "before. Publish this release before then, so it's signed with the subkey computers trust now.$next"
+            warn "In $keyringPath, $whose, so linux-apt.yml stops signing with it from" \
+                "$(date -u -d "@$((first - 14 * 86400))" +%F), 14 days before. Publish this release before then," \
+                "so it's signed with the subkey computers trust now.$next"
         fi
     fi
 fi
