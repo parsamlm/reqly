@@ -328,7 +328,7 @@ jobs:
       # symbolicate.sh, which reads a release's crash reports with its debug information, with the
       # package's: Swift's report and the issue's text, made here for this build, must give a
       # function's line, and reports made to do harm, as one attached to an issue may come from
-      # anyone, must run nothing and look in no other folder.
+      # anyone, must run nothing, look in no other folder, and show none of a terminal's controls.
       - name: Check symbolicate.sh
         run: bash linux/scripts/check-symbolicate.sh linux/.build/package/reqly_*.debug
 

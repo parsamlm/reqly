@@ -15,8 +15,9 @@
 # build ID is used, so it's the same build's. For a build of your own, give its program, which
 # has its debug information. It needs Swift's toolchain, for its llvm-symbolizer and
 # swift-demangle, readelf, and python3 for a JSON report. A report attached to an issue may come
-# from anyone, so what it says is only ever read, never run, and its version names a folder only
-# in Reqly's form: linux/scripts/check-symbolicate.sh checks that, as CI does.
+# from anyone, so what it says is only ever read, never run, it's shown without the characters a
+# terminal would act on, and its version names a folder only in Reqly's form:
+# linux/scripts/check-symbolicate.sh checks that, as CI does.
 set -euo pipefail
 
 fail() {
@@ -43,6 +44,8 @@ if [[ $(head -c 1 "$report") == "{" ]]; then
     frames=$(python3 -I - "$report" <<'EOF'
 import json, re, sys
 
+# What a terminal would act on, as an escape sequence starts with one: the C0 and C1 controls.
+control = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 report = json.load(open(sys.argv[1], encoding="utf-8"))
 images = report.get("images") or []
 build = str((images[0].get("buildId") if images else None) or "")
@@ -61,9 +64,9 @@ for number, frame in enumerate((thread or {}).get("frames") or []):
     said = str(frame.get("description") or "")
     said = "" if said == "<unknown>" else said
     # A report may come from anyone, so its words stay in their fields: an image's name in one
-    # word, and what it said on the rest of the line.
-    shown = re.sub(r"\s", "?", image)
-    said = " ".join(said.split())
+    # word, and what it said on the rest of the line, with a ? for each control left in either.
+    shown = control.sub("?", re.sub(r"\s", "?", image))
+    said = control.sub("?", " ".join(said.split()))
     if image in bases and address >= bases[image]:
         print(number, shown, hex(address - bases[image]), kind, said)
     else:
@@ -76,20 +79,28 @@ EOF
     [[ ! -f $beside ]] || version=$(sed -n '1s/^Reqly \([^ ]*\)$/\1/p' "$beside")
 else
     # The issue: "- Reqly 1.0.0, build <ID>", then the crashed thread's frames, in a block, such as
-    # "3  reqly  +0xf1e7ac  smokeCrashInGLib() + 43" or "7  reqly  +0x1c7868  [async]  …".
+    # "3  reqly  +0xf1e7ac  smokeCrashInGLib() + 43" or "7  reqly  +0x1c7868  [async]  …". Its lines
+    # may end in a carriage return, as text from a browser's form does. An image's name and what a
+    # frame said have a ? for each control, a byte at a time, as the C locale reads them: the C0
+    # controls, and the C1 controls as UTF-8 has them.
     version=$(sed -n 's/^- Reqly \([^ ,]*\).*/\1/p' "$report" | head -n 1)
     build=$(sed -n 's/^- Reqly [^ ,]*, build \([0-9a-f]*\).*/\1/p' "$report" | head -n 1)
-    frames=$(awk '
+    frames=$(LC_ALL=C awk '
+        function shown(text) {
+            gsub(/[\001-\037\177]|\302[\200-\237]/, "?", text)
+            return text
+        }
+        { sub(/\r$/, "") }
         /^Thread [0-9]+.* crashed:/ { thread = 1; next }
         thread && /^```/ { if (++fences == 2) exit; next }
         thread && fences == 1 && $1 ~ /^[0-9]+$/ && $3 ~ /^\+0x[0-9a-f]+$/ {
             kind = $1 == 0 ? "pc" : ($4 == "[async]" ? "async" : "ret")
             said = $0
             sub(/^[0-9]+  [^ ]+  \+0x[0-9a-f]+(  \[async\])?(  )?/, "", said)
-            print $1, $2, substr($3, 2), kind, said
+            print $1, shown($2), substr($3, 2), kind, shown(said)
         }
         thread && fences == 1 && $1 ~ /^[0-9]+$/ && $3 ~ /^0x[0-9a-f]+$/ {
-            print $1, $2, "-", ($1 == 0 ? "pc" : "ret"), $3
+            print $1, shown($2), "-", ($1 == 0 ? "pc" : "ret"), $3
         }
     ' "$report")
 fi

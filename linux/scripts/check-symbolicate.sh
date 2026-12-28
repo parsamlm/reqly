@@ -4,10 +4,12 @@
 # it. Its reports are made here for that build, with a frame at the start of smokeCrashInCore():
 # Swift's JSON, as Reqly keeps it, with the version in the .txt beside it, and the issue's text,
 # each of which must give that function and its line, by the .debug file given or by its version's
-# folder in a copy of symbolicate.sh's checkout. Then reports made to do harm, as a report attached
-# to an issue may come from anyone: an image whose name holds a command, a description and a build
-# ID with a line break and a frame after it, and versions that climb out of the symbols' folder,
-# which must run nothing, add no frame, and look only in the folders of Reqly's versions.
+# folder in a copy of symbolicate.sh's checkout, and the issue's text with a carriage return at the
+# end of each line, as a browser's form sends it, which must give the same. Then reports made to do
+# harm, as a report attached to an issue may come from anyone: an image whose name holds a command,
+# a description and a build ID with a line break and a frame after it, versions that climb out of
+# the symbols' folder, and escape sequences in images' names and descriptions, which must run
+# nothing, add no frame, look only in the folders of Reqly's versions, and show no control.
 #   linux/scripts/check-symbolicate.sh <.debug file, or program>
 # It needs what symbolicate.sh does: Swift's toolchain, for llvm-symbolizer and swift-demangle,
 # readelf and python3.
@@ -60,14 +62,15 @@ kept=$tree/linux/.build/symbols/1.0.0/reqly_1.0.0-1_arm64.debug
 ln -s "$debug" "$kept"
 ln -s "$debug" "$work/elsewhere/reqly.debug"
 ran=$work/ran
-# Runs symbolicate.sh, which must pass, give this header, then the frames, and run nothing.
+# Runs symbolicate.sh, which must pass, give this header, then the frames, and run nothing. What it
+# says is shown with cat -v when it's wrong, as it may hold a report's controls.
 gives() {
     local what=$1 header=$2 frames=$3 said
     shift 3
-    said=$(bash "$tree/linux/scripts/symbolicate.sh" "$@" 2>&1) || fail "$what: it failed: $said"
+    said=$(bash "$tree/linux/scripts/symbolicate.sh" "$@" 2>&1) || fail "$what: it failed: $(cat -v <<<"$said")"
     [[ ! -e $ran ]] || fail "$what: it ran the command the report has."
     [[ $said == "$header"$'\n'"$frames" ]] ||
-        fail "$what: it said"$'\n'"$said"$'\n'"rather than"$'\n'"$header"$'\n'"$frames"
+        fail "$what: it said"$'\n'"$(cat -v <<<"$said")"$'\n'"rather than"$'\n'"$header"$'\n'"$frames"
 }
 
 # Swift's report, as Reqly keeps it, with the frames given, as JSON, and the build ID given.
@@ -123,6 +126,9 @@ EOF
 issue 1.0.0 >"$work/issue.txt"
 gives "the issue" "Reqly 1.0.0, build $build, with $kept" "$expected" "$work/issue.txt"
 ok "the issue's text gives smokeCrashInCore() at SmokeCrash.swift:$line, by its version"
+sed $'s/$/\r/' "$work/issue.txt" >"$work/issue-crlf.txt"
+gives "the issue, with carriage returns" "Reqly 1.0.0, build $build, with $kept" "$expected" "$work/issue-crlf.txt"
+ok "the issue's text with a carriage return at the end of each line gives the same"
 
 # --- What it never does ---------------------------------------------------------------------------
 
@@ -165,5 +171,41 @@ gives "a version that climbs, beside Swift's report" "build $build, with $kept" 
 issue "$climb" >"$work/harmful/issue.txt"
 gives "a version that climbs, in the issue" "build $build, with $kept" "$expected" "$work/harmful/issue.txt"
 ok "a version that climbs out of the symbols' folder, beside Swift's report or in the issue, counts as none"
+
+# Escape sequences a terminal would act on, such as one that sets the window's title and one that
+# clears the screen, in what a frame says and in the names of an image with a base and one without,
+# in Swift's report and in the issue: each control comes out as a ?, ESC, BEL, and CSI, the C1
+# control, which UTF-8 has in two bytes.
+escapes=$'\e]0;title\a\e[2J\xc2\x9b2J'
+shown='?]0;title??[2J?2J'
+python3 -I - "$escapes" "$address" >"$work/escapes.json" <<'EOF'
+import json, sys
+
+escapes, address = sys.argv[1], int(sys.argv[2], 16)
+print(json.dumps([
+    {"kind": "programCounter", "address": hex(address), "image": "reqly", "description": "smokeCrashInCore() + 0"},
+    {"kind": "returnAddress", "address": "0xffff80029d8c", "image": "libc.so.6",
+     "description": "__libc_start_main + 140" + escapes},
+    {"kind": "returnAddress", "address": "0xaaaab0001000", "image": "lib" + escapes + "1.so",
+     "description": "x" + escapes, "based": True},
+    {"kind": "returnAddress", "address": "0xffff90001000", "image": "lib" + escapes + "2.so",
+     "description": "x" + escapes},
+]))
+EOF
+report "$work/harmful/Crash-3.json" "$build" "$(<"$work/escapes.json")"
+both="0  reqly  smokeCrashInCore() at SmokeCrash.swift:$line
+1  libc.so.6  +0x29d8c  __libc_start_main + 140$shown
+2  lib${shown}1.so  +0x1000  x$shown"
+gives "escape sequences, in Swift's report" "build $build, with $debug" "$both
+3  lib${shown}2.so  0xffff90001000 x$shown" "$work/harmful/Crash-3.json" "$debug"
+{
+    issue 1.0.0 | sed '/^1  /,$d'
+    printf '%s\n' "1  libc.so.6  +0x29d8c  __libc_start_main + 140$escapes" \
+        "2  lib${escapes}1.so  +0x1000  x$escapes" "3  lib${escapes}2.so  0xffff90001000" '```'
+} >"$work/harmful/escapes.txt"
+gives "escape sequences, in the issue" "Reqly 1.0.0, build $build, with $kept" "$both
+3  lib${shown}2.so  0xffff90001000" "$work/harmful/escapes.txt"
+ok "escape sequences in what a frame says and in images' names, in Swift's report and in the issue, show no" \
+    "control"
 
 echo "check-symbolicate.sh: $checks checks passed."
