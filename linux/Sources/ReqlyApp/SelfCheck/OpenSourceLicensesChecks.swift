@@ -12,11 +12,12 @@ extension SelfCheck {
     /// your system, with a row for each library and its license, each title as it is, not markup.
     /// Each package's row has an arrow, and opens its page, whose text is its notices in full, each
     /// title in bold, which you can't change, and which has the keyboard's focus, with the caret at
-    /// its start. Its link's words line up with the line above, and it opens as Reqly's others do.
-    /// From libadwaita 1.9, its search finds a package, which the keyboard opens; before, it has
-    /// none, and the list has the focus as it opens. From the keyboard, Escape goes back to the
-    /// package's row, then closes it, About's row having the focus again, and so does Ctrl+W.
-    /// Screen readers hear each row, and a page's text. Notes how long each page took to show.
+    /// its start. Its link's words line up with the line above, and it opens as Reqly's others do,
+    /// and only so. From libadwaita 1.9, its search finds a package, which the keyboard opens;
+    /// before, it has none, and the list has the focus as it opens. From the keyboard, Escape goes
+    /// back to the package's row, then closes it, About's row having the focus again, and so does
+    /// Ctrl+W. Screen readers hear each row, and a page's text. Notes how long each page took to
+    /// show.
     func checkOpenSourceLicenses(in window: MainWindow, about: Widget) async throws {
         let program = ProxyGuard.currentExecutable
         let installed = program.hasPrefix(Icons.installedFolder)
@@ -164,12 +165,16 @@ extension SelfCheck {
         try require(link == page.package.shortURL, "\(biggest.0.name)'s link says “\(link)”, not its address")
         let indent = try present(indent(of: page), "\(biggest.0.name)'s link or the line above it isn't placed")
         try require(abs(indent) <= 1, "\(biggest.0.name)'s link starts \(indent) pixels after the line above it")
+        let passed = linksPassedOn(by: page.link)
         let before = Links.opened.count
         gtk_widget_activate(page.link)
         try await until("its link to be noted") { Links.opened.count > before }
         let noted = Array(Links.opened.dropFirst(before))
         try require(noted == [page.package.url], "\(biggest.0.name)'s link opened \(noted)")
-        note("its link: “\(link)”, in line with its version's, which opens \(page.package.url) as Reqly's links do")
+        try require(passed.links.isEmpty, "\(biggest.0.name)'s link goes on to GTK, which would open it too")
+        note(
+            "its link: “\(link)”, in line with its version's, which opens \(page.package.url) as Reqly's links do, "
+                + "and only so")
 
         try FakeInput.press("Escape", in: window.window)
         try await until("Escape to go back to the list") {
@@ -343,6 +348,27 @@ extension SelfCheck {
             tooltip == nil && gtk_widget_get_has_tooltip(row) == 0,
             "About's Open-Source Licenses has a tooltip, “\(tooltip ?? "")”")
     }
+}
+
+extension SelfCheck {
+    /// A handler of `widget`'s activate-link, About's or a link button's, after Reqly's, which runs
+    /// only if Reqly's let the link go on to libadwaita or GTK, whose own handler would open it
+    /// too: it notes the link, and stops it there, so a test run still opens nothing.
+    func linksPassedOn(by widget: Widget) -> PassedLinks {
+        let passed = PassedLinks()
+        connect(widget, "activate-link") { (arguments: Arguments) in
+            let link = arguments.count > 1 ? arguments.string(1) : string(gtk_link_button_get_uri(cast(widget)))
+            passed.links.append(link ?? "")
+            arguments.returns(true)
+        }
+        return passed
+    }
+}
+
+/// The links Reqly's handlers let go on, which libadwaita or GTK would open.
+@MainActor
+final class PassedLinks {
+    var links: [String] = []
 }
 
 /// Whether a window's next frame is drawn.
