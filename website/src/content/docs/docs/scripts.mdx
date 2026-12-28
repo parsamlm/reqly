@@ -125,9 +125,13 @@ In `onResponse`, `request` is the request as it went to the server. Changing it 
 
 | Property | What it is |
 |---|---|
-| `status` | The status code, such as `200`. |
+| `status` | The status code, such as `200`. One below 200 can't end a response, so the response keeps its own. A 205 a script gives goes without a body. A server's own keeps the body it has: the server's, or one the script gives it. |
 | `reason` | The reason phrase, such as `"OK"`. A new status gets its standard reason. |
 | `headers`, `body`, `json` | As for the request. |
+
+:::note
+A status below 200 is left out, and a 205 a script gives goes without a body, from the versions after Reqly 1.0.1 for Mac and Reqly for Windows 1.0.0-beta.2, and in Reqly for Linux.
+:::
 
 ### headers
 
@@ -140,7 +144,11 @@ Headers work as in the Fetch API, and their names match in any case:
 
 ### respond(status, body, headers)
 
-Makes a response to return from `onRequest`. The body is text, so turn objects into text first, with `JSON.stringify`.
+Makes a response to return from `onRequest`. The body is text, so turn objects into text first, with `JSON.stringify`. A status below 200 can't end a response, so Reqly answers with 200. A 205 goes without a body.
+
+:::note
+Reqly answers with 200 for a status below 200, and without a body for a 205, from the versions after Reqly 1.0.1 for Mac and Reqly for Windows 1.0.0-beta.2, and in Reqly for Linux.
+:::
 
 ### shared
 

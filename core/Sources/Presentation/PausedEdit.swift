@@ -3,7 +3,7 @@ import Foundation
 import ReqlyModel
 
 /// A request or a response held at a breakpoint, as the editor shows it, and the message to go
-/// on with once you've edited it. The Mac's paused editor and the Windows app's work the same.
+/// on with once you've edited it. The paused editors of all three apps use it.
 public struct PausedEdit: Sendable {
     public struct Header: Hashable, Sendable {
         public var name: String
@@ -81,7 +81,7 @@ public struct PausedEdit: Sendable {
         public var message: String {
             switch self {
             case .url: "Enter a URL that starts with http:// or https://."
-            case .status: "Enter a status from 100 to 599."
+            case .status: RuleDraft.statusProblem
             }
         }
     }
@@ -129,7 +129,7 @@ public struct PausedEdit: Sendable {
             edited.headers = fields
             return .request(edited, body: editedBody)
         case .response(let response, _):
-            guard let code = Int(status.trimmingCharacters(in: .whitespaces)), (100...599).contains(code) else {
+            guard let code = Int(status.trimmingCharacters(in: .whitespaces)), RuleDraft.statuses.contains(code) else {
                 throw .status
             }
             var edited = response
