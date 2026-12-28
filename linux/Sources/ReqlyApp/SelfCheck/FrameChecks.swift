@@ -321,8 +321,8 @@ extension SelfCheck {
 
     /// F1 opens Help, reqly.net's docs, which a test run only notes, from the window and with
     /// About open over it, as Help doesn't wait for a dialog. About, not Settings, which Reqly
-    /// keeps: GTK 4.14 complains as Settings opens again after screen readers read Reqly's windows
-    /// (``settingsOpenedAgain``), as earlier parts had them do.
+    /// keeps: GTK complains as Settings opens again once screen readers have read Reqly's windows
+    /// while it was closed (``settingsOpenedAgain``), as earlier parts have them do.
     private func checkHelpKey(_ window: MainWindow) async throws {
         var count = Links.opened.count
         try FakeInput.press("F1", in: window.window)
