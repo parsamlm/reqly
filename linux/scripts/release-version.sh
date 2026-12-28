@@ -280,13 +280,21 @@ else
                 "private/releasing.md's calendar says: Ubuntu's apt refuses what the subkey signed once it ends."
         fi
         # linux-apt.yml stops signing with it 14 days before it ends, or its main key does, and this
-        # release is published only once its run is done and you've read its draft.
+        # release is published only once its run is done and you've read its draft. Switching to a
+        # later subkey first is right only when a published release carries it already: computers
+        # that have only this subkey can't read what the later one signs, so they'd never get this
+        # release, which brings it to them.
         first=$ends
         [[ $mainEnds == never || ($first != never && $first -le $mainEnds) ]] || first=$mainEnds
         if [[ $first != never ]] && ((first - now < 30 * 86400)); then
+            next=
+            if [[ -n $later ]]; then
+                next=" Switch to the next subkey first only if a published release, not only a beta, carries it"
+                next+=" already, as private/releasing.md's calendar says."
+            fi
             warn "In $keyringPath, the subkey $fingerprint, or its main key, ends on $(date -u -d "@$first" +%F)," \
                 "so linux-apt.yml stops signing with it from $(date -u -d "@$((first - 14 * 86400))" +%F), 14 days" \
-                "before. Publish this release before then, or switch to the next subkey first."
+                "before. Publish this release before then, so it's signed with the subkey computers trust now.$next"
         fi
     fi
 fi

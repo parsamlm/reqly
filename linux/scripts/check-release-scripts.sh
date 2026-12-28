@@ -345,7 +345,9 @@ ok "a warning when the subkey, in 15 days, 30 or 200, or the main key, in 200, e
     "that ends later, or with one, and none with no end"
 # With a later subkey, the warning names it, and says to switch the secrets and the variable to it;
 # within 30 days, it says the day linux-apt.yml stops signing with the one that ends, which the
-# release must be published before, and not before then.
+# release must be published before, and not before then, and to switch first only once a published
+# release carries the later one, as computers that have only the one that ends can't read what the
+# later one signs. With no later subkey, there's nothing to switch to.
 keyring twenty-later
 mapfile -t keys < <(fingerprints "$committed")
 GITHUB_ACTIONS=true APT_SIGNING_FINGERPRINT=${keys[1]} passes "keyring twenty-later" version tag linux-v1.0.0 \
@@ -353,17 +355,26 @@ GITHUB_ACTIONS=true APT_SIGNING_FINGERPRINT=${keys[1]} passes "keyring twenty-la
 for text in "the keyring has a subkey that ends later, ${keys[2]}. Once a release, not only a beta, has carried" \
     "switch APT_SIGNING_KEY, APT_SIGNING_PASSPHRASE and APT_SIGNING_FINGERPRINT to it, and run linux-apt.yml by hand" \
     "ends on $(date -u -d '+20 days' +%F), so linux-apt.yml stops signing with it from $(date -u -d '+6 days' +%F)" \
-    "Publish this release before then, or switch to the next subkey first."; do
+    "Publish this release before then, so it's signed with the subkey computers trust now." \
+    "Switch to the next subkey first only if a published release, not only a beta, carries it already"; do
     grep '^::warning::' <<<"$said" | grep -qF -- "$text" && grep -qF -- "$text" <<<"$told" ||
         bad "keyring twenty-later: it didn't say: $text. It said: $said $told"
 done
+! grep -qF 'or switch to the next subkey first' <<<"$said$told" || bad "keyring twenty-later: it said $told"
+keyring fortnight
+mapfile -t keys < <(fingerprints "$committed")
+APT_SIGNING_FINGERPRINT=${keys[1]} passes "keyring fortnight" version tag linux-v1.0.0 --releases "$lists/mac.json"
+grep -qF "Publish this release before then, so it's signed with the subkey computers trust now." <<<"$told" ||
+    bad "keyring fortnight: it didn't say to publish the release before linux-apt.yml stops: $told"
+! grep -qiF 'switch to the next subkey' <<<"$told" || bad "keyring fortnight: it said to switch to a subkey: $told"
 keyring half-year-later
 mapfile -t keys < <(fingerprints "$committed")
 APT_SIGNING_FINGERPRINT=${keys[1]} passes "keyring half-year-later" version tag linux-v1.0.0 \
     --releases "$lists/mac.json"
 ! grep -qF 'stops signing with it' <<<"$told" || bad "keyring half-year-later: it said $told"
 ok "a subkey that ends in 20 days, with one that ends later: a warning that names the later one, to switch to it," \
-    "and the day linux-apt.yml stops signing with the one that ends, which it doesn't say 200 days ahead"
+    "and the day linux-apt.yml stops signing with the one that ends, which it doesn't say 200 days ahead, and to" \
+    "switch first only once a published release carries the later one, which it doesn't say with none"
 
 # --- release-version.sh: what a tag stops on --------------------------------------------------------
 
