@@ -7,6 +7,7 @@ and the BSD licenses; which app has which copied code; and the libraries Linux's
 """
 import itertools
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -240,6 +241,29 @@ class CopyrightFileTests(unittest.TestCase):
         swift = next(line for line in self.paragraphs if line.startswith("Files: usr/lib/swift_static/*"))
         self.assertIn(acknowledgements.UUID_BSD, self.field(swift, "License").split(" and "))
         self.assertNotIn("BSD-3-clause", self.field(swift, "License").split(" and "))
+
+    def license_of(self, path):
+        """The license of the last paragraph whose Files `path` matches, as Debian's format and package.sh read
+        them: * matches any characters, / too."""
+        found = None
+        for first in self.paragraphs:
+            if first.startswith("Files: "):
+                patterns = [re.escape(word).replace(r"\*", ".*") for word in first.split()[1:]]
+                if any(re.fullmatch(pattern, path) for pattern in patterns):
+                    found = self.field(first, "License")
+        return found
+
+    def test_the_backtracer_is_under_swifts_license_and_llvms_alone(self):
+        """Swift's backtracer has Swift's standard library and runtime, with LLVM's code, but no Foundation, so
+        none of the licenses of the code swift-foundation's NOTICE.txt and uuid.c's notice are about, which
+        Swift's runtime, linked into the program, has."""
+        backtracer = "Apache-2.0 with Swift exception and Apache-2.0 with LLVM exception"
+        for path in ("usr/lib/reqly/swift-backtrace", "usr/libexec/swift/linux/swift-backtrace-static"):
+            self.assertEqual(self.license_of(path), backtracer, path)
+        runtime = self.license_of("usr/lib/swift_static/linux/libFoundationEssentials.a").split(" and ")
+        self.assertIn(acknowledgements.UUID_BSD, runtime)
+        self.assertIn("Expat", runtime)
+        self.assertIn("Apache-2.0 with LLVM exception", runtime)
 
 
 class AppsTests(unittest.TestCase):

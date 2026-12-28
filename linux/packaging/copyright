@@ -1020,14 +1020,14 @@ License: Apache-2.0 with Swift exception
 Comment: swift-system 1.8.1, from https://github.com/apple/swift-system, resolved with SwiftNIO, but not
  linked into usr/lib/reqly/reqly.
 
-Files: usr/lib/swift_static/* usr/libexec/swift/linux/swift-backtrace-static usr/lib/reqly/swift-backtrace
+Files: usr/lib/swift_static/*
 Copyright: Apple Inc. and the Swift project authors
  Copyright (c) 2015-2016, Wojciech Muła, Alfred Klomp, Daniel Lemire
  Copyright (c) 2016 Nick Galbreath
  Copyright (c) 2004 Apple Computer, Inc. All rights reserved.
 License: Apache-2.0 with Swift exception and Apache-2.0 and BSD-2-clause and Expat and BSD-3-clause-uuid and Apache-2.0 with LLVM exception
 Comment: Swift 6.4.1, from https://www.swift.org, linked into usr/lib/reqly/reqly, with its backtracer as
- usr/lib/reqly/swift-backtrace.
+ usr/lib/reqly/swift-backtrace, which the next paragraph covers.
  .
  Swift's runtime:
  .
@@ -1344,6 +1344,14 @@ Comment: Swift 6.4.1, from https://www.swift.org, linked into usr/lib/reqly/reql
  (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
  USE OF THIS SOFTWARE, EVEN IF NOT ADVISED OF THE POSSIBILITY OF SUCH
  DAMAGE.
+
+Files: usr/libexec/swift/linux/swift-backtrace-static usr/lib/reqly/swift-backtrace
+Copyright: Apple Inc. and the Swift project authors
+License: Apache-2.0 with Swift exception and Apache-2.0 with LLVM exception
+Comment: Swift 6.4.1's backtracer, from https://www.swift.org, as usr/lib/reqly/swift-backtrace, which
+ writes a report when Reqly crashes. It has Swift's standard library and runtime, with their code
+ from the LLVM project, but no Foundation, so none of the code that swift-foundation's NOTICE.txt
+ and uuid.c's notice, in Swift's paragraph above, are about. Its licenses' texts are at the end.
 
 Files: usr/lib/swift_static/linux/lib_FoundationICU.a
 Copyright: Copyright © 2016-2024 Unicode, Inc.

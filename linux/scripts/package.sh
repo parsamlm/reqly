@@ -295,7 +295,8 @@ message=$("$lib/swift-backtrace" --help 2>&1 >/dev/null) || fail "swift-backtrac
 
 # The license the copyright file gives each file the package installs, by Debian's rule: the last
 # paragraph whose Files it matches, where * matches any characters, / too. The icon is under
-# Reqly's trademark rule, the backtracer is Swift's, and the rest is Reqly's own.
+# Reqly's trademark rule, the backtracer is Swift's, with LLVM's code but none of Foundation's,
+# and the rest is Reqly's own.
 wrong=$(cd "$tree" && find . -path ./DEBIAN -prune -o -type f -print | sed 's|^\./||' | LC_ALL=C sort | perl -e '
     open(my $copyright, "<", $ARGV[0]) or die "$ARGV[0]: $!\n";
     my @paragraphs;
@@ -310,12 +311,13 @@ wrong=$(cd "$tree" && find . -path ./DEBIAN -prune -o -type f -print | sed 's|^\
         my $license = "none";
         for (@paragraphs) { my ($patterns, $name) = @$_; $license = $name if grep { $path =~ $_ } @$patterns; }
         my $expected = $path =~ m{^usr/share/icons/} ? qr/^Reqly-trademark$/
-            : $path eq "usr/lib/reqly/swift-backtrace" ? qr/^Apache-2\.0 with Swift exception( and .*)?$/
+            : $path eq "usr/lib/reqly/swift-backtrace"
+                ? qr/^Apache-2\.0 with Swift exception and Apache-2\.0 with LLVM exception$/
             : qr/^Expat$/;
         print "$path: $license\n" unless $license =~ $expected;
     }' "$packaging/copyright")
-[[ -z $wrong ]] || fail "$packaging/copyright gives these files the wrong license. Check DEP5_FILES and
-DEP5_TRADEMARK_FILES in tools/acknowledgements.py.
+[[ -z $wrong ]] || fail "$packaging/copyright gives these files the wrong license. Check DEP5_FILES,
+DEP5_BACKTRACER and DEP5_TRADEMARK_FILES in tools/acknowledgements.py.
 $wrong"
 
 # The control file, md5sums, conffiles and the maintainer scripts. Installed-Size is in KiB, as

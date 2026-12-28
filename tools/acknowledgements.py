@@ -1262,8 +1262,15 @@ DEP5_NAMES = {
 DEP5_FILES = {
     "QuickJS-ng": "core/Sources/CQuickJS/*",
     "Brotli": "core/Sources/CBrotliBundled/*",
-    "Swift": "usr/lib/swift_static/* usr/libexec/swift/linux/swift-backtrace-static usr/lib/reqly/swift-backtrace",
+    "Swift": "usr/lib/swift_static/*",
     "ICU": "usr/lib/swift_static/linux/lib_FoundationICU.a",
+}
+# Swift's backtracer, as the toolchain has it and as the package installs it, in a paragraph after Swift's:
+# it has Swift's standard library and runtime, with their code from LLVM, but none of Foundation, so none of
+# the code swift-foundation's NOTICE.txt and uuid.c's notice are about.
+DEP5_BACKTRACER = {
+    "files": "usr/libexec/swift/linux/swift-backtrace-static usr/lib/reqly/swift-backtrace",
+    "licenses": [APACHE_RLE, APACHE_LLVM],
 }
 # Where Swift's Runtime Library Exception starts, after the Apache License 2.0, and ends.
 RUNTIME_EXCEPTION = (r"^As an exception, if you use this Software", r"4\(d\) of the License\.$")
@@ -1376,9 +1383,29 @@ def license_of_notice(package, spec, notice):
     return []
 
 
+def backtracer_paragraph(swift, holders):
+    """The copyright file's paragraph for Swift's backtracer, which comes from the toolchain of `swift`, Swift's
+    runtime, and is under its license and LLVM's alone."""
+    names = " and ".join(DEP5_NAMES[license] for license in DEP5_BACKTRACER["licenses"])
+    about = prose(
+        f"Swift {swift['version']}'s backtracer, from {swift['url']}, as usr/lib/reqly/swift-backtrace, which"
+        " writes a report when Reqly crashes. It has Swift's standard library and runtime, with their code from"
+        " the LLVM project, but no Foundation, so none of the code that swift-foundation's NOTICE.txt and"
+        " uuid.c's notice, in Swift's paragraph above, are about. Its licenses' texts are at the end."
+    )
+    return "\n".join(
+        [
+            f"Files: {DEP5_BACKTRACER['files']}",
+            dep5_field("Copyright", "\n".join(holders)),
+            f"License: {names}",
+            dep5_field("Comment", about),
+        ]
+    )
+
+
 def copyright_file(packages):
-    """Reqly for Linux's copyright file, in Debian's machine-readable format: Reqly's code, its icon, and each
-    package and runtime in the list, with each license once at the end."""
+    """Reqly for Linux's copyright file, in Debian's machine-readable format: Reqly's code, its icon, each
+    package and runtime in the list, and Swift's backtracer, with each license once at the end."""
     specs = dict(PACKAGES)
     specs.update({"quickjs-ng": {"copied": [UNICODE, ATOMICS]}, "brotli": {}})
     specs.update({runtime["name"].lower(): runtime for runtime in LINUX_RUNTIMES})
@@ -1494,7 +1521,10 @@ def copyright_file(packages):
             raise Problem(f"{package['name']}'s texts name no one who holds its copyright. Add its holders.")
         where = DEP5_FILES.get(package["name"], f"linux/.build/checkouts/{package['name']}/*")
         if package["name"] == "Swift":
-            carried = "linked into usr/lib/reqly/reqly, with its backtracer as usr/lib/reqly/swift-backtrace"
+            carried = (
+                "linked into usr/lib/reqly/reqly, with its backtracer as usr/lib/reqly/swift-backtrace, which the"
+                " next paragraph covers"
+            )
         elif spec.get("linked", True):
             carried = "linked into usr/lib/reqly/reqly"
         else:
@@ -1518,6 +1548,8 @@ def copyright_file(packages):
                 ]
             )
         )
+        if package["name"] == "Swift":
+            paragraphs.append(backtracer_paragraph(package, holders=spec["holders"]))
 
     used = set()
     for paragraph in paragraphs:
