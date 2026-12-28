@@ -24,7 +24,8 @@
 #   nothing, with no gpg-agent running. Then the whole of a release's run, step after step;
 # - and in both workflows, that each action is pinned to its commit, linux-release.yml's build image
 #   to its digest, and that GitHub's token goes to the steps that use it, never through a whole
-#   job's env, though actions/checkout still gets it as its token input's default; and that
+#   job's env, though actions/checkout still gets it as its token input's default; that
+#   linux-release.yml's check job installs nothing with Recommends before its self-check; and that
 #   linux-release-workflows.yml checks them when either, it or this script changes.
 # Run it in a throwaway container of a system Reqly supports, as CI does, with jq, gpg, gpg-agent,
 # gpgv, git, apt-utils and xz-utils installed:
@@ -117,6 +118,25 @@ images=$(grep -E '^ +container: swift' "$source/.github/workflows/linux-release.
     bad "linux-release.yml's build image isn't swift:6.4.1-noble pinned to its digest: $images"
 ok "the release workflows' actions are pinned to their commits, the build's image to its digest, and no job's" \
     "or workflow's env gives GitHub's token to every step"
+# linux-release.yml's check job runs the whole self-check on what CI's linux-app-elsewhere runs it
+# on, so nothing before it installs with Recommends: libvulkan1's bring Mesa's Vulkan drivers, with
+# which GTK 4.22 warns as each copy of Reqly starts on an arm64 runner, which has no GPU, and the
+# parts that read a copy's log fail on any warning.
+job=false installs=()
+while IFS= read -r line; do
+    case $line in
+        '  check:') job=true ;;
+        '  '[^\ ]* | *'- name: Run its self-check') ! $job || break ;;
+        *'apt-get install '*) ! $job || installs+=("$line") ;;
+    esac
+done <"$source/.github/workflows/linux-release.yml"
+((${#installs[@]} > 0)) || bad "linux-release.yml's check job installs nothing before its self-check."
+for line in "${installs[@]}"; do
+    [[ $line == *' --no-install-recommends '* ]] ||
+        bad "linux-release.yml's check job installs with Recommends before its self-check, which CI never runs" \
+            "it on: ${line#"${line%%[! ]*}"}"
+done
+ok "linux-release.yml's check job installs nothing with Recommends before its self-check, as linux-app-elsewhere"
 # linux-release-workflows.yml makes these checks, on a push to main and on a pull request, whenever
 # either workflow, it or this script changes, as CI leaves the workflows out of its paths and runs
 # this without --workflows: a change here that broke --workflows would fail only the next change to

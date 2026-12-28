@@ -3,8 +3,9 @@ name: Linux release workflows
 # CI leaves linux-release.yml and linux-apt.yml out of its paths, so a change to them alone, such
 # as a pinned action's update, doesn't start its whole run. This checks them when they change, as
 # CI's Linux release scripts jobs do: each action pinned to its commit, with its version beside it,
-# the build's image to its digest, and no job's or workflow's env giving GitHub's token to every
-# step (linux/scripts/check-release-scripts.sh --workflows). In a few seconds, with no container.
+# the build's image to its digest, no job's or workflow's env giving GitHub's token to every step,
+# and nothing installed with Recommends before the release's self-check
+# (linux/scripts/check-release-scripts.sh --workflows). In a few seconds, with no container.
 # It runs when that script changes too, as CI's jobs run it without --workflows, so a change that
 # broke this check would otherwise fail only the next change to a workflow alone.
 on:

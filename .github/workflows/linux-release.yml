@@ -180,13 +180,17 @@ jobs:
           retention-days: 90
 
   # The package on each system Reqly for Linux supports, as someone installs it: with apt, which
-  # brings what its Depends name from that system's archive. As in every job that installs it,
-  # add_repository=no comes first, so it never adds apt.reqly.net here, and apt-get update fails on
-  # any source it can't read. Then the installed program's whole self-check, as an ordinary account,
-  # as CI's linux-app-elsewhere runs it, with the desktop's own font, in about 36 minutes; a purge,
-  # which must leave nothing; and once there's a Linux release, an install over the newest one below
-  # this version, from its release, then another purge, and for a release after betas, the same
-  # over the newest release, which stable's computers upgrade from, about a minute each.
+  # brings what its Depends name from that system's archive, and its Recommends, by name. As in
+  # every job that installs it, add_repository=no comes first, so it never adds apt.reqly.net here,
+  # and apt-get update fails on any source it can't read. Then the installed program's whole
+  # self-check, as an ordinary account, on what CI's linux-app-elsewhere runs it on, with the
+  # desktop's own font, in about 36 minutes. So nothing before it installs its libraries'
+  # Recommends: libvulkan1's bring Mesa's Vulkan drivers, with which GTK 4.22 draws with Vulkan,
+  # and warns as each copy of Reqly starts on arm64, which has no GPU here, and the parts that
+  # read a copy's log fail on any warning (check-release-scripts.sh checks it). Then a purge,
+  # which must leave nothing; and once there's a Linux release, an install over the newest one
+  # below this version, from its release, then another purge, and for a release after betas, the
+  # same over the newest release, which stable's computers upgrade from, about a minute each.
   check:
     name: Check on ${{ matrix.system.name }} (${{ matrix.arch }})
     needs: [version, build]
@@ -232,7 +236,8 @@ jobs:
           mkdir -p /etc/default
           printf 'add_repository=no\n' > /etc/default/reqly
           apt-get update --error-on=any
-          apt-get install -y "./package/reqly-$NAME-$ARCH.deb"
+          apt-get install -y --no-install-recommends "./package/reqly-$NAME-$ARCH.deb" \
+            gsettings-desktop-schemas tzdata
           [[ $(dpkg-query -W -f='${Version}' reqly) == "$DEBIAN" ]]
 
       - name: Start it
