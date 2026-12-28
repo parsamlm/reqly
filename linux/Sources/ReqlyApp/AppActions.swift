@@ -1,3 +1,4 @@
+import AppSetup
 import CGtk
 import CoreInterface
 import GtkBinding
@@ -7,15 +8,19 @@ extension App {
     /// The app's actions, `app.<name>`, each in one place, calling the feature that owns it, with
     /// their keyboard shortcuts, which work in every Reqly window. The live session's commands
     /// show the live window first, made if it never was, and act there: New Request, Set Up
-    /// HTTPS…, Settings and Welcome. Devices and Show Rules bring their window to the front, or
+    /// HTTPS…, Settings, Check for Updates… and Welcome. Devices and Show Rules bring their window to the front, or
     /// make it with the live window shown first. The rule kinds' switches and Continue All Paused
     /// Requests change only the live session, so they work from any window, as the Mac's menu bar
     /// lets them. Keyboard Shortcuts opens over the window you're in, whichever it is. Dialogs
     /// open, and Show Live Traffic brings the live window to the front, once the menu has closed:
     /// see ``afterMenu(_:)`` and ``ActivationToken``. While a dialog shows, the shortcuts wait, as
-    /// the windows' own do; Quit, Settings, About and the three that Settings › HTTPS has too
-    /// don't, as before.
+    /// the windows' own do; Quit, Settings, Check for Updates…, About, Help and the three that
+    /// Settings › HTTPS has too don't, as before, and their keys reach them over a dialog too: see
+    /// ``letKeysThroughDialogs(in:)``. Help and Report a Problem… open your browser: see ``Links``.
     func addActions() {
+        connect(application, "window-added") { [weak self] (arguments: Arguments) in
+            self?.letKeysThroughDialogs(in: cast(arguments.object(1)))
+        }
         add("new-request", accelerator: "<Control>n") { [weak self] in self?.forLive { $0.newRequest() } }
         add("open", accelerator: "<Control>o") { [weak self] in self?.inFront { $0.openFiles() } }
         add("show-live-traffic") { [weak self] in self?.afterMenu { self?.presentLive() } }
@@ -36,10 +41,29 @@ extension App {
                 }
             }
         }
+        // As the Mac's: Settings on General, and a check, where this copy checks, with the focus
+        // on Updates, and its end heard.
+        add("check-for-updates", waitsForDialogs: false) { [weak self] in
+            self?.forLive { window in
+                window.showGeneralSettings()
+                window.settings?.updatesGroup?.checkFromMenu()
+            }
+        }
+        add("help", accelerator: "F1", waitsForDialogs: false) { [weak self] in
+            self?.afterMenu { Links.open(Links.help, from: self?.windowInFront?.window) }
+        }
         add("welcome") { [weak self] in self?.forLive { $0.showWelcome() } }
+        add("report-problem") { [weak self] in
+            self?.afterMenu {
+                guard let self else { return }
+                Links.open(CrashReports.problemLink(self.runDetails), from: self.windowInFront?.window)
+            }
+        }
         add("protobuf-settings") { [weak self] in self?.forLive { $0.showProtobufSettings() } }
         add("about", waitsForDialogs: false) { [weak self] in self?.inFront { $0.showAbout() } }
         add("quit", accelerator: "<Control>q", waitsForDialogs: false) { [weak self] in self?.quit() }
+        // The desktop file's Start Capturing, from a later launch, as the panel's menu does it.
+        add("start-capturing", waitsForDialogs: false) { [weak self] in self?.startCapturingFromDesktop() }
 
         for kind in RuleKind.allCases {
             let action = g_simple_action_new_stateful(kind.actionName, nil, g_variant_new_boolean(0))!
@@ -107,7 +131,39 @@ extension App {
         g_object_unref(raw(action))
         if let accelerator {
             withCStrings([accelerator]) { gtk_application_set_accels_for_action(cast(application), "app.\(name)", $0) }
+            if !waitsForDialogs {
+                Self.keysThroughDialogs.append((accelerator, name))
+            }
         }
+    }
+
+    /// The keys of the actions that don't wait for a dialog, and their names: F1's Help, Ctrl+,'s
+    /// Settings and Ctrl+Q's Quit.
+    private static var keysThroughDialogs: [(keys: String, action: String)] = []
+
+    /// Lets the keys of the actions that don't wait for a dialog reach them in `window`, one of
+    /// Reqly's, while a dialog shows over it too, as they do with libadwaita 1.5. From 1.7 on, a
+    /// dialog keeps the keys pressed in it, where the keyboard's focus is while it shows, from every
+    /// shortcut outside it, the app's among them, so F1 did nothing over About. GTK runs a window's
+    /// newest controller first, so these come before the app's shortcuts, which the window has from
+    /// the start. They take the keys only while a dialog shows, and only where the app's took them
+    /// with 1.5: in the window and its dialog, and not in a menu, which is a surface of its own.
+    /// Otherwise the app's run, as ever.
+    private func letKeysThroughDialogs(in window: Widget) {
+        for (keys, name) in Self.keysThroughDialogs {
+            addKeys(keys, to: window, inDialogsToo: true) { [weak self] in
+                guard let self, showsDialog(window), Self.focusIsOnSurface(of: window) else { return false }
+                g_action_group_activate_action(cast(application), name, nil)
+                return true
+            }
+        }
+    }
+
+    /// Whether the keyboard's focus in `window` is on the window's own surface, as in a dialog over
+    /// it, and not in a menu, or nowhere, when keys go to the window itself.
+    private static func focusIsOnSurface(of window: Widget) -> Bool {
+        guard let focus = gtk_root_get_focus(cast(window)) else { return true }
+        return raw(gtk_widget_get_native(focus)) == raw(window)
     }
 
     private func action(_ name: String) -> OpaquePointer? {
@@ -136,8 +192,8 @@ extension App {
     }
 
     /// Turns a rule kind on or off in the live session, as its switch in the Rules menu does, or
-    /// Shift+Ctrl+B and Shift+Ctrl+T.
-    private func switchRuleKind(_ kind: RuleKind) {
+    /// Shift+Ctrl+B and Shift+Ctrl+T, or the panel's menu, which doesn't wait for a dialog.
+    func switchRuleKind(_ kind: RuleKind) {
         guard let session = model.session, let rules = model.rules else { return }
         let isOn = !rules.set.kindsOn.contains(kind)
         Task {

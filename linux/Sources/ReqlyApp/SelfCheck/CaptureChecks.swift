@@ -124,11 +124,15 @@ extension SelfCheck {
         let text = RowText(row)
         let process = try present(Processes.read(getpid()), "this process can't be read")
         let entries = list.icons.entries
-        // Reqly's name, when its entry is the one this process matches.
-        let reqly = await onOwnThread {
-            entries.entry(for: process).flatMap { $0.id == Crediting.reqlyID ? $0.name : nil }
+        // Reqly, when this process matches an entry of Reqly's, as the requests you write are: this
+        // build, by the name they have, whatever its own entry calls it, and even when the entry it
+        // matches is the other build's, as the package's is for a development build's `reqly` in a
+        // build folder.
+        let reqly = await onOwnThread { () -> (name: String, id: String)? in
+            guard let entry = entries.entry(for: process), Crediting.reqlyIDs.contains(entry.id) else { return nil }
+            return (name: SystemParts.linuxReqly.name, id: Crediting.reqlyID)
         }
-        let app = reqly ?? process.name
+        let app = reqly?.name ?? process.name
         note("row: \(text.app) · \(text.method) · \(text.host) · \(text.path) · \(text.status) · \(text.size)")
         try require(text.app == app, "the row's app is \(text.app), not \(app)")
         try require(row.source?.path == process.path, "the row's program is \(row.source?.path ?? "none")")
@@ -142,8 +146,8 @@ extension SelfCheck {
         }
         let names = themedNames(try present(icon, "there's no icon"))
         note("app icon: \(names.joined(separator: ", "))")
-        if reqly != nil {
-            try require(names.first == Crediting.reqlyID, "the app's icon isn't Reqly's")
+        if let reqly {
+            try require(names.first == reqly.id, "the app's icon isn't Reqly's, \(reqly.id)")
         } else {
             try require(names.first == AppIcon.genericName, "the app's icon isn't a program's")
         }
@@ -459,7 +463,9 @@ extension SelfCheck {
     ///   whether the session may end at once, and keeps capturing, so a logout called off, as
     ///   Cancel in the confirmation does, leaves it as it was. At the session's end, it closes
     ///   before it answers, which gnome-session waits for. Once more with a close of 1.5 s, which
-    ///   it waits for too. From GTK 4.18, also with a portal beside it, which GTK 4.22 follows,
+    ///   it waits for too, and a panel's stand-in, so Reqly's icon shows: it leaves the bus within
+    ///   a second of the session's end, as the close starts, not once it ends. From GTK 4.18, also
+    ///   with a portal beside it, which GTK 4.22 follows,
     ///   whose word that the session ends doesn't end Reqly, and with a portal left from an
     ///   earlier session, which says so as GTK starts, and never asks.
     /// - With the portal's stand-in alone, from GTK 4.18, GTK follows the session, and Reqly
@@ -537,6 +543,10 @@ extension SelfCheck {
             try portal == .absent
             ? nil : SessionStandIn(.portal, address: bus.firstLine, firstState: portal == .leftOver ? 3 : 1)
         defer { portals?.stop() }
+        // With the slow close, a panel's stand-in too, so the copy's icon shows: it must leave the
+        // bus as the close starts, not once the close ends.
+        let panel = slowly ? try TrayStandIn(address: bus.firstLine) : nil
+        defer { panel?.vanish() }
         let appID = "net.reqly.SelfCheck.Logout\(getpid())"
         let child = try ChildRun(
             files.arguments() + ["--app-id", appID, "--starts-capturing", "yes", "--port", "0"]
@@ -548,6 +558,13 @@ extension SelfCheck {
             manager.client != nil
         }
         try await until("Reqly \(child.identifier) to capture", seconds: 20) { capturingPort(files) != nil }
+        var icon: String?
+        if let panel {
+            try await until("Reqly \(child.identifier) to register its icon", seconds: 20) {
+                !panel.registrations.isEmpty
+            }
+            icon = panel.registrations[0].service
+        }
         let stillCaptures = { [unowned self] in !manager.clientLeft && capturingPort(files) != nil }
         // GTK 4.22 follows the portal whatever an app does, and 4.18 only for one that registers
         // with GTK, which Reqly doesn't.
@@ -605,6 +622,12 @@ extension SelfCheck {
         }
         let ending = monotonicMicroseconds()
         manager.end()
+        if let panel, let icon {
+            try await until("Reqly's icon to leave the bus as the session ends", seconds: 1) {
+                (try? panel.hasOwner(icon)) == false
+            }
+            note("    its icon left the bus \((monotonicMicroseconds() - ending) / 1000) ms after the session's end")
+        }
         try await until("Reqly's answer to the session's end", seconds: 10) { manager.answered != nil }
         let closed = ((manager.answered ?? ending) - ending) / 1000
         let open = manager.foundAtAnswer
@@ -768,7 +791,9 @@ extension SelfCheck {
     /// Copy Terminal Setup copies the lines for bash and for fish. Open Terminal starts the
     /// terminal it finds, a stand-in here that writes down how it was started, with your shell
     /// through `env` and the variables, and the session's environment without the proxy
-    /// variables. With no terminal, it says which ones Reqly looks for.
+    /// variables, or `SWIFT_BACKTRACE`, which the package's launcher sets for Reqly alone. Only a
+    /// run through the launcher has it, as CI's run of this part with `/usr/bin/reqly` is. With no
+    /// terminal, it says which ones Reqly looks for.
     func checkTerminal() async throws {
         let port = model.port
         let setup = TerminalSetup(port: port, certificates: terminalCertificates())
@@ -814,7 +839,10 @@ extension SelfCheck {
         try require(arguments == expected, "the terminal ran \(arguments)")
         try require(variables["XDG_CURRENT_DESKTOP"] == "ubuntu:GNOME", "the terminal lost XDG_CURRENT_DESKTOP")
         try require(variables["http_proxy"] == nil, "the terminal itself got http_proxy")
-        note("its environment: the session's, with XDG_CURRENT_DESKTOP and without the proxy variables")
+        try require(variables["SWIFT_BACKTRACE"] == nil, "the terminal got SWIFT_BACKTRACE")
+        note(
+            "its environment: the session's, with XDG_CURRENT_DESKTOP, and without the proxy variables or "
+                + "SWIFT_BACKTRACE")
 
         environment["PATH"] = folder.appending(path: "nothing").path
         window.openTerminal(environment: environment)

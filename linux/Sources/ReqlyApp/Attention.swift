@@ -8,13 +8,20 @@ import ReqlyModel
 /// What needs you, though nothing in Reqly answers it for you: a request or a response a
 /// breakpoint holds, which holds up its app, or a device on the network that waits to be let in.
 /// GTK 4 has no urgency hint, and GNOME doesn't bring a window forward that asks without your
-/// say, so Reqly says it where you are: see ``AttentionWay``.
+/// say, so Reqly says it where you are: see ``AttentionWay``. Its notifications carry the
+/// one-time notice that Reqly runs on in the panel too, which needs nothing of you, and that a
+/// new version is out, once for each.
 struct Attention: Equatable, Sendable {
     enum Subject: Equatable, Sendable {
         /// What a breakpoint holds: a request, by its method and host, or a response, by its
         /// status and reason.
         case paused(ExchangeID, breakpoint: String, message: String)
         case deviceWaiting(id: String, address: String)
+        /// The live window hid into the panel, the first time, while Reqly captures or doesn't.
+        case stillRunning(isCapturing: Bool)
+        /// A newer version is out, as its app version, such as 1.1.0, and whether apt has Reqly's
+        /// repository, so the system's updates install it.
+        case updateOut(version: String, sourceIsOn: Bool)
     }
 
     var subject: Subject
@@ -55,6 +62,8 @@ struct Attention: Equatable, Sendable {
         switch subject {
         case .paused(let id, _, _): "paused-\(id.rawValue)"
         case .deviceWaiting(let id, _): "device-\(id)"
+        case .stillRunning: "goes-on"
+        case .updateOut: "update"
         }
     }
 
@@ -63,6 +72,8 @@ struct Attention: Equatable, Sendable {
         switch subject {
         case .paused(_, let breakpoint, _): PausedWords.title(part, breakpoint: breakpoint)
         case .deviceWaiting: "A device wants to use Reqly"
+        case .stillRunning: "Reqly is still running"
+        case .updateOut(let version, _): UpdateWords.out(version)
         }
     }
 
@@ -73,6 +84,8 @@ struct Attention: Equatable, Sendable {
         case .paused: "It waits until you continue it."
         case .deviceWaiting(_, let address):
             "A device at \(address) wants to send its traffic through Reqly. Allow it only if it's yours."
+        case .stillRunning(let isCapturing): TrayWords.goesOn(isCapturing: isCapturing)
+        case .updateOut(_, let sourceIsOn): UpdateWords.outBody(sourceIsOn: sourceIsOn)
         }
     }
 
@@ -81,6 +94,8 @@ struct Attention: Equatable, Sendable {
         switch subject {
         case .paused: "Show"
         case .deviceWaiting: "Review…"
+        case .stillRunning: "Open Reqly"
+        case .updateOut: "Show"
         }
     }
 }
@@ -279,6 +294,8 @@ extension App {
         switch attention.subject {
         case .paused(let id, _, _): window.showPaused(id, closing: dialog)
         case .deviceWaiting: window.reviewWaitingDevice(fromDesktop: fromDesktop)
+        case .stillRunning: break
+        case .updateOut: window.showUpdates()
         }
     }
 
@@ -310,6 +327,8 @@ extension App {
         case .deviceWaiting(let id, _):
             g_notification_set_default_action_and_target_value(
                 notification, "app.review-device", g_variant_new_string(id))
+        case .stillRunning, .updateOut:
+            g_notification_set_default_action(notification, "app.\(attention.action)")
         }
         g_application_send_notification(cast(application), attention.id, notification)
         notified.append(attention)
@@ -364,8 +383,12 @@ extension App {
         }
     }
 
-    /// The notifications' actions: `app.show-paused`, with the request's ID, and
-    /// `app.review-device`, with the device's.
+    /// The notifications' actions: `app.show-paused`, with the request's ID, `app.review-device`,
+    /// with the device's, `app.show-live`, the one-time notice's, which brings the live window
+    /// back, and `app.show-updates`, a new version's, which shows Settings › General over it, with
+    /// the focus on Updates' version row. A click on a notification comes from the desktop, so none
+    /// of them waits for a dialog, as the main menu's shortcuts do, and the display keeps what the
+    /// desktop gave for it.
     private func addAttentionActions() {
         let addAction: (String, String, @escaping @MainActor (OpaquePointer) -> Void) -> Void = { name, type, body in
             let variantType = g_variant_type_new(type)
@@ -392,6 +415,14 @@ extension App {
             guard let self else { return }
             show(Attention(deviceWaiting: id, address: model.waitingDevice?.address ?? ""), fromDesktop: true)
         }
+        let showLive = g_simple_action_new("show-live", nil)!
+        connect(showLive, "activate") { [weak self] in self?.presentLive(fromDesktop: true) }
+        g_action_map_add_action(cast(application), cast(showLive))
+        g_object_unref(raw(showLive))
+        let showUpdates = g_simple_action_new("show-updates", nil)!
+        connect(showUpdates, "activate") { [weak self] in self?.presentLive(fromDesktop: true)?.showUpdates() }
+        g_action_map_add_action(cast(application), cast(showUpdates))
+        g_object_unref(raw(showUpdates))
     }
 }
 

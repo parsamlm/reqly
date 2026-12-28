@@ -1,10 +1,12 @@
 import Foundation
+import ReqlyBuild
 import ReqlyModel
 
 /// The autostart entry Reqly keeps while it captures,
-/// `~/.config/autostart/net.reqly.Reqly-restore-proxy.desktop`. GNOME and KDE run it when you
-/// log in, so settings that a power cut left pointing at Reqly go back before you open an app.
-/// Reqly deletes it when capture stops.
+/// `~/.config/autostart/net.reqly.Reqly-restore-proxy.desktop`, or a development build's
+/// `net.reqly.Reqly.Devel-restore-proxy.desktop`. GNOME and KDE run it when you log in, so
+/// settings that a power cut left pointing at Reqly go back before you open an app. Reqly deletes
+/// it when capture stops.
 public struct LoginEntry: Sendable {
     /// The entry's file.
     public var file: URL
@@ -12,17 +14,22 @@ public struct LoginEntry: Sendable {
     /// with the entry while nothing else is in it, or `nil` to leave the folder.
     public var folderNote: URL?
 
-    /// The entry's file name, after Reqly's app ID.
-    public static let fileName = "net.reqly.Reqly-restore-proxy.desktop"
+    /// The entry's file name, after this build's app ID.
+    public static let fileName = fileName(for: .current)
+
+    /// The entry's file name for `build`, after its app ID.
+    public static func fileName(for build: Build) -> String {
+        "\(build.appID)-restore-proxy.desktop"
+    }
 
     public init(file: URL, folderNote: URL? = nil) {
         self.file = file
         self.folderNote = folderNote
     }
 
-    /// The entry in `XDG_CONFIG_HOME`'s autostart folder, or `~/.config`'s, with its folder's
-    /// note in Reqly's folder in `XDG_STATE_HOME`, or `~/.local/state`'s.
-    public init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+    /// `build`'s entry in `XDG_CONFIG_HOME`'s autostart folder, or `~/.config`'s, with its folder's
+    /// note in the build's folder in `XDG_STATE_HOME`, or `~/.local/state`'s.
+    public init(environment: [String: String] = ProcessInfo.processInfo.environment, build: Build = .current) {
         let home = environment["HOME"].map { URL(filePath: $0, directoryHint: .isDirectory) } ?? URL.homeDirectory
         func base(_ variable: String, _ fallback: String) -> URL {
             environment[variable].flatMap { $0.hasPrefix("/") ? URL(filePath: $0, directoryHint: .isDirectory) : nil }
@@ -30,8 +37,9 @@ public struct LoginEntry: Sendable {
         }
         self.init(
             file: base("XDG_CONFIG_HOME", ".config").appending(path: "autostart", directoryHint: .isDirectory)
-                .appending(path: Self.fileName),
-            folderNote: base("XDG_STATE_HOME", ".local/state").appending(path: "reqly/MadeAutostartFolder"))
+                .appending(path: Self.fileName(for: build)),
+            folderNote: base("XDG_STATE_HOME", ".local/state")
+                .appending(path: "\(build.folderName)/MadeAutostartFolder"))
     }
 
     /// The entry's text: it runs `executable --restore-proxy restoreFile`, and shows nowhere.

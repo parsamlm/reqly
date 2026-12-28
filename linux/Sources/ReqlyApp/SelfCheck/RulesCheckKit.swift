@@ -87,9 +87,9 @@ extension SelfCheck {
     }
 
     /// Runs `step`, and fails, naming it, if GTK, libadwaita or GLib warned meanwhile, apart from
-    /// GTK's as Settings, which Reqly keeps, opened again after a screen reader read it, while
-    /// `settingsOpened` gives once `step` is done, by the times GLib's messages give, which it
-    /// notes.
+    /// GTK's as Settings, which Reqly keeps, opened again after a screen reader read Reqly's windows
+    /// while it was closed (``settingsOpenedAgain``), while `settingsOpened` gives once `step` is
+    /// done, by the times GLib's messages give, which it notes.
     func withoutGTKWarnings(
         _ name: String, settingsOpened: () -> ClosedRange<String>? = { nil }, _ step: () async throws -> Void
     ) async throws {

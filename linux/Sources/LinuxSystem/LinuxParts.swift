@@ -48,9 +48,9 @@ extension SystemParts {
     }
 
     /// Reqly itself, as the app that sent the requests you write and resend: by its desktop ID, as
-    /// apps are credited, so their row in the sidebar has Reqly's icon, and by its program.
-    public static let linuxReqly = Source(
-        name: "Reqly", bundleID: Crediting.reqlyID, path: Crediting.runningReqly ?? CommandLine.arguments.first)
+    /// apps are credited, so their row in the sidebar has Reqly's icon, and by its program. It's
+    /// ``Crediting/reqly``, as the running Reqly's own connections are, so they share that row.
+    public static let linuxReqly = Crediting.reqly
 
     /// The lowest port Linux lets an ordinary user listen on, which reverse proxies keep to:
     /// `net.ipv4.ip_unprivileged_port_start`, from `file`. It's 1024 unless the system lowered

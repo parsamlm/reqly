@@ -1,5 +1,6 @@
 import CLinux
 import Foundation
+import ReqlyBuild
 import ReqlyModel
 import Synchronization
 
@@ -44,8 +45,8 @@ public struct ProxyGuard: Sendable {
     public static let watcherArgument = "--restore-proxy-after"
     /// The argument the login entry starts Reqly with, followed by the restore file.
     public static let loginArgument = "--restore-proxy"
-    /// The D-Bus name a running Reqly holds, through GApplication.
-    public static let appName = "net.reqly.Reqly"
+    /// The D-Bus name a running Reqly holds, through GApplication: its build's app ID.
+    public static let appName = Build.current.appID
 
     // MARK: - Capture starting and stopping
 
@@ -88,7 +89,7 @@ public struct ProxyGuard: Sendable {
         let command = [executable, Self.watcherArgument, "\(pid)", restoreFile.path]
         if let systemdRun = Programs.find("systemd-run", in: environment["PATH"]) {
             let started = Self.watchersStarted.add(1, ordering: .relaxed).newValue
-            let unit = "net.reqly.Reqly-restore-\(pid)" + (started > 1 ? "-\(started)" : "")
+            let unit = Self.watcherUnit(pid: pid, started: started)
             let arguments = Self.systemdRunArguments(unit: unit, environment: environment) + command
             if let started = try? Programs.start(systemdRun, arguments, environment: environment),
                 Programs.wait(for: started, seconds: 10) == 0
@@ -99,6 +100,13 @@ public struct ProxyGuard: Sendable {
         }
         let watcher = try Programs.start(executable, Array(command.dropFirst()), environment: environment)
         Programs.reapWhenDone(watcher)
+    }
+
+    /// The watcher's service's name, after `build`'s app ID and Reqly's process, `pid`, such as
+    /// `net.reqly.Reqly-restore-4242`, with `-2` after it for the second watcher a process starts,
+    /// and so on: `started` is how many it has started.
+    public static func watcherUnit(pid: pid_t, started: Int, build: Build = .current) -> String {
+        "\(build.appID)-restore-\(pid)" + (started > 1 ? "-\(started)" : "")
     }
 
     /// `systemd-run`'s arguments for the watcher's service, `unit`: removed once it ends, even
@@ -130,11 +138,23 @@ public struct ProxyGuard: Sendable {
         }
         if arguments.count == 2, arguments[0] == loginArgument {
             let restoreFile = URL(filePath: arguments[1])
-            return restoreAtLogin(restoreFile: restoreFile, loginEntry: LoginEntry()) {
+            // Run by hand, it may be given the other build's restore file: that build's Reqly is
+            // the one to wait for, and its login entry the one to remove.
+            let build = build(ofRestoreFile: restoreFile)
+            let loginEntry = LoginEntry(build: build)
+            return restoreAtLogin(restoreFile: restoreFile, loginEntry: loginEntry, appName: build.appID) {
                 try UserProxySwitch.restoreLeftBehind(settings: DesktopProxyStore(), restoreFile: restoreFile)
             }
         }
         return nil
+    }
+
+    /// The build a restore file is for, by the folder it's in, as each build keeps its state in a
+    /// folder named after it: a development build's `reqly-devel`, or the package's `reqly`. Any
+    /// other folder's, such as a test run's, is this program's build's.
+    public static func build(ofRestoreFile restoreFile: URL) -> Build {
+        let folder = restoreFile.absoluteURL.deletingLastPathComponent().lastPathComponent
+        return Build.all.first { $0.folderName == folder } ?? .current
     }
 
     /// The watcher: waits for Reqly, process `pid`, to end, then puts your settings back with
@@ -182,8 +202,8 @@ public struct ProxyGuard: Sendable {
         }
     }
 
-    /// The login entry's run: unless Reqly is running, which keeps it, puts your settings back,
-    /// with `restore` in the tests, then removes the entry.
+    /// The login entry's run: unless the Reqly that holds `appName` is running, which keeps it,
+    /// puts your settings back, with `restore` in the tests, then removes the entry.
     static func restoreAtLogin(
         restoreFile: URL, loginEntry: LoginEntry, appName: String = appName, restore: () throws -> Bool
     ) -> Int32 {

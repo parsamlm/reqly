@@ -4,6 +4,7 @@ import Foundation
 import LinuxDesktop
 import LinuxSystem
 import LinuxTrust
+import ReqlyBuild
 import ReqlyModel
 
 /// HTTPS decryption, as the Mac app's HTTPS model keeps it: Reqly's certificate, and the hosts to
@@ -384,6 +385,31 @@ final class HTTPSModel {
     /// What setting up, trusting or removing says while another of them is still under way.
     private static let busy = "Reqly is still busy with its certificate. Try again once it's done."
 
+    /// The other build of Reqly, when it's open: the package's, for a development build, or a
+    /// development build, for the package's. Each holds its app ID on the session bus, which
+    /// `isRunning` asks about.
+    nonisolated static func otherBuildOpen(
+        isRunning: (String) -> Bool = { ProxyGuard.isRunning(appName: $0) }
+    ) -> Build? {
+        Build.all.first { $0 != .current && isRunning($0.appID) }
+    }
+
+    /// Why Remove Certificate… removed nothing while `build`, the other build of Reqly, is open.
+    nonisolated static func openElsewhere(_ build: Build) -> String {
+        "\(build.name) is open too, and decrypts with the same certificate. Quit it first, then remove the "
+            + "certificate."
+    }
+
+    /// Why `reqly --remove-certificate` removed nothing while `build` is open: this program's build,
+    /// or the other one, which decrypts with the same certificate. Each is named as its window is.
+    nonisolated static func openWhileRemoving(_ build: Build) -> String {
+        guard build == .current else {
+            return "\(build.name) is open, and decrypts with the same certificate. Quit it first, then remove "
+                + "the certificate."
+        }
+        return "\(build.name) is open. Quit it first, then remove its certificate."
+    }
+
     /// Adds the certificate to one place, as Trust… does, then has the session read it again.
     /// Returns what went wrong, if anything did.
     func trust(_ kind: TrustPlace.Kind) async -> TrustProblem? {
@@ -404,10 +430,15 @@ final class HTTPSModel {
     /// decrypting; or, once its key has gone, by its record, which the session can't. Returns
     /// what's left and why, when something is: the places that still trust it after you closed
     /// the password dialog, what went wrong, or Chromium's own lists that still trust it, which
-    /// only you can change.
+    /// only you can change. Nothing goes while the other build of Reqly is open, since both use
+    /// the one certificate, as `reqly --remove-certificate` says too: it would go on decrypting
+    /// with it, and could trust it again once its key had gone.
     func remove() async -> String? {
         guard let session = app.session else { return nil }
         guard !isWorking else { return Self.busy }
+        if case .linux = store, let open = await onOwnThread({ Self.otherBuildOpen() }) {
+            return Self.openElsewhere(open)
+        }
         isWorking = true
         changed()
         defer {

@@ -162,8 +162,8 @@ extension SelfCheck {
         note(
             "from Phones and Tablets, beside “\(row.title)”, after the certificate's row: \(wide); at 360 pixels, "
                 + "under its line: \(narrow); the same dialog opened again, from its top, Release Builds Too "
-                + "closed, \(heard); \(clicked); Ctrl+W closed it, the Devices window still open, the focus back on Your "
-                + "Android App…; opened again and Set Up a Device hidden, Escape left the focus on "
+                + "closed, \(heard); \(clicked); Ctrl+W closed it, the Devices window still open, the focus back on "
+                + "Your Android App…; opened again and Set Up a Device hidden, Escape left the focus on "
                 + "“\(DeviceWords.allowTitle)”")
     }
 
@@ -399,7 +399,7 @@ extension SelfCheck {
     }
 
     /// Whether all of `widget` shows in `scroller`'s view.
-    private func isInView(_ widget: Widget, in scroller: Widget) -> Bool {
+    func isInView(_ widget: Widget, in scroller: Widget) -> Bool {
         var bounds = graphene_rect_t()
         guard gtk_widget_get_mapped(widget) != 0, gtk_widget_compute_bounds(widget, scroller, &bounds) != 0 else {
             return false

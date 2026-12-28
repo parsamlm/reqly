@@ -1,6 +1,8 @@
 import CGtk
 import Foundation
 import GtkBinding
+import LinuxDesktop
+import ReqlyBuild
 
 /// The few symbolic icons Reqly shows that not every icon theme has: the lock in the list's
 /// Status column and on Settings › HTTPS, and the open lock of the details' decryption note, the
@@ -10,7 +12,7 @@ import GtkBinding
 /// the `gnome` theme, which has none of them, so GTK would draw its broken-image picture. Reqly
 /// writes its own, simple ones to a folder of its own, as hicolor's, which GTK looks in after every
 /// theme, so your theme's own still come first. And the app's own icon, for a run from the build
-/// folder.
+/// folder, and the notification area's glyph.
 enum Icons {
     /// Each icon's name and its SVG, drawn on a 16-pixel grid in one color, which GTK paints in
     /// the text's color, as with any symbolic icon.
@@ -83,6 +85,32 @@ enum Icons {
     static let openFolder = "folder-open-symbolic"
     static let newFolder = "folder-new-symbolic"
 
+    /// The notification area's glyph: the Mac's menu-bar mark in Windows' 16-pixel layout, as
+    /// tools/windows_icon.py draws it, with the line across a pixel high and outside the disc, and
+    /// the line inside the disc a pixel above it, so the gap between them shows, as it does on the
+    /// Mac. It has no mask or clip path, so GTK can paint it in the panel's text color as it paints
+    /// any symbolic icon, and it has KDE's `current-color-scheme` style, which Plasma paints it by.
+    /// The same as linux/packaging/icons/hicolor/symbolic/apps/net.reqly.Reqly-symbolic.svg, which
+    /// the package installs.
+    static let glyph = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+          <style id="current-color-scheme" type="text/css">.ColorScheme-Text { color: #222222; }</style>
+          <path class="ColorScheme-Text" fill="currentColor"
+            d="M1 7H3.5279A4.5 4.5 0 0 0 3.5279 8H1Z
+              M15 7H12.4721A4.5 4.5 0 0 1 12.4721 8H15Z"/>
+          <circle class="ColorScheme-Text" fill="currentColor" fill-opacity="0.38" cx="8" cy="7.5" r="4.5"/>
+          <path class="ColorScheme-Text" fill="currentColor"
+            d="M4.2583 5H11.7417A4.5 4.5 0 0 1 12.2426 6H3.7574A4.5 4.5 0 0 1 4.2583 5Z"/>
+        </svg>
+
+        """
+
+    /// The glyph's name, by the build's app ID, as the package installs it in hicolor, and as
+    /// Reqly writes it to its icons' folder, in hicolor's symbolic apps and at the folder's top,
+    /// for a panel that looks for it there: a development build's is the same mark, named
+    /// `net.reqly.Reqly.Devel-symbolic`.
+    static let glyphName = "\(Build.current.appID)-symbolic"
+
     /// Writes the icons to their folder and adds it to the icon theme's search path. Without a
     /// display, or a folder to write in, the theme's own icons are all there is.
     @MainActor
@@ -93,11 +121,15 @@ enum Icons {
         // As hicolor's, which every theme falls back to last. GTK paints an icon in no theme's
         // folder as it's drawn, rather than in the text's color.
         let icons = folder.appending(path: "hicolor/scalable/actions", directoryHint: .isDirectory)
+        let apps = folder.appending(path: "hicolor/symbolic/apps", directoryHint: .isDirectory)
+        let files =
+            (symbolic + RuleIcons.symbolic).map { (icons.appending(path: "\($0.name).svg"), $0.svg) }
+            + [apps, folder].map { ($0.appending(path: "\(glyphName).svg"), glyph) }
         do {
-            try FileManager.default.createDirectory(at: icons, withIntermediateDirectories: true)
-            for icon in symbolic + RuleIcons.symbolic {
-                let file = icons.appending(path: "\(icon.name).svg")
-                let data = Data(icon.svg.utf8)
+            for (file, svg) in files {
+                try FileManager.default.createDirectory(
+                    at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let data = Data(svg.utf8)
                 // Another Reqly, such as a test run, may be reading them.
                 if (try? Data(contentsOf: file)) != data {
                     try data.write(to: file, options: .atomic)
@@ -110,13 +142,16 @@ enum Icons {
         gtk_icon_theme_add_search_path(theme, folder.path)
     }
 
-    /// Adds the app's own icon, `net.reqly.Reqly`, for the window and About, when Reqly runs from
-    /// its build folder: linux/packaging/icons, in the hicolor theme's folders, from the checkout
-    /// it was built from, while that's where it was. A package puts the folder in
-    /// /usr/share/icons, where GTK looks anyway.
+    /// Adds the app's own icon, named by its app ID, `net.reqly.Reqly` or a development build's
+    /// striped `net.reqly.Reqly.Devel`, for the window and About, when Reqly runs from its build
+    /// folder: linux/packaging/icons, in the hicolor theme's folders, from the checkout it was
+    /// built from, while that's where it was. A package puts its icons in /usr/share/icons, where
+    /// GTK looks anyway, so the program it installs never looks in a checkout, even one where
+    /// its build's was, as in CI.
     @MainActor
     static func installAppIcon() {
-        guard let display = gdk_display_get_default(), let theme = gtk_icon_theme_get_for_display(display),
+        guard usesCheckoutIcons(program: ProxyGuard.currentExecutable),
+            let display = gdk_display_get_default(), let theme = gtk_icon_theme_get_for_display(display),
             FileManager.default.fileExists(atPath: builtFrom.appending(path: "hicolor").path)
         else { return }
         gtk_icon_theme_add_search_path(theme, builtFrom.path)
@@ -126,16 +161,27 @@ enum Icons {
     static let builtFrom = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appending(path: "packaging/icons", directoryHint: .isDirectory)
 
-    /// The icons' folder: Reqly's in `XDG_RUNTIME_DIR`, which only you can open, or in your cache
-    /// folder.
-    static func folder(environment: [String: String]) -> URL? {
+    /// The folder the package installs the program in.
+    static let installedFolder = "/usr/lib/reqly/"
+
+    /// Whether `program` takes the app's icon from the checkout it was built from: any program
+    /// but the package's, in ``installedFolder``.
+    static func usesCheckoutIcons(program: String) -> Bool {
+        !program.hasPrefix(installedFolder)
+    }
+
+    /// The icons' folder: `build`'s in `XDG_RUNTIME_DIR`, named by its app ID, which only you can
+    /// open, or its own in your cache folder.
+    static func folder(environment: [String: String], build: Build = .current) -> URL? {
         if let runtime = environment["XDG_RUNTIME_DIR"], runtime.hasPrefix("/") {
-            return URL(filePath: runtime, directoryHint: .isDirectory).appending(path: "net.reqly.Reqly/icons")
+            return URL(filePath: runtime, directoryHint: .isDirectory).appending(path: "\(build.appID)/icons")
         }
         let cache =
             environment["XDG_CACHE_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
             ?? environment["HOME"].map { $0 + "/.cache" }
-        return cache.map { URL(filePath: $0, directoryHint: .isDirectory).appending(path: "reqly/icons") }
+        return cache.map {
+            URL(filePath: $0, directoryHint: .isDirectory).appending(path: "\(build.folderName)/icons")
+        }
     }
 
     private static func svg(_ shapes: String) -> String {

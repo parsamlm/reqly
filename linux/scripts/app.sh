@@ -15,8 +15,8 @@
 # settings (linux/scripts/self-check.sh), and prints the report. Where Docker is, the self-check
 # runs in a container of its own, as an ordinary account, with no network but its own 127.0.0.1,
 # and only the scripts and saved sessions its parts use from the repository, read-only, where they
-# are in it, and the app's icons where the build had them, in /work, as Reqly looks for them in
-# the checkout it was built from.
+# are in it, and the app's icons and licenses list where the build had them, in /work, as Reqly
+# looks for them in the checkout it was built from.
 # Options:
 #   --volume NAME       the build volume (default reqly-linux-build). One build at a time uses it:
 #                       the container is named after it, so a second one is refused.
@@ -155,6 +155,7 @@ if [[ $command == self-check ]]; then
         bash -c "$inside" app.sh "${minutes}m" self-check --scratch-path /build ${jobs[@]+"${jobs[@]}"}
     # The whole repository mounted here makes the next build's tar see its folders change.
     sessions=core/Tests/TrafficStoreTests/Sessions
+    licenses=linux/packaging/acknowledgements.json
     kept=()
     [[ -z $pictures ]] || kept=(-v "$pictures:/pictures" -e REQLY_PICTURES=/pictures)
     [[ -z $poison ]] || kept+=(-e REQLY_POISON_FREED_MEMORY=1)
@@ -162,6 +163,8 @@ if [[ $command == self-check ]]; then
         --network none --user 1000:1000 \
         -v "$root/linux/scripts:/src/linux/scripts:ro" -v "$root/$sessions:/src/$sessions:ro" \
         -v "$root/linux/packaging/icons:/work/linux/packaging/icons:ro" \
+        -v "$root/$licenses:/work/$licenses:ro" -v "$root/$licenses:/src/$licenses:ro" \
+        -v "$root/linux/packaging/reqly:/src/linux/packaging/reqly:ro" \
         -v "$volume:/build:ro" ${kept[@]+"${kept[@]}"} "$image" \
         timeout --kill-after=30s "${minutes}m" /src/linux/scripts/self-check.sh /build/reqly ${rest[@]+"${rest[@]}"}
 fi

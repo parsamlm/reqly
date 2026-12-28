@@ -53,11 +53,12 @@ extension SelfCheck {
 
     // MARK: - The icon and the shortcuts
 
-    /// The icon theme has the app's icon, from linux/packaging/icons, as the window and About ask
-    /// for it.
+    /// The icon theme has the app's icon, from linux/packaging/icons, or from /usr/share/icons for
+    /// the package, as the window and About ask for it.
     private func checkAppIcon() throws {
         let theme = try present(gtk_icon_theme_get_for_display(gdk_display_get_default()), "there's no icon theme")
         try require(gtk_icon_theme_has_icon(theme, App.id) != 0, "the icon theme has no \(App.id)")
+        var folders: Set<String> = []
         for size: Int32 in [16, 48, 128, 512] {
             let icon = gtk_icon_theme_lookup_icon(
                 theme, App.id, nil, size, 1, GTK_TEXT_DIR_LTR, GtkIconLookupFlags(rawValue: 0))
@@ -65,12 +66,13 @@ extension SelfCheck {
             let file = gtk_icon_paintable_get_file(icon)
             defer { g_object_unref(raw(file)) }
             let path = takeString(g_file_get_path(file)) ?? ""
-            try require(
-                path.hasSuffix("/hicolor/\(size)x\(size)/apps/\(App.id).png"), "at \(size) pixels, the icon is \(path)")
+            let place = "/\(size)x\(size)/apps/\(App.id).png"
+            try require(path.hasSuffix("/hicolor" + place), "at \(size) pixels, the icon is \(path)")
+            folders.insert(String(path.dropLast(place.count)))
         }
         let name = string(gtk_window_get_icon_name(cast(window.window))) ?? ""
         try require(name == App.id, "the window's icon is \(name)")
-        note("app icon: \(App.id), at 16, 48, 128 and 512 pixels from \(Icons.builtFrom.path)/hicolor")
+        note("app icon: \(App.id), at 16, 48, 128 and 512 pixels from \(folders.sorted().joined(separator: ", "))")
     }
 
     /// Each shortcut has its action, on the window.

@@ -25,16 +25,22 @@ extension MainWindow {
         } catch {
             AppLog.write("couldn't save that Welcome to Reqly has shown: \(error.localizedDescription)")
         }
-        // Over the window once it's on the screen.
-        whenMapped { [weak self] in self?.showWelcome() }
+        // Over the window once it's on the screen. The offer to report a crash waits for it.
+        Self.welcomeIsDue = true
+        whenMapped { [weak self] in
+            Self.welcomeIsDue = false
+            self?.showWelcome()
+        }
     }
 
     /// Whether Welcome has shown by itself in this run.
     private static var welcomeHasShown = false
+    /// Whether Welcome is about to show by itself, once the window is on the screen.
+    static var welcomeIsDue = false
 
     /// Runs `body` once the window shows on the screen, at once if it does, after the frame
     /// that shows it.
-    private func whenMapped(_ body: @escaping @MainActor () -> Void) {
+    func whenMapped(_ body: @escaping @MainActor () -> Void) {
         let window = window
         let run: @MainActor () -> Void = {
             idle {

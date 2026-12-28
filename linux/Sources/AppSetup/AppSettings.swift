@@ -29,9 +29,26 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var allowsNetworkDevices = false
     /// Whether Welcome to Reqly has opened. It opens once, the first time Reqly does.
     public var hasSeenWelcome = false
+    /// Whether Reqly puts its icon in your panel's notification area, where your desktop shows one,
+    /// as it does at first, as on Windows and the Mac.
+    public var showsNotificationIcon = true
+    /// Whether Reqly has said, once, that it goes on in the panel as you close its window.
+    public var hasSaidItGoesOn = false
     /// The devices folded away in the sidebar, by their rows' keys, each once. Linux's own: Windows
     /// keeps them only while it runs.
     public var sidebarFoldedDevices: [String] = []
+    /// Whether Reqly asks apt.reqly.net for a newer version once a day, as it does at first, with
+    /// Windows' name.
+    public var checksForUpdates = true
+    /// When Reqly last heard from apt.reqly.net, with Windows' name, written as Windows writes it,
+    /// in ISO 8601. A check that couldn't reach it doesn't count.
+    public var lastCheckedForUpdates: Date?
+    /// The newest version Reqly has said is out, so it says so once for each, as a notification
+    /// or in Settings. Linux's own.
+    public var notifiedUpdate: String?
+    /// When Reqly last looked for reports of its own crashes, so it offers each once: see
+    /// ``CrashReports``. Kept as an ISO 8601 time, as Windows keeps it.
+    public var crashReportsCheckedAt: Date?
 
     public init() {}
 
@@ -59,6 +76,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
             (.hidesSecretsInSessions, \.hidesSecretsInSessions), (.hidesSecretsInHar, \.hidesSecretsInHar),
             (.harIncludesResponseBodies, \.harIncludesResponseBodies),
             (.allowsNetworkDevices, \.allowsNetworkDevices), (.hasSeenWelcome, \.hasSeenWelcome),
+            (.showsNotificationIcon, \.showsNotificationIcon), (.hasSaidItGoesOn, \.hasSaidItGoesOn),
         ]
         for (key, setting) in switches {
             if let isOn = try? container.decodeIfPresent(Bool.self, forKey: key) {
@@ -69,6 +87,35 @@ public struct AppSettings: Codable, Equatable, Sendable {
             var seen: Set<String> = []
             sidebarFoldedDevices = folded.filter { seen.insert($0).inserted }
         }
+        if let checks = try? container.decodeIfPresent(Bool.self, forKey: .checksForUpdates) {
+            checksForUpdates = checks
+        }
+        if let text = try? container.decodeIfPresent(String.self, forKey: .lastCheckedForUpdates) {
+            lastCheckedForUpdates = Self.date(text)
+        }
+        if let version = try? container.decodeIfPresent(String.self, forKey: .notifiedUpdate), !version.isEmpty {
+            notifiedUpdate = version
+        }
+        if let text = try? container.decodeIfPresent(String.self, forKey: .crashReportsCheckedAt) {
+            crashReportsCheckedAt = CrashReports.parseTime(text)
+        } else if let seconds = try? container.decodeIfPresent(Double.self, forKey: .crashReportsCheckedAt) {
+            // As JSONEncoder writes a date by itself.
+            crashReportsCheckedAt = Date(timeIntervalSinceReferenceDate: seconds)
+        }
+    }
+
+    /// A time in ISO 8601, as Windows writes one, with a fraction of a second or without, such as
+    /// `2026-10-16T09:41:00.1234567Z` or `2026-10-16T11:41:00+02:00`.
+    static func date(_ text: String) -> Date? {
+        let whole = ISO8601DateFormatter()
+        if let date = whole.date(from: text) {
+            return date
+        }
+        // Foundation reads up to three digits of a second's fraction; Windows writes seven.
+        let pattern = /^(.*T\d\d:\d\d:\d\d)(\.\d+)(.*)$/
+        guard let match = text.wholeMatch(of: pattern) else { return nil }
+        let fraction = Double("0" + match.output.2) ?? 0
+        return whole.date(from: String(match.output.1 + match.output.3))?.addingTimeInterval(fraction)
     }
 
     /// The settings in `file`, or the first settings when there's none or it isn't JSON.
@@ -83,6 +130,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public func save(to file: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var container = encoder.singleValueContainer()
+            try container.encode(date.formatted(CrashReports.isoTime))
+        }
         let data = try encoder.encode(self)
         let folder = file.deletingLastPathComponent()
         try FileManager.default.createDirectory(

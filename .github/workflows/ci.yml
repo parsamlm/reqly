@@ -17,6 +17,9 @@ on:
       - .github/workflows/website.yml
       - .github/workflows/release.yml
       - .github/workflows/windows*.yml
+      - .github/workflows/linux-release.yml
+      - .github/workflows/linux-apt.yml
+      - .github/workflows/linux-release-workflows.yml
   pull_request:
     paths-ignore:
       - '*.md'
@@ -29,6 +32,9 @@ on:
       - .github/workflows/website.yml
       - .github/workflows/release.yml
       - .github/workflows/windows*.yml
+      - .github/workflows/linux-release.yml
+      - .github/workflows/linux-apt.yml
+      - .github/workflows/linux-release-workflows.yml
 
 # A newer push to a pull request makes an older run's results moot. On main, a run that has
 # started always finishes.
@@ -94,6 +100,11 @@ jobs:
         run: >
           xcodebuild build -project mac/Reqly.xcodeproj -scheme Reqly -configuration Debug
           CODE_SIGNING_ALLOWED=NO
+
+      # From the core's checkouts, which its tests made, and those Xcode made for the packages only
+      # the app uses, such as Sparkle, in DerivedData.
+      - name: Check the Mac app's licenses list
+        run: python3 tools/acknowledgements.py --app mac --check
 
   # The Mac app optimized, as release.yml builds it, with the same Xcode, for Apple silicon and
   # Intel: the Debug build above is for the runner's own chip alone. On a job of its own, so it
@@ -209,17 +220,33 @@ jobs:
 
       # The checkout and its build go to ubuntu, whose build of the program then has nothing to do.
       # It gets a temporary folder of its own, since SwiftPM keeps its locks there, and root's are
-      # left behind.
+      # left behind. The crash part puts a stand-in for the systemd journal in /run/systemd/journal,
+      # where GLib looks for it, so that folder is one ubuntu may write in.
       - name: Run the app's self-check
         run: |
           chown -R ubuntu: .
           install -d -o ubuntu -g ubuntu /tmp/ubuntu
+          install -d -m 1777 /run/systemd/journal
           runuser -u ubuntu -- env TMPDIR=/tmp/ubuntu linux/scripts/app.sh self-check
 
-  # Reqly for Linux's release program, as a desktop runs it: Swift's runtime inside, and only the
-  # system's libraries beside it. It's built once, here, for the self-check on the newer systems
-  # below, beside the job above rather than in it, since a job that needs another waits for all of
-  # it, tests and self-check too. Kept with the run for three days, for running those again.
+  # Reqly for Linux's package, as people install it: the release program, built as the package's with
+  # -DREQLY_PACKAGE, so it's net.reqly.Reqly, as no other build is, with Swift's runtime inside and no
+  # RUNPATH, packed by linux/scripts/package.sh as a .deb, with its debug information apart. Its
+  # keyring is a throwaway key made in the run, never the apt repository's, and its version is the
+  # app's numbers with ~~ci<run>-1, such as 1.0.0~~ci<run>-1, which dpkg puts below every beta and
+  # release of those numbers, such as 1.0.0~beta.1-1 and 1.0.0-1, so nothing CI builds can pass for
+  # one. The key is shaped like the real one: a main key that only certifies, and a signing
+  # subkey. Its secret half is deleted as soon as its public keyring is exported, so nothing can
+  # sign for the keyring the package carries: check-package-apt.sh makes a key of its own. It's
+  # made as if in 2020, so it's older than any key of Reqly's: postinst copies a keyring only when
+  # it's at least as new as the one it copied before, so a CI package installed over a Reqly from
+  # apt leaves that Reqly's key in place. It's built once, here, for the package's checks and the
+  # self-check on the newer systems below, beside the linux-app job rather than in it, since a job
+  # that needs another waits for all of it, tests and self-check too. The .deb and the debug file
+  # are kept with the run for three days. The .deb is for CI alone, as linux/README.md says:
+  # installed elsewhere, it adds a source for apt.reqly.net that apt can't read, as apt.reqly.net is
+  # never signed with its key, unless /etc/default/reqly says add_repository=no. The licenses list's
+  # check runs here, after the build has checked out the packages it reads.
   linux-app-release:
     name: Linux app's release build (${{ matrix.arch }})
     strategy:
@@ -243,28 +270,201 @@ jobs:
           apt-get update && apt-get install -y --no-install-recommends
           libsqlite3-dev zlib1g-dev pkg-config
           libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libsecret-1-dev
+          chrpath python3
 
+      # With only the versions linux/Package.resolved pins, which the licenses list's check below
+      # says are the core's, so the update check's SwiftNIO and swift-nio-ssl are the core's own.
       - name: Build the release program
-        run: linux/scripts/app.sh build -c release --product reqly --static-swift-stdlib
+        run: >
+          linux/scripts/app.sh build -c release --product reqly --static-swift-stdlib
+          -Xswiftc -DREQLY_PACKAGE --disable-local-rpath --force-resolved-versions
 
-      # Artifacts don't keep files' modes, so the program goes in a tar.
-      - name: Pack it
-        run: tar -C linux/.build/release -cf linux/.build/reqly-${{ matrix.arch }}.tar reqly
+      # Before the list's own check: how it tells a file with a license of its own in a package's sources.
+      - name: Test the licenses list's checks
+        run: python3 tools/test_acknowledgements.py
+
+      - name: Check the licenses list
+        run: python3 tools/acknowledgements.py --app linux --check --checkouts linux/.build/checkouts
+
+      # Windows' list, from the same checkouts: its packages are the core's, which linux/ resolves too.
+      # The Mac's is checked in build-and-test, after Xcode has checked out Sparkle.
+      - name: Check the Windows app's licenses list
+        run: python3 tools/acknowledgements.py --app windows --check --checkouts linux/.build/checkouts
+
+      # With linux/scripts/throwaway-keyring.sh, as linux-release.yml's runs by hand make theirs until
+      # Reqly's key is committed. Only its public keyring is kept: the key's folder goes, and its
+      # agent, once that's exported. As the real key will be once it has moved on to its next subkey:
+      # a first subkey, as if on 2020-01-01, a second a month later, and the first revoked a month
+      # after that, so the time package.sh writes beside it is the revocation's, which a step below
+      # checks.
+      - name: Make a throwaway key
+        run: bash linux/scripts/throwaway-keyring.sh linux/.build/package/ci-keyring.pgp
+
+      # As the image's ordinary account, which gets the folder the package goes in. The version is
+      # the app's numbers, without what follows its -, such as -dev or -beta.1, and two tildes, which
+      # sort before one: 1.0.0~~ci42-1 comes before 1.0.0~beta.1-1, while 1.0.0~ci42-1 would come
+      # after it.
+      - name: Make the package
+        shell: bash
+        run: |
+          app=$(linux/.build/release/reqly --version | sed -n '1s/^Reqly \([0-9.]*\).*/\1/p')
+          [[ -n $app ]]
+          chown ubuntu: linux/.build/package
+          runuser -u ubuntu -- linux/scripts/package.sh \
+            linux/.build/release/reqly "$app~~ci${{ github.run_number }}-1" \
+            ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }} linux/.build/package/ci-keyring.pgp linux/.build/package
+
+      # Beside the keyring it carries, how new it is: the newest time on any key, subkey or signature
+      # in it, here the revocation's, which is after both subkeys, and the keyring's sum.
+      - name: Check how new it says the keyring is
+        shell: bash
+        run: |
+          said=$(dpkg-deb --fsys-tarfile linux/.build/package/reqly_*.deb |
+            tar -xOf - ./usr/share/reqly/reqly-archive-keyring.time)
+          sum=$(sha256sum < linux/.build/package/ci-keyring.pgp | cut -d ' ' -f 1)
+          [[ $said == "$(date -u -d 2020-03-01 +%s) $sum" ]] ||
+            { echo "::error::The package says its keyring's time and sum are $said"; exit 1; }
+
+      # symbolicate.sh, which reads a release's crash reports with its debug information, with the
+      # package's: Swift's report and the issue's text, made here for this build, must give a
+      # function's line, and reports made to do harm, as one attached to an issue may come from
+      # anyone, must run nothing, look in no other folder, and show none of a terminal's controls.
+      - name: Check symbolicate.sh
+        run: bash linux/scripts/check-symbolicate.sh linux/.build/package/reqly_*.debug
+
+      # apt trusts every key in the package's keyring for apt.reqly.net, so package.sh takes Reqly's
+      # public key alone, shaped as the real one is: never armored text, a secret key, or a keyring
+      # with another main key in it, as gpg --export without a key's ID makes; never a main key that
+      # can sign, or one that has expired; never one with no subkey that can sign today, as when it
+      # has none, or only one for encryption, or one that has expired; and never keys in OpenPGP's
+      # version 5, as gpg 2.4 makes for ed448, which Ubuntu's gpgv and Debian 13's sqv don't read;
+      # never one with a signature made in the future, as on a computer whose clock was ahead,
+      # which would keep every later keyring out; and never one that revokes a subkey as superseded,
+      # from which Debian 13's sqv still takes a list that says it was signed before the revocation.
+      # The keys are made here, in a folder of the step's own, starting with one shaped like Reqly's,
+      # the expired ones as if it were 2020, and the future one's second user ID as if it were 2099.
+      - name: Check that it refuses other keyrings
+        shell: bash
+        run: |
+          export GNUPGHOME=$RUNNER_TEMP/refused-gnupg
+          install -d -m 0700 "$GNUPGHOME"
+          gpg=(gpg --batch --pinentry-mode loopback --passphrase '')
+          then=(--faked-system-time 20200101T000000)
+          fpr() { gpg --batch --with-colons --list-keys "$1" | awk -F: '$1 == "fpr" { print $10; exit }'; }
+          refused=$RUNNER_TEMP/refused
+          install -d -o ubuntu -g ubuntu "$refused"
+          "${gpg[@]}" --quick-gen-key 'Shaped like Reqly <shaped@reqly.invalid>' ed25519 cert never
+          "${gpg[@]}" --quick-add-key "$(fpr shaped@reqly.invalid)" ed25519 sign never
+          gpg --batch --armor --export > "$refused/armored.asc"
+          { gpg --batch --export; "${gpg[@]}" --export-secret-subkeys; } > "$refused/secret.pgp"
+          "${gpg[@]}" --quick-gen-key 'Someone else <else@reqly.invalid>' ed25519 cert never
+          gpg --batch --export > "$refused/two.pgp"
+          gpg --batch --export else@reqly.invalid > "$refused/no-subkey.pgp"
+          "${gpg[@]}" --quick-add-key "$(fpr else@reqly.invalid)" cv25519 encr never
+          gpg --batch --export else@reqly.invalid > "$refused/encrypt-only.pgp"
+          "${gpg[@]}" "${then[@]}" --quick-gen-key 'Expired subkey <expired@reqly.invalid>' ed25519 cert never
+          "${gpg[@]}" "${then[@]}" --quick-add-key "$(fpr expired@reqly.invalid)" ed25519 sign 2020-12-31
+          gpg --batch --export expired@reqly.invalid > "$refused/expired-subkey.pgp"
+          "${gpg[@]}" "${then[@]}" --quick-gen-key 'Expired main key <gone@reqly.invalid>' ed25519 cert 2020-06-01
+          "${gpg[@]}" "${then[@]}" --quick-add-key "$(fpr gone@reqly.invalid)" ed25519 sign never
+          gpg --batch --export gone@reqly.invalid > "$refused/expired-main-key.pgp"
+          "${gpg[@]}" --quick-gen-key 'Main key signs <signs@reqly.invalid>' ed25519 sign,cert never
+          "${gpg[@]}" --quick-add-key "$(fpr signs@reqly.invalid)" ed25519 sign never
+          gpg --batch --export signs@reqly.invalid > "$refused/main-signs.pgp"
+          "${gpg[@]}" --quick-gen-key 'Version 5 <five@reqly.invalid>' ed448 cert never
+          "${gpg[@]}" --quick-add-key "$(fpr five@reqly.invalid)" ed448 sign never
+          gpg --batch --export five@reqly.invalid > "$refused/version-5.pgp"
+          "${gpg[@]}" --quick-gen-key 'Future <future@reqly.invalid>' ed25519 cert never
+          "${gpg[@]}" --quick-add-key "$(fpr future@reqly.invalid)" ed25519 sign never
+          "${gpg[@]}" --faked-system-time 20990101T000000 --quick-add-uid "$(fpr future@reqly.invalid)" \
+            'Future <later@reqly.invalid>'
+          gpg --batch --export future@reqly.invalid > "$refused/future.pgp"
+          "${gpg[@]}" --quick-gen-key 'Superseded <superseded@reqly.invalid>' ed25519 cert never
+          "${gpg[@]}" --quick-add-key "$(fpr superseded@reqly.invalid)" ed25519 sign never
+          "${gpg[@]}" --quick-add-key "$(fpr superseded@reqly.invalid)" ed25519 sign never
+          printf 'key 1\nrevkey\ny\n2\n\ny\nsave\n' |
+            "${gpg[@]}" --command-fd 0 --edit-key "$(fpr superseded@reqly.invalid)" > /dev/null 2>&1
+          gpg --batch --export superseded@reqly.invalid > "$refused/superseded.pgp"
+          [[ $(gpg --batch --list-packets "$refused/superseded.pgp") == *'revocation reason 0x01 '* ]]
+          chown ubuntu: "$refused"/*
+          for case in 'armored.asc:armored text' 'secret.pgp:has a secret key' 'two.pgp:has 2 main keys' \
+            'no-subkey.pgp:has no subkey that can sign' 'encrypt-only.pgp:has no subkey that can sign' \
+            'expired-subkey.pgp:has no subkey that can sign' 'expired-main-key.pgp:main key has expired' \
+            'main-signs.pgp:main key can sign' "version-5.pgp:aren't OpenPGP's version 4" \
+            'future.pgp:in the future' 'superseded.pgp:revokes a subkey as superseded'; do
+            file=${case%%:*} reason=${case#*:}
+            if said=$(runuser -u ubuntu -- linux/scripts/package.sh linux/.build/release/reqly 1.0.0~~ci1-1 \
+              ${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }} "$refused/$file" "$refused/out" 2>&1); then
+              echo "::error::package.sh packed $file"; exit 1
+            fi
+            grep -qF -- "$reason" <<< "$said" || { echo "::error::package.sh refused $file otherwise: $said"; exit 1; }
+            echo "$file: $said"
+          done
+
+      # The licenses list's From your system names each library the program and the backtracer need,
+      # and no other but the other architecture's loader, so the list never says Reqly uses a library
+      # it doesn't. package.sh reads the list beside it, so each case is a copy of the script with a
+      # list of its own: one without the Vulkan loader, and one with a library nothing needs. Both
+      # stop before anything is built, in a second or two.
+      - name: Check that it refuses a licenses list that names other libraries
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/listed.py" <<'EOF'
+          import json, sys
+          listed = json.load(sys.stdin)
+          libraries = listed["system"]["libraries"]
+          if sys.argv[1] == "missing":
+              libraries[:] = [library for library in libraries if "libvulkan.so.1" not in library["files"]]
+          else:
+              libraries.append({"name": "Planted", "license": "MIT License", "files": ["libplanted.so.1"]})
+          json.dump(listed, sys.stdout)
+          EOF
+          arch=${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}
+          for case in 'missing:needs libraries the licenses list' 'unused:names libraries neither'; do
+            name=${case%%:*} reason=${case#*:} copy=$RUNNER_TEMP/listed-$name
+            install -d -o ubuntu -g ubuntu "$copy/linux/scripts" "$copy/linux/packaging" "$copy/out"
+            install -m 0755 linux/scripts/package.sh "$copy/linux/scripts/"
+            python3 "$RUNNER_TEMP/listed.py" "$name" < linux/packaging/acknowledgements.json \
+              > "$copy/linux/packaging/acknowledgements.json"
+            if said=$(runuser -u ubuntu -- "$copy/linux/scripts/package.sh" linux/.build/release/reqly 1.0.0~~ci1-1 \
+              "$arch" linux/.build/package/ci-keyring.pgp "$copy/out" 2>&1); then
+              echo "::error::package.sh packed a list with $name libraries"; exit 1
+            fi
+            if ! grep -qF -- "$reason" <<< "$said"; then
+              echo "::error::package.sh refused the list with $name libraries otherwise: $said"; exit 1
+            fi
+            echo "$name: $said"
+          done
 
       - name: Keep it with the run
         uses: actions/upload-artifact@v7
         with:
-          name: reqly-linux-app-${{ matrix.arch }}
-          path: linux/.build/reqly-${{ matrix.arch }}.tar
+          name: reqly-linux-package-${{ matrix.arch }}
+          path: linux/.build/package/*.deb
           if-no-files-found: error
           retention-days: 3
 
-  # The release program's whole self-check on the newer systems Reqly for Linux supports, Debian 13
+      - name: Keep its debug information with the run
+        uses: actions/upload-artifact@v7
+        with:
+          name: reqly-linux-debug-${{ matrix.arch }}
+          path: linux/.build/package/*.debug
+          if-no-files-found: error
+          retention-days: 3
+
+  # The package's whole self-check on the newer systems Reqly for Linux supports, Debian 13
   # (GTK 4.18, libadwaita 1.7) and Ubuntu 26.04 (GTK 4.22, libadwaita 1.9), where libadwaita moves
-  # the focus and draws text in ways 1.5 doesn't. Each gets the libraries the program needs, what
-  # the self-check runs on headless, as linux/docker/Dockerfile has for Ubuntu 24.04, and the
-  # desktop's own font, as GNOME sets it. The checkout is where the build's was, so the program
-  # finds its icons in it, and the self-check runs as an ordinary account, as above.
+  # the focus and draws text in ways 1.5 doesn't. Each installs the .deb with apt, which brings the
+  # libraries the program needs, with what the self-check runs on headless, as
+  # linux/docker/Dockerfile has for Ubuntu 24.04, and the desktop's own font, as GNOME sets it.
+  # It says add_repository=no first, so the package never adds apt.reqly.net here, and apt-get
+  # update fails on any source it can't read. Every job that installs the .deb does the same, but
+  # for linux-package's apt cases: there the package adds its source, and check-package-apt.sh runs
+  # apt-get update only while no source names apt.reqly.net, and sends anything for it to a port
+  # where nothing listens. The self-check runs the installed program as an ordinary account, as
+  # above, with the scripts and saved sessions its parts use from the checkout. The program finds
+  # its icons in /usr/share/icons alone, never in the checkout, though it was built at the same
+  # path.
   linux-app-elsewhere:
     name: Linux app on ${{ matrix.system.name }} (${{ matrix.arch }})
     needs: linux-app-release
@@ -282,19 +482,27 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.system.image }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install GTK and what the self-check runs on
+      - name: Get the package
+        uses: actions/download-artifact@v8
+        with:
+          name: reqly-linux-package-${{ matrix.arch }}
+          path: linux/.build/package
+
+      - name: Install it, with what the self-check runs on
         env:
           DEBIAN_FRONTEND: noninteractive
-        run: >
-          apt-get update && apt-get install -y --no-install-recommends
-          libgtk-4-1 libadwaita-1-0 libgtksourceview-5-0 libsecret-1-0 libsqlite3-0 zlib1g libstdc++6
-          ca-certificates tzdata libgl1-mesa-dri libegl1
-          fonts-cantarell fonts-dejavu-core adwaita-icon-theme librsvg2-common ${{ matrix.system.fonts }}
-          libgtk-4-bin xvfb xauth dbus at-spi2-core python3-pyatspi libglib2.0-bin x11-utils imagemagick
+        run: |
+          mkdir -p /etc/default
+          printf 'add_repository=no\n' > /etc/default/reqly
+          apt-get update --error-on=any
+          apt-get install -y --no-install-recommends ./linux/.build/package/reqly_*.deb \
+            tzdata libgl1-mesa-dri libegl1 \
+            fonts-cantarell fonts-dejavu-core adwaita-icon-theme ${{ matrix.system.fonts }} \
+            libgtk-4-bin xvfb xauth dbus at-spi2-core python3-pyatspi libglib2.0-bin x11-utils imagemagick
 
       # Debian 13's GNOME has no Adwaita Sans package, so it's Cantarell, GNOME's font before 48.
       - name: Use the desktop's font
@@ -302,19 +510,300 @@ jobs:
           mkdir -p /etc/gtk-4.0
           printf '[Settings]\ngtk-font-name=%s\n' '${{ matrix.system.font }}' > /etc/gtk-4.0/settings.ini
 
-      - name: Get the release program
-        uses: actions/download-artifact@v8
-        with:
-          name: reqly-linux-app-${{ matrix.arch }}
-          path: linux/.build
-
-      - name: Unpack it
-        run: tar -C linux/.build -xf linux/.build/reqly-${{ matrix.arch }}.tar
-
+      # With /run/systemd/journal for the crash part's stand-in for the journal, as above.
       - name: Run its self-check
         run: |
           useradd --create-home tester
-          runuser -u tester -- linux/scripts/self-check.sh linux/.build/reqly
+          install -d -m 1777 /run/systemd/journal
+          runuser -u tester -- linux/scripts/self-check.sh /usr/lib/reqly/reqly
+
+      # Through the launcher, a crash's report goes to the launcher's Crashes folder, which is in the
+      # self-check's scratch folder, and that goes as the self-check ends. So after a crash,
+      # self-check.sh prints what's in it. A stand-in for the program checks that: it writes a
+      # report there and is killed, as a crash would end it.
+      - name: Check that the self-check prints a report the launcher kept
+        shell: bash
+        run: |
+          stand_in=$(mktemp -d)
+          cat > "$stand_in/reqly" <<'EOF'
+          #!/bin/sh
+          mkdir -p "$XDG_STATE_HOME/reqly/Crashes"
+          printf '{"crashed": "the stand-in"}' > "$XDG_STATE_HOME/reqly/Crashes/reqly-1-1.json"
+          kill -s KILL $$
+          EOF
+          chmod -R a+rX "$stand_in" && chmod a+x "$stand_in/reqly"
+          if said=$(runuser -u tester -- linux/scripts/self-check.sh "$stand_in/reqly" 2>&1); then
+            echo "::error::The self-check passed with a stand-in that crashed: $said"; exit 1
+          fi
+          echo "$said"
+          grep -qF '{"crashed": "the stand-in"}' <<< "$said" || { echo "::error::It didn't print the report."; exit 1; }
+
+      # The launcher, /usr/bin/reqly, sets SWIFT_BACKTRACE for the program alone, which takes it out
+      # of its environment as it starts, so the apps it starts don't send their crash reports to
+      # Reqly's Crashes folder. Only a run through the launcher has it, so the terminal part runs
+      # again that way: its terminal must not get it. Only that part: the others run the program
+      # directly, so a crash in them writes its report to the standard error.
+      - name: Run its terminal part through the launcher
+        run: runuser -u tester -- linux/scripts/self-check.sh /usr/bin/reqly --smoke-parts terminal
+
+  # The package on each system Reqly for Linux supports, Ubuntu 24.04, Ubuntu 26.04 and Debian 13,
+  # as apt installs it: first without Recommends, so its Depends alone must be enough for
+  # reqly --version, and must bring GTK's SVG loader, without which GTK 4.14 and 4.18 show no
+  # symbolic icon, Adwaita's or Reqly's own; then, after a purge, with them. In between, the desktop
+  # file and the AppStream metainfo it installs are checked, the app's icon at its 8 sizes, the
+  # notification area's glyph, and the launcher's Crashes folder: only its account can open it.
+  # Those installs write add_repository=no and check every source first, as linux-app-elsewhere
+  # does. On Ubuntu 24.04 x64, the build's own system, lintian checks the package, failing on any
+  # error or warning its overrides don't explain, and dpkg-shlibdeps says what the programs need,
+  # each of which Depends must name or bring: a library counts when apt-cache depends, following
+  # only Depends, reaches it from the package. Installed with Recommends, the program's update
+  # check runs, its self-check's updates part, as an ordinary account, against the part's own
+  # stand-in for apt.reqly.net, never apt.reqly.net itself, then its about part, with the licenses
+  # list the package installed. On Ubuntu 24.04, which
+  # linux-app-elsewhere leaves out, the self-check's crash part runs on the package as installed,
+  # as the whole self-check does there. Then the apt repository's script is checked, and what the
+  # package does to apt, through a repository built from it, mostly without add_repository=no.
+  # Each system's dpkg also checks the answers DebianVersion's tests expect.
+  linux-package:
+    name: Linux package on ${{ matrix.system.name }} (${{ matrix.arch }})
+    needs: linux-app-release
+    strategy:
+      fail-fast: false
+      matrix:
+        # verifier is what apt checks a repository's signatures with there.
+        system:
+          - { name: Ubuntu 24.04, image: 'ubuntu:24.04', verifier: gpgv }
+          - { name: Ubuntu 26.04, image: 'ubuntu:26.04', verifier: gpgv }
+          - { name: Debian 13, image: 'debian:13', verifier: sqv }
+        arch: [x64, arm64]
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.system.image }}
+    timeout-minutes: 25
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Get the package
+        uses: actions/download-artifact@v8
+        with:
+          name: reqly-linux-package-${{ matrix.arch }}
+          path: package
+
+      # The update check orders versions as dpkg does, as Debian Policy 5.6.12 says, and its tests
+      # expect the answers in this file: dpkg --compare-versions' own, for every pair of a few dozen
+      # versions, with tildes, epochs and Reqly's own, such as 1.0.0~~ci42-1 and 1.1.0~beta.1-1.
+      - name: Check that dpkg orders versions as DebianVersion's tests expect
+        run: sh linux/scripts/check-debian-versions.sh linux/Tests/AppSetupTests/DebianVersions.txt
+
+      - name: Install it without Recommends
+        run: |
+          mkdir -p /etc/default
+          printf 'add_repository=no\n' > /etc/default/reqly
+          apt-get update --error-on=any
+          apt-get install -y --no-install-recommends ./package/reqly_*.deb
+          # dpkg --verify exits with 0 whatever it finds, so what it prints decides. Ubuntu's images
+          # leave out every man page, which it lists as missing.
+          bad=$(dpkg --verify reqly | grep -v '^missing  *\(c \)\{0,1\}/usr/share/man/' || true)
+          [ -z "$bad" ] || { echo "::error::Files differ from the package's md5sums:"; echo "$bad"; exit 1; }
+          ls /usr/lib/*/gdk-pixbuf-2.0/2.10.0/loaders/ | grep -q svg ||
+            { echo "::error::GTK has no SVG loader, so it shows no symbolic icons"; exit 1; }
+
+      - name: Start it
+        shell: bash
+        run: |
+          reqly --version
+          [[ $(reqly --version | sed -n 2p) == 'App ID: net.reqly.Reqly' ]]
+          useradd --create-home tester
+          runuser -u tester -- env -i HOME=/home/tester PATH=/usr/bin:/bin reqly --version
+          [[ $(stat -c %a /home/tester/.local/state/reqly/Crashes) == 700 ]]
+          /usr/lib/reqly/swift-backtrace --help > /dev/null
+          for size in 16 24 32 48 64 128 256 512; do
+            icon=/usr/share/icons/hicolor/${size}x$size/apps/net.reqly.Reqly.png
+            [[ -f $icon ]] || { echo "::error::The package has no $icon"; exit 1; }
+          done
+          # The notification area's glyph, which panels find by name in hicolor.
+          glyph=/usr/share/icons/hicolor/symbolic/apps/net.reqly.Reqly-symbolic.svg
+          cmp "$glyph" linux/packaging/icons/hicolor/symbolic/apps/net.reqly.Reqly-symbolic.svg ||
+            { echo "::error::The package has no $glyph, or another"; exit 1; }
+
+      - name: Check its desktop file and metainfo
+        run: |
+          apt-get install -y --no-install-recommends desktop-file-utils appstream
+          desktop-file-validate /usr/share/applications/net.reqly.Reqly.desktop
+          appstreamcli validate --no-net /usr/share/metainfo/net.reqly.Reqly.metainfo.xml
+
+      - name: Check it with lintian
+        if: matrix.system.image == 'ubuntu:24.04' && matrix.arch == 'x64'
+        run: |
+          apt-get install -y --no-install-recommends lintian
+          runuser -u tester -- lintian --fail-on error,warning --display-info --show-overrides package/reqly_*.deb
+
+      # dpkg-shlibdeps reads a source package's folders: debian/control, and the package's files in
+      # debian/reqly, with DEBIAN.
+      - name: Check that Depends covers what the programs need
+        if: matrix.system.image == 'ubuntu:24.04' && matrix.arch == 'x64'
+        shell: bash
+        run: |
+          apt-get install -y --no-install-recommends dpkg-dev
+          mkdir -p shlibs/debian
+          printf 'Source: reqly\n\nPackage: reqly\nArchitecture: any\n' > shlibs/debian/control
+          dpkg-deb -R package/reqly_*.deb shlibs/debian/reqly
+          needs=$(cd shlibs && dpkg-shlibdeps -O -edebian/reqly/usr/lib/reqly/reqly \
+            -edebian/reqly/usr/lib/reqly/swift-backtrace | sed -n 's/^shlibs:Depends=//p')
+          [[ -n $needs ]]
+          echo "dpkg-shlibdeps: $needs"
+          named=$(dpkg-query -W -f='${Depends}' reqly | tr ',' '\n' | sed 's/^ *//; s/[ :].*//')
+          reached=$(apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts --no-breaks \
+            --no-replaces --no-enhances reqly | sed -n 's/^\([a-z0-9][^ :]*\).*/\1/p' | sort -u)
+          missing=
+          for need in $(tr ',' '\n' <<< "$needs" | sed 's/^ *//; s/[ :].*//'); do
+            if grep -qx -- "$need" <<< "$named"; then
+              echo "$need: in Depends"
+            elif grep -qx -- "$need" <<< "$reached"; then
+              echo "$need: through Depends"
+            else
+              missing="$missing $need"
+            fi
+          done
+          [[ -z $missing ]] || { echo "::error::Depends doesn't bring what the programs need:$missing"; exit 1; }
+
+      # postrm runs on purge, and takes out the key postinst copied, as no source names it. Only
+      # /etc/default/reqly, which this job wrote, stays.
+      - name: Purge it
+        shell: bash
+        run: |
+          apt-get purge -y reqly
+          kept='-path /proc -o -path /home -o -path /tmp'
+          left=$(find / -xdev \( $kept -o -path "$HOME" -o -path "$GITHUB_WORKSPACE" \) -prune \
+            -o -name '*reqly*' ! -path /etc/default/reqly -print)
+          [[ -z $left ]] || { echo "::error::Purging left$(printf ' %s' $left)"; exit 1; }
+
+      - name: Install it with Recommends
+        shell: bash
+        run: |
+          apt-get install -y ./package/reqly_*.deb
+          for recommended in gsettings-desktop-schemas tzdata; do
+            [[ $(dpkg-query -W -f='${db:Status-Abbrev}' "$recommended") == ii* ]]
+          done
+          runuser -u tester -- env -i HOME=/home/tester PATH=/usr/bin:/bin reqly --version
+
+      # The installed program's update check, with what the self-check runs on headless, as
+      # linux-app-elsewhere has it, but for the pictures' tools and fonts, which this part doesn't
+      # use. pyatspi hears what screen readers hear once Check Now's check is done. Its stand-in
+      # for apt.reqly.net is a server on 127.0.0.1 in the container.
+      - name: Run its update check's self-check
+        run: |
+          apt-get install -y --no-install-recommends tzdata libgl1-mesa-dri libegl1 fonts-dejavu-core \
+            adwaita-icon-theme libgtk-4-bin xvfb xauth dbus at-spi2-core python3-pyatspi libglib2.0-bin x11-utils
+          runuser -u tester -- linux/scripts/self-check.sh /usr/lib/reqly/reqly --smoke-parts updates
+
+      # About, with Open-Source Licenses, which must show every entry of the list the package
+      # installed, /usr/share/reqly/acknowledgements.json, and From your system. About 13 seconds,
+      # and 20 on Ubuntu 26.04, whose libadwaita 1.9 gives the licenses their search.
+      - name: Run the self-check's about part
+        run: runuser -u tester -- linux/scripts/self-check.sh /usr/lib/reqly/reqly --smoke-parts about
+
+      # The package's program crashes on purpose, in each of its six places and through the
+      # launcher, and each crash's report must come within 3 seconds, name its function, and be
+      # offered at the next launch, and at a launch that finds only Swift's report. Its log says
+      # how many frames each report has, and where its stack ends, so a system whose stacks are
+      # cut short shows there. With /run/systemd/journal for its stand-in for the journal, as in
+      # linux-app. About 20 seconds, after the packages the self-check runs on.
+      - name: Run the self-check's crash part
+        if: matrix.system.image == 'ubuntu:24.04'
+        run: |
+          apt-get install -y --no-install-recommends libgl1-mesa-dri libegl1 \
+            fonts-cantarell fonts-dejavu-core adwaita-icon-theme \
+            libgtk-4-bin xvfb xauth dbus at-spi2-core python3-pyatspi libglib2.0-bin x11-utils imagemagick
+          install -d -m 1777 /run/systemd/journal
+          runuser -u tester -- linux/scripts/self-check.sh /usr/lib/reqly/reqly --smoke-parts crash
+
+      # apt-repository.sh, which builds apt.reqly.net's tree, on stand-in packages and throwaway
+      # keys, with apt reading what it builds through a file: source.
+      - name: Check apt-repository.sh
+        run: |
+          apt-get install -y --no-install-recommends apt-utils gpg gpg-agent gpgv xz-utils curl jq
+          bash linux/scripts/check-apt-repository.sh ${{ matrix.system.verifier }}
+
+      # With a repository apt-repository.sh builds from this package and a copy one version higher,
+      # repacked with a throwaway key the step makes, which signs it, the higher copy with a newer
+      # keyring that has a second subkey, and a second repository only that subkey signs: the
+      # package's source and key on a fresh install, the opt-out, a source you wrote, a source you
+      # deleted, remove and purge, apt-get update through the package's own Signed-By, and an
+      # upgrade through apt, which brings the newer key. Then that an older package installed by
+      # hand leaves the newer key, so apt still reads the second repository, and does after a purge
+      # that kept the key for a source you wrote too; a key that's missing or changed by other hands;
+      # a keyring as new as the one noted, with other bytes; a package whose keyring's time and sum
+      # are damaged; and a source folder or settings file it can't write, where it must still
+      # install. Most cases install it without add_repository=no, so it writes its source for
+      # apt.reqly.net, but it never reaches https://apt.reqly.net: the script says how. Its apt-get
+      # update reads only the cases' own sources, so it needs neither Ubuntu's nor Debian's archive.
+      - name: Check what the package does to apt
+        run: bash linux/scripts/check-package-apt.sh package --verifier ${{ matrix.system.verifier }}
+
+  # The scripts .github/workflows/linux-release.yml and linux-apt.yml run, which GitHub runs only
+  # once they're on main, so this checks them here, with keys made and thrown away, stand-ins for
+  # gh and ssh, and a local bare repository in place of reqly-apt (linux/scripts/check-release-scripts.sh):
+  # release-version.sh against made-up lists of releases, each refusal and each pass, for a tag and
+  # a run by hand; release-draft.sh, with the keyring's time against the release before's and the
+  # commit the tag names; apt-publish.sh's steps, with the subkey's end, a release that's a draft or
+  # the latest, a suite's newest going back, and the deploy, as one commit with no history; and that
+  # both workflows' actions are pinned to their commits, which linux-release-workflows.yml checks
+  # too when only the workflows change, as this workflow leaves them out of its paths. About 40
+  # seconds, after the packages it uses.
+  linux-release-scripts:
+    name: Linux release scripts on ${{ matrix.system.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - { name: Ubuntu 24.04, image: 'ubuntu:24.04' }
+          - { name: Ubuntu 26.04, image: 'ubuntu:26.04' }
+          - { name: Debian 13, image: 'debian:13' }
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.system.image }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install what the scripts use
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: >
+          apt-get update && apt-get install -y --no-install-recommends
+          jq gpg gpg-agent gpgv git apt-utils xz-utils
+
+      - name: Check the release workflows' scripts
+        run: bash linux/scripts/check-release-scripts.sh
+
+      # Once Reqly's public keyring is committed, it must hold the subkey that the repository
+      # variable APT_SIGNING_FINGERPRINT names, in force, as a tag needs, so its pull request shows it.
+      - name: Check the committed keyring
+        shell: bash
+        env:
+          APT_SIGNING_FINGERPRINT: ${{ vars.APT_SIGNING_FINGERPRINT }}
+        run: |
+          if [[ ! -e linux/packaging/reqly-archive-keyring.pgp ]]; then
+            echo "Reqly's public keyring isn't committed yet."
+            exit 0
+          elif [[ -z $APT_SIGNING_FINGERPRINT ]]; then
+            echo "This run can't read the APT_SIGNING_FINGERPRINT variable, so it can't check the keyring."
+            exit 0
+          fi
+          echo '[]' > "$RUNNER_TEMP/no-releases.json"
+          said=$(env -u GITHUB_ACTIONS -u GITHUB_OUTPUT \
+            bash linux/scripts/release-version.sh rehearsal 1 --releases "$RUNNER_TEMP/no-releases.json" 2>&1)
+          echo "$said"
+          if ! grep -qx 'throwaway=false' <<< "$said"; then
+            echo "::error::The committed keyring hasn't the subkey APT_SIGNING_FINGERPRINT names, in force."
+            exit 1
+          fi
 
   # libReqlyCore.so for release, with the parts of Swift's runtime it needs and its debug
   # information apart (linux/scripts/stage-core.sh). The Linux app won't load it. It's built

@@ -101,3 +101,46 @@ gboolean reqly_is_main_thread(void) { return gettid() == getpid(); }
 const gchar *reqly_type_name(gpointer object) { return G_OBJECT_TYPE_NAME(object); }
 
 void reqly_line_buffered_stdout(void) { setvbuf(stdout, NULL, _IOLBF, 0); }
+
+// What g_log_set_always_fatal() had, with G_DEBUG's fatal-warnings and fatal-criticals, as the
+// writer was set. GLib reads G_DEBUG as it loads.
+static GLogLevelFlags always_fatal;
+
+// As g_log_writer_default() writes where the journal isn't the standard error. GLib itself ends the
+// program after a G_LOG_FATAL_MASK message, and after a fatal one through the old g_log() API.
+static GLogWriterOutput write_to_standard_streams(GLogLevelFlags level, const GLogField *fields, gsize count,
+                                                  gpointer data) {
+    const char *domain = NULL;
+    for (gsize index = 0; index < count; index++) {
+        if (g_strcmp0(fields[index].key, "GLIB_DOMAIN") == 0) {
+            domain = fields[index].value;
+            break;
+        }
+    }
+    if (g_log_writer_default_would_drop(level, domain)) {
+        return G_LOG_WRITER_HANDLED;
+    }
+    gboolean old_api =
+        count > 0 && g_strcmp0(fields[0].key, "GLIB_OLD_LOG_API") == 0 && g_strcmp0(fields[0].value, "1") == 0;
+    if ((level & always_fatal) && !old_api) {
+        level |= G_LOG_FLAG_FATAL;
+    }
+    if (g_log_writer_standard_streams(level, fields, count, data) != G_LOG_WRITER_HANDLED) {
+        return G_LOG_WRITER_UNHANDLED;
+    }
+    if (level & G_LOG_FLAG_FATAL) {
+        // As GLib ends it: a breakpoint's trap, unless the message came while another was written.
+        if (level & G_LOG_FLAG_RECURSION) {
+            g_abort();
+        }
+        G_BREAKPOINT();
+    }
+    return G_LOG_WRITER_HANDLED;
+}
+
+void reqly_log_to_standard_streams(void) {
+    // Read by setting it, and put back at once. GLib makes errors fatal whatever it's given.
+    always_fatal = g_log_set_always_fatal(G_LOG_LEVEL_ERROR);
+    g_log_set_always_fatal(always_fatal);
+    g_log_set_writer_func(write_to_standard_streams, NULL, NULL);
+}

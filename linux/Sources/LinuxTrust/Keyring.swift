@@ -2,6 +2,7 @@ import CGio
 import CSecret
 import Dispatch
 import Foundation
+import ReqlyBuild
 import Synchronization
 
 /// A place for one secret in your keyring, such as Reqly's certificate and its key.
@@ -76,13 +77,23 @@ public struct SecretServiceKeyring: Keyring {
             self.label = label
         }
 
-        /// Reqly's certificate and its key.
+        /// Reqly's certificate and its key, which every build shares, so a development build
+        /// decrypts with the certificate your browsers and computer already trust.
         public static let certificate = Item(
             schema: "net.reqly.Reqly.Certificate", attribute: "certificate", value: "root",
             label: "Reqly Certificate Authority")
-        /// The upstream proxy's password and client certificates' private keys, together.
-        public static let secrets = Item(
-            schema: "net.reqly.Reqly.Secrets", attribute: "secrets", value: "connections", label: "Reqly Secrets")
+        /// The upstream proxy's password and client certificates' private keys, together, this
+        /// build's.
+        public static let secrets = secrets(for: .current)
+
+        /// `build`'s secrets: the package's in `net.reqly.Reqly.Secrets`, "Reqly Secrets", and a
+        /// development build's in an item of its own, after its app ID, so it never reads or
+        /// replaces the package's.
+        public static func secrets(for build: Build) -> Item {
+            Item(
+                schema: "\(build.appID).Secrets", attribute: "secrets", value: "connections",
+                label: build.isPackage ? "Reqly Secrets" : "Reqly Secrets (Development)")
+        }
     }
 
     /// The certificate's item's schema and label.

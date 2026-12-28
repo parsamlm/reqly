@@ -4,6 +4,7 @@ import CoreInterface
 import Foundation
 import GtkBinding
 import LinuxApps
+import LinuxSystem
 import ReqlyModel
 
 extension SelfCheck {
@@ -69,7 +70,7 @@ extension SelfCheck {
         // Two apps, the self-check and python3, and three hosts; two of them refuse.
         let server = try TestServer()
         defer { server.stop() }
-        let me = try present(Processes.read(getpid()), "this process can't be read").name
+        let me = try await ownSource().name
         try await capturing { client in
             let credited = scratch.appending(path: "credited-\(UUID().uuidString)")
             let arguments = [
@@ -726,7 +727,11 @@ extension SelfCheck {
         let apps = Self.choices(filters.appChoice)
         let hosts = Self.choices(filters.hostChoice)
         let methods = Self.choices(filters.methodChoice)
-        try require(apps.first == "Any app" && apps.count == 3, "the App menu offers \(apps)")
+        // The requests Reqly sends itself are an app of their own, unless Reqly's entry, as an
+        // installed package's, makes this process the same Reqly, when all 10 are one app's.
+        let own = try await ownSource()
+        let shared = own == SystemParts.linuxReqly
+        try require(apps.first == "Any app" && apps.count == (shared ? 2 : 3), "the App menu offers \(apps)")
         try require(hosts == ["Any host", "127.0.0.1", "127.0.0.2"], "the Host menu offers \(hosts)")
         try require(methods == ["Any method", "GET", "POST"], "the Method menu offers \(methods)")
         for (name, choice) in [
@@ -734,10 +739,10 @@ extension SelfCheck {
         ] {
             try require(Self.hasSearch(choice), "the \(name) menu has no search to type in")
         }
-        let me = try present(Processes.read(getpid()), "this process can't be read").name
         let steps: [(Widget, String, Int)] = [
             (filters.hostChoice, "127.0.0.2", 1), (filters.hostChoice, "Any host", 10),
-            (filters.methodChoice, "POST", 1), (filters.methodChoice, "Any method", 10), (filters.appChoice, me, 8),
+            (filters.methodChoice, "POST", 1), (filters.methodChoice, "Any method", 10),
+            (filters.appChoice, own.name, shared ? 10 : 8),
             (filters.appChoice, "Any app", 10),
         ]
         for (choice, title, count) in steps {
@@ -821,11 +826,11 @@ extension SelfCheck {
         var width: Int32 = 0
         var height: Int32 = 0
         gtk_window_get_default_size(cast(window.window), &width, &height)
-        let me = try present(Processes.read(getpid()), "this process can't be read").name
+        let own = try await ownSource()
         filter.host = "127.0.0.1"
         filter.statuses = []
         filter.contents = [.json, .image, .html]
-        filter.source = await session.rows(await session.rowIDs().ids).first { $0.source?.name == me }?.source
+        filter.source = await session.rows(await session.rowIDs().ids).first { $0.source?.name == own.name }?.source
         filters.set(filter)
         gtk_window_set_default_size(cast(window.window), 700, height)
         do {
@@ -946,6 +951,15 @@ extension SelfCheck {
     }
 
     // MARK: - Helpers
+
+    /// The app Reqly credits this process with, as its rows have it: the program's own name, or,
+    /// when it matches an entry of Reqly's, as the package's where its self-check runs, this
+    /// build's Reqly, as the capture part expects.
+    private func ownSource() async throws -> Source {
+        let process = try present(Processes.read(getpid()), "this process can't be read")
+        let entries = window.list.icons.entries
+        return await onOwnThread { Crediting.source(of: process, entries: entries) }
+    }
 
     /// Sends requests for `urls` through Reqly's proxy, one after another on one connection, as an
     /// app does, and gives the connection, which stays open until the caller closes it: the kernel

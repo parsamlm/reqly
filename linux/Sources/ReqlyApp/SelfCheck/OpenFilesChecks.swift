@@ -1,3 +1,4 @@
+import AppSetup
 import CGtk
 import CoreInterface
 import Foundation
@@ -14,9 +15,11 @@ extension SelfCheck {
     /// asked to capture as it opens: it shows only the file's window, captures nothing and opens no
     /// connections, so it reads no secrets, and stays up. A second launch with `Mac 1.0.reqly`
     /// opens it there, and quits; a launch without files shows the live window, which captures
-    /// then. The copy runs this part itself, given files: see ``checkFileLaunch()``. Once it ends,
-    /// having closed its last window, every session's folder has gone and the stand-in has your
-    /// settings again.
+    /// then. The copy runs this part itself, given files: see ``checkFileLaunch()``. The launches
+    /// that only hand it what they were given make no run's file in their Crashes folders, as the
+    /// copy did in its own. A crash an earlier run left there waits for the live window, which
+    /// offers it. Once it ends, having closed its last window, every session's folder has gone,
+    /// and its run's file, and the stand-in has your settings again.
     func checkOpenFiles() async throws {
         if !app.options.files.isEmpty {
             try await checkFileLaunch()
@@ -27,6 +30,13 @@ extension SelfCheck {
         try JSONEncoder().encode(Self.yourProxySettings).write(to: first.standIn)
         let windows = try Self.checkoutFile("core/Tests/TrafficStoreTests/Sessions/Windows.reqly")
         let mac = try Self.macSession()
+        // A crash of a run a minute ago, of process 1, which is never Reqly.
+        let earlier = try CrashReports.RunFile.make(
+            in: first.crashes, details: app.runDetails, takesStandardError: false, now: Date() - 60, process: 1)
+        let handle = try FileHandle(forWritingTo: earlier.url)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("Fatal error: left by the self-check's open-files part\n".utf8))
+        try handle.close()
         // In the scratch folder, which has the home and XDG folders, as the self-check needs.
         let report = scratch.appending(path: "open-files-\(UUID().uuidString).txt")
         let one = try ChildRun(
@@ -35,10 +45,19 @@ extension SelfCheck {
                 "open-files", windows.path,
             ], environment: ["GTK_A11Y": "none"])
         defer { one.stop() }
+        // Or its check to fail, which its report then says.
+        let said = { ((try? String(contentsOf: report, encoding: .utf8)) ?? "").split(separator: "\n").dropFirst() }
         try await until("the first Reqly to show Windows.reqly", seconds: 30) {
-            FileManager.default.fileExists(atPath: report.path + ".shown")
+            FileManager.default.fileExists(atPath: report.path + ".shown") || said().contains { $0.hasPrefix("FAIL ") }
         }
+        try require(
+            FileManager.default.fileExists(atPath: report.path + ".shown"),
+            "the first Reqly, \(one.identifier): \(said().joined(separator: " | "))")
         note("the first Reqly, \(one.identifier), started with Windows.reqly")
+        let runFile = "-\(one.identifier).txt"
+        try require(
+            runFiles(in: first).contains { $0.hasSuffix(runFile) },
+            "the first Reqly made no run's file in its Crashes folder: \(runFiles(in: first))")
 
         let second = try ChildFiles("files-second", in: scratch)
         let two = try ChildRun(second.arguments() + ["--app-id", id, mac.path])
@@ -64,6 +83,9 @@ extension SelfCheck {
         try require(
             thirdStatus == 0, "the launch without files ended with \(thirdStatus.map(String.init) ?? "a signal")")
         note("a launch without files, \(three.identifier), quit with status 0")
+        let made = runFiles(in: second) + runFiles(in: third)
+        try require(made.isEmpty, "the launches that handed the first Reqly what they had made \(made)")
+        note("neither made a run's file")
 
         let firstStatus = await one.wait()
         noteCrash(firstStatus, of: first, as: "the first Reqly")
@@ -84,12 +106,21 @@ extension SelfCheck {
             "once it quit, the stand-in doesn't have your settings")
         try require(
             !FileManager.default.fileExists(atPath: first.restoreFile.path), "once it quit, its restore file is there")
-        note("it quit with status 0, with every session's folder gone and your settings back")
+        try require(runFiles(in: first).isEmpty, "once it quit, its Crashes folder has \(runFiles(in: first))")
+        note("it quit with status 0, with every session's folder gone, and its run's file, and your settings back")
+    }
+
+    /// The run's files in a copy's Crashes folder.
+    private func runFiles(in files: ChildFiles) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: files.crashes.path)) ?? []).filter {
+            $0.hasPrefix("Reqly-") && $0.hasSuffix(".txt")
+        }
     }
 
     /// The copy's side of open-files: started with a file, it shows only the file's window; the
-    /// live session opens, but doesn't capture, though asked to, and opens no connections. Then
-    /// the other launches' files and the live window come; closing the live window hides it and
+    /// live session opens, but doesn't capture, though asked to, and opens no connections, and
+    /// the crash an earlier run left stays as it was. Then the other launches' files and the live
+    /// window come, which offers the crash; closing the live window hides it and
     /// stops capturing; Show Live Traffic and New Request bring it back; the same file again
     /// brings its window forward; Ctrl+W's action closes a file's window; closing the last window
     /// quits.
@@ -112,6 +143,14 @@ extension SelfCheck {
         try require(model.connections == nil, "the connections opened, so the secrets were read, with no live window")
         try require(model.rules != nil && model.devices != nil, "the live session didn't open its rules and devices")
         note("the live session opened, with its rules and devices; it doesn't capture, and has no connections")
+        let crashes = model.folders.crashReportsFolder
+        let left = { ((try? FileManager.default.contentsOfDirectory(atPath: crashes.path)) ?? []).sorted() }
+        try require(
+            !app.hasLookedForCrashes && model.settings.crashReportsCheckedAt == nil
+                && left().contains { $0.hasPrefix("Reqly-") && $0.hasSuffix("-1.txt") }
+                && !left().contains { $0.hasPrefix("Crash-") },
+            "Reqly looked for crashes with no live window, and the Crashes folder has \(left())")
+        note("the crash an earlier run left waits for the live window: \(left().joined(separator: ", "))")
         _ = FileManager.default.createFile(atPath: report.path + ".shown", contents: nil)
 
         try await until("Mac 1.0.reqly from the second launch", seconds: 30) { app.fileWindows.count == 2 }
@@ -128,6 +167,20 @@ extension SelfCheck {
         try await until("capturing to start, as asked as Reqly opened") { model.capture == .capturing }
         try require(model.connections != nil, "the connections didn't open as the live window showed")
         note("the launch without files showed the live window: it captures, and opened the connections")
+        try await until("the offer of the crash an earlier run left", seconds: 20) { CrashOffer.current != nil }
+        let offer = try present(CrashOffer.current, "the offer closed")
+        let crashTitle = "Crash: Fatal error in Reqly \(App.version)"
+        try require(
+            offer.crash.title == crashTitle && offer.crash.body.contains("left by the self-check's open-files part"),
+            "the live window offered “\(offer.crash.title)”: \(offer.crash.body.prefix(200))")
+        try require(
+            left().contains { $0.hasPrefix("Crash-") } && model.settings.crashReportsCheckedAt != nil,
+            "once offered, the Crashes folder has \(left()), and your settings don't say when Reqly looked")
+        // libadwaita 1.5 doesn't close a dialog that's still opening.
+        await settle()
+        adw_dialog_close(cast(offer.alert))
+        try await until("the offer to close", seconds: 10) { CrashOffer.current == nil }
+        note("the live window offered the earlier run's crash, “\(crashTitle)”, and kept its file")
 
         gtk_window_close(cast(liveWindow.window))
         try await until("the live window to hide, and capturing to stop") {

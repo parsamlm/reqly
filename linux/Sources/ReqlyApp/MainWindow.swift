@@ -1,3 +1,4 @@
+import AppSetup
 import CGtk
 import CoreInterface
 import Foundation
@@ -153,6 +154,8 @@ final class MainWindow {
     private(set) var settings: SettingsDialog?
     private(set) var setUp: SetUpDialog?
     private(set) var about: Widget?
+    /// Open-Source Licenses, over About, while it shows.
+    private(set) var licenses: OpenSourceLicenses?
     /// Whether the window has shown, once or more.
     private(set) var hasShown = false
     /// Whether Reqly has closed the window, though this object may live on a moment: the work
@@ -445,8 +448,9 @@ final class MainWindow {
             guard let self, !self.isShowingCapture else { return }
             self.captureSwitched(on: gtk_switch_get_active(cast(self.captureSwitch)) != 0)
         }
-        // A file's window closes alone; the live one hides, once capturing has stopped. The app
-        // quits once no window shows.
+        // A file's window closes alone; the live one hides, into the panel while Reqly's icon
+        // shows there, or else once capturing has stopped, and the app quits once no window
+        // shows: see App.closeWindow(_:).
         connect(window, "close-request") { [weak self] (arguments: Arguments) in
             if let self {
                 app.closeWindow(self)
@@ -482,13 +486,15 @@ final class MainWindow {
 
     /// Shows the window, or brings it to the front. The live window's first showing starts
     /// capturing, when you asked for that as Reqly opens, and opens the connections, and shows
-    /// Welcome to Reqly the first time Reqly does.
+    /// Welcome to Reqly the first time Reqly does, then the offer to report a crash, if an earlier
+    /// run left one.
     func present() {
         gtk_window_present(cast(window))
         hasShown = true
         if model.isLive {
             appModel.liveWindowShown()
             showWelcomeTheFirstTime()
+            app.liveWindowPresented(self)
         }
     }
 
@@ -528,7 +534,8 @@ final class MainWindow {
 
     /// The main menu, in three sections: New Request, Open…, Save Session… and Export as HAR…,
     /// with Show Live Traffic in a file's window; Devices, Set Up HTTPS…, Open Terminal and Copy
-    /// Terminal Setup; Settings, Keyboard Shortcuts, Welcome to Reqly, About Reqly and Quit.
+    /// Terminal Setup; Settings, Keyboard Shortcuts, Help, Welcome to Reqly, Report a Problem…,
+    /// About Reqly, Check for Updates… beside it, as on the Mac, and Quit.
     private static func mainMenu(isLive: Bool) -> OpaquePointer {
         let menu = g_menu_new()!
         let files = g_menu_new()!
@@ -547,8 +554,11 @@ final class MainWindow {
         let general = g_menu_new()!
         g_menu_append(general, "Settings", "app.settings")
         g_menu_append(general, "Keyboard Shortcuts", "app.shortcuts")
+        g_menu_append(general, "Help", "app.help")
         g_menu_append(general, "Welcome to Reqly", "app.welcome")
+        g_menu_append(general, "Report a Problem…", "app.report-problem")
         g_menu_append(general, "About Reqly", "app.about")
+        g_menu_append(general, "Check for Updates…", "app.check-for-updates")
         g_menu_append(general, "Quit", "app.quit")
         for section in [files, tools, general] {
             g_menu_append_section(menu, nil, cast(section))
@@ -1294,6 +1304,23 @@ final class MainWindow {
         settings.present(over: window)
     }
 
+    /// Settings, on its General page, with any editor Settings showed gone, as the panel's
+    /// Settings… opens it, as the Mac's and Windows' do: Settings keeps the page it showed last.
+    func showGeneralSettings() {
+        showSettings()
+        if let settings {
+            adw_preferences_dialog_pop_subpage(cast(settings.dialog))
+            adw_preferences_dialog_set_visible_page_name(cast(settings.dialog), "general")
+        }
+    }
+
+    /// Settings on General, with the keyboard's focus on Updates' version row, as a new version's
+    /// notification and the panel's update entry show it: see ``UpdatesGroup/focusVersion()``.
+    func showUpdates() {
+        showGeneralSettings()
+        settings?.updatesGroup?.focusVersion()
+    }
+
     /// Set Up HTTPS…, over the window.
     func showSetUp() {
         let setUp = setUp ?? makeSetUp()
@@ -1341,7 +1368,8 @@ final class MainWindow {
     }
 
     /// About Reqly: its name, version, website and license, and Sponsor Reqly, as the Mac's Help
-    /// menu has it.
+    /// menu has it. Its Details have Open-Source Licenses, which shows the licenses of the code
+    /// inside Reqly and names the libraries it uses from your system, as its Legal page says.
     func showAbout() {
         let about: Widget = cast(adw_about_dialog_new())
         let dialog: OpaquePointer = cast(about)
@@ -1351,15 +1379,61 @@ final class MainWindow {
         adw_about_dialog_set_developer_name(dialog, "The Reqly Authors")
         adw_about_dialog_set_comments(dialog, "An open-source inspector for what your apps send and receive.")
         adw_about_dialog_set_website(dialog, "https://reqly.net")
-        adw_about_dialog_set_issue_url(dialog, "https://github.com/parsamlm/reqly/issues")
+        // Report an Issue opens the same form as Report a Problem…, filled in, though its tooltip
+        // shows the plain link; Troubleshooting has what an issue needs: the version, the system,
+        // the desktop and the libraries.
+        let details = app.runDetails
+        adw_about_dialog_set_issue_url(dialog, CrashReports.newIssue)
+        adw_about_dialog_set_debug_info(dialog, details.summary(appID: App.id))
+        adw_about_dialog_set_debug_info_filename(dialog, "Reqly Details.txt")
         adw_about_dialog_add_link(dialog, "Sponsor Reqly", App.sponsor)
+        adw_about_dialog_add_link(dialog, "Open-Source Licenses", OpenSourceLicenses.link)
         adw_about_dialog_set_copyright(dialog, "Copyright © 2026 The Reqly Authors")
         adw_about_dialog_set_license_type(dialog, GTK_LICENSE_MIT_X11)
+        // The link is for a mouse: the keyboard can't reach a legal section's, so it names the row.
+        adw_about_dialog_add_legal_section(
+            dialog, "Open-Source Code", nil, GTK_LICENSE_CUSTOM,
+            "Reqly includes code from open-source packages, each under its own license, and uses libraries from"
+                + " your system. <a href=\"\(OpenSourceLicenses.link)\">Open-Source Licenses</a>, in Details,"
+                + " lists them, with their licenses.")
+        // Its links open as Reqly's others do, so a test run only notes them.
+        connect(about, "activate-link") { [weak self] (arguments: Arguments) in
+            if let link = arguments.string(1) {
+                if link == OpenSourceLicenses.link {
+                    self?.showOpenSourceLicenses()
+                } else {
+                    let opened = link == CrashReports.newIssue ? CrashReports.problemLink(details) : link
+                    Links.open(opened, from: self?.window)
+                }
+            }
+            arguments.returns(true)
+        }
         self.about = about
         connect(about, "closed") { [weak self] in
             self?.about = nil
+            self?.licenses = nil
             self?.keepFocusAfterDialog()
         }
         adw_dialog_present(cast(about), window)
+        // libadwaita gives each link's row its link as a tooltip, which for this one would show
+        // the name Reqly's own handler knows it by. The row is on the Details page, among About's
+        // widgets once About shows.
+        if let pages = firstWidget(under: about, of: adw_navigation_view_get_type()),
+            let details = adw_navigation_view_find_page(cast(pages), "details"),
+            let row = firstWidget(
+                under: cast(details), of: adw_preferences_row_get_type(),
+                where: { string(adw_preferences_row_get_title(cast($0))) == "Open-Source Licenses" })
+        {
+            gtk_widget_set_tooltip_text(row, nil)
+        }
+    }
+
+    /// Open-Source Licenses, over About, made anew each time, as About is.
+    private func showOpenSourceLicenses() {
+        guard let about, licenses == nil else { return }
+        let licenses = OpenSourceLicenses()
+        self.licenses = licenses
+        connect(licenses.dialog, "closed") { [weak self] in self?.licenses = nil }
+        licenses.present(over: about)
     }
 }

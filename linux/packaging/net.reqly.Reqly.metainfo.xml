@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Reqly's AppStream metainfo, which the package installs in /usr/share/metainfo, for the app
+     centres, such as App Center, GNOME Software and Discover, that show an opened .deb. Its ID is
+     the app ID, and it launches through the desktop file of the same name. The screenshots go on
+     reqly.net, in website/public/images/linux, before the first release names them; until then,
+     checks validate it without the network, as CI does. Each release's pull request adds its
+     release here, newest first, with the version and date its tag has. -->
+<component type="desktop-application">
+  <id>net.reqly.Reqly</id>
+  <name>Reqly</name>
+  <summary>See what your apps send and receive</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="net.reqly">
+    <name>The Reqly Authors</name>
+  </developer>
+  <description>
+    <p>
+      Reqly is an open-source network traffic inspector. It shows the HTTP and HTTPS requests your
+      apps make, and what comes back, clearly laid out, in a native GTK app.
+    </p>
+    <p>
+      While it captures, Reqly sets your desktop’s proxy, and always puts it back, even if it quits
+      unexpectedly. It decrypts HTTPS only for the hosts you choose, with a certificate it makes on
+      your computer. Every other host passes through untouched.
+    </p>
+    <ul>
+      <li>See each request live, with the app that sent it, and filter by status, app, host, method and type</li>
+      <li>Read headers, cookies and bodies, as formatted JSON, colored XML and HTML, images, forms and hex</li>
+      <li>Search, pin and comment on requests, and resend them as they were or edited</li>
+      <li>Pause, change, redirect or block traffic with rules, or with scripts in JavaScript</li>
+      <li>Capture phones, tablets and Android emulators</li>
+      <li>Follow WebSocket messages, and decode gRPC and Protobuf</li>
+      <li>Save sessions, and open and export HAR files</li>
+    </ul>
+    <p>
+      Your traffic stays on your computer, and Reqly has no analytics.
+    </p>
+  </description>
+  <launchable type="desktop-id">net.reqly.Reqly.desktop</launchable>
+  <url type="homepage">https://reqly.net</url>
+  <url type="bugtracker">https://github.com/parsamlm/reqly/issues</url>
+  <url type="help">https://reqly.net/docs/</url>
+  <url type="vcs-browser">https://github.com/parsamlm/reqly</url>
+  <url type="donation">https://github.com/sponsors/parsamlm</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Traffic from your apps, as it happens</caption>
+      <image type="source">https://reqly.net/images/linux/traffic.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A request’s details, decrypted</caption>
+      <image type="source">https://reqly.net/images/linux/details.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Rules that pause, change or block traffic</caption>
+      <image type="source">https://reqly.net/images/linux/rules.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>reqly</binary>
+  </provides>
+  <releases/>
+</component>

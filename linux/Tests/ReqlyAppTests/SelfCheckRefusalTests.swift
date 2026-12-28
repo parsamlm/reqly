@@ -45,4 +45,35 @@ import Testing
         yours["XDG_CONFIG_HOME"] = "/s2/config"
         #expect(SelfCheck.refusal(options: options, report: Self.report, environment: yours) != nil)
     }
+
+    /// The updates part puts databases of its own where `DPKG_ADMINDIR` and `DPKG_ROOT` say, so
+    /// it takes only new folders, as self-check.sh names: never one that's there, as dpkg's own
+    /// database always is, nor `/` or an empty `DPKG_ROOT`, as dpkg gives its maintainer scripts,
+    /// nor a path that isn't a full one, nor neither.
+    @Test func takesOnlyNewFoldersForDpkgsVariables() throws {
+        let folder = URL(filePath: NSTemporaryDirectory()).appending(path: "reqly-self-check-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let elsewhere = folder.appending(path: "dpkg-elsewhere").path
+        let root = folder.appending(path: "dpkg-root").path
+        let new = ["DPKG_ADMINDIR": elsewhere, "DPKG_ROOT": root]
+        let databases = try SelfCheck.dpkgVariables(in: new)
+        #expect(databases.map { "\($0.name)=\($0.path)" } == ["DPKG_ADMINDIR=\(elsewhere)", "DPKG_ROOT=\(root)"])
+        #expect(databases.map { $0.database.path } == [elsewhere, "\(root)/var/lib/dpkg"])
+        let refused = [
+            ("DPKG_ADMINDIR", "/var/lib/dpkg"), ("DPKG_ADMINDIR", folder.path), ("DPKG_ADMINDIR", "dpkg"),
+            ("DPKG_ROOT", "/"), ("DPKG_ROOT", ""), ("DPKG_ROOT", folder.path), ("DPKG_ROOT", "root"),
+        ]
+        for (name, path) in refused {
+            var given = new
+            given[name] = path
+            #expect(throws: SelfCheck.Failure.self, "\(name)=\(path)") { try SelfCheck.dpkgVariables(in: given) }
+        }
+        for name in new.keys {
+            var given = new
+            given[name] = nil
+            #expect(throws: SelfCheck.Failure.self, "without \(name)") { try SelfCheck.dpkgVariables(in: given) }
+        }
+        #expect(!FileManager.default.fileExists(atPath: elsewhere) && !FileManager.default.fileExists(atPath: root))
+    }
 }

@@ -1,0 +1,180 @@
+name: Linux apt repository
+
+# When a Linux release is published, a beta's too, this builds apt.reqly.net's tree from the
+# published Linux releases with linux/scripts/apt-repository.sh, signs it with Reqly's apt subkey,
+# checks it as apt reads it, and deploys it: one commit, force-pushed to reqly-apt's gh-pages
+# branch, which GitHub Pages serves. Run by hand, it does the same, to build the tree again from
+# Releases; with dry-run, the default, it deploys nothing and keeps the tree with the run, and with
+# allow-older, a suite's newest version may go back, as after you've made its release a draft to
+# stop serving it. It's off until the repository variable APT_SIGNING_FINGERPRINT is set, as
+# private/releasing.md says: until then it warns and stops, but a dry run signs with a throwaway
+# key it makes. The subkey and the deploy key are secrets of the environment apt, which only main
+# and linux-v* tags may use. The steps are linux/scripts/apt-publish.sh's, which CI checks with
+# stand-ins.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Build and check the tree, and keep it with the run, deploying nothing
+        type: boolean
+        default: true
+      allow-older:
+        description: Let a suite's newest version go back, as after you've made its release a draft
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # bash, with pipefail, on the runners and in the job containers alike.
+    shell: bash
+
+jobs:
+  publish:
+    name: Publish apt.reqly.net
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'linux-v')
+    runs-on: ubuntu-24.04
+    environment: apt
+    timeout-minutes: 30
+    # One run at a time, and none cancelled: each waits its turn, up to 100, rather than a newer run
+    # cancelling the one that waits, as GitHub does by default. Each builds from the releases
+    # published when it starts, so the last to run deploys them all. On the job, not the workflow,
+    # so a run for a Mac or Windows release, whose job is skipped, never joins.
+    concurrency:
+      group: apt
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      # gh attestation verify reads the .debs' attestations.
+      attestations: read
+    env:
+      EVENT: ${{ github.event_name }}
+      TAG: ${{ github.event.release.tag_name }}
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+      ALLOW_OLDER: ${{ github.event_name == 'workflow_dispatch' && inputs.allow-older }}
+      APT_SIGNING_FINGERPRINT: ${{ vars.APT_SIGNING_FINGERPRINT }}
+      REPOSITORY: ${{ github.repository }}
+      PAGES: ${{ github.repository_owner }}/reqly-apt
+    # This job holds the secrets, so its actions are pinned to their commits, as linux-release.yml's
+    # are: what it signs is what that workflow's build made, as GitHub's attestation says.
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Decide what this run does
+        id: gate
+        run: linux/scripts/apt-publish.sh gate
+
+      - name: Check the release
+        if: steps.gate.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: linux/scripts/apt-publish.sh release
+
+      - name: Install what apt-repository.sh uses
+        if: steps.gate.outputs.go == 'true'
+        run: >
+          sudo apt-get update &&
+          sudo apt-get install -y --no-install-recommends apt-utils gpg gpg-agent gpgv xz-utils
+
+      # The tree served now, so the indexes a cache may still ask for by hash go forward. Before
+      # the subkey, so nothing runs between getting it and signing.
+      - name: Get the tree served now
+        id: previous
+        if: steps.gate.outputs.go == 'true' && steps.gate.outputs.signing == 'real'
+        run: >
+          linux/scripts/apt-publish.sh previous --from "https://github.com/$PAGES.git"
+          --out "$RUNNER_TEMP/apt-previous"
+
+      # Anything but main checks out a tag, as a release does, whose keyring may be older than
+      # main's, as when main has revoked a subkey since. The tree serves main's, and holds each
+      # .deb's keyring to it.
+      - name: Take main's keyring
+        if: steps.gate.outputs.signing == 'real' && github.ref != 'refs/heads/main'
+        run: |
+          git fetch --quiet --depth 1 --no-tags origin main
+          git checkout FETCH_HEAD -- linux/packaging/reqly-archive-keyring.pgp
+
+      # Only this step and the deploy get a secret. The subkey stays in a folder in the runner's
+      # temporary folder only until the next step has signed with it, which then deletes it and its
+      # passphrase, whether it signed or stopped. The last step deletes the rest however the job ends.
+      - name: Get the subkey
+        id: key
+        if: steps.gate.outputs.go == 'true'
+        env:
+          SIGNING: ${{ steps.gate.outputs.signing }}
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+          APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
+        run: |
+          if [[ $SIGNING == throwaway ]]; then
+            linux/scripts/apt-publish.sh key --work "$RUNNER_TEMP/reqly-apt" --throwaway
+          else
+            linux/scripts/apt-publish.sh key --work "$RUNNER_TEMP/reqly-apt"
+          fi
+
+      # With GitHub's own gh, which the runner has, for gh attestation verify. A run by hand with
+      # allow-older lets a suite's newest go back from what's served.
+      - name: Build the tree
+        id: build
+        if: steps.gate.outputs.go == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          KEYRING: ${{ steps.key.outputs.keyring }}
+          FINGERPRINT: ${{ steps.key.outputs.fingerprint }}
+          PREVIOUS: ${{ steps.previous.outputs.previous }}
+        run: |
+          previous=()
+          [[ -z $PREVIOUS ]] || previous=(--previous "$PREVIOUS")
+          [[ $ALLOW_OLDER != true ]] || previous+=(--allow-older)
+          linux/scripts/apt-publish.sh build --work "$RUNNER_TEMP/reqly-apt" --keyring "$KEYRING" \
+            --signing-key "$FINGERPRINT" --github "$REPOSITORY" "${previous[@]}" --out "$RUNNER_TEMP/apt-tree"
+
+      # As apt reads it, through a file: source, on Ubuntu 24.04 with gpgv and on Debian 13 with
+      # sqv, each in a container that sees only the tree, the keyring and the script.
+      - name: Check it as apt reads it
+        if: steps.gate.outputs.go == 'true'
+        env:
+          KEYRING: ${{ steps.key.outputs.keyring }}
+          TREE: ${{ steps.build.outputs.tree }}
+        run: |
+          keyring=$(realpath "$KEYRING")
+          script=$PWD/linux/scripts/apt-repository.sh
+          for system in ubuntu:24.04/gpgv debian:13/sqv; do
+            docker run --rm -e DEBIAN_FRONTEND=noninteractive -v "$script:/check/apt-repository.sh:ro" \
+              -v "$keyring:/check/keyring.pgp:ro" -v "$TREE:/tree:ro" "${system%/*}" bash -c '
+                apt-get update -qq && apt-get install -y -qq --no-install-recommends gpg gpgv xz-utils > /dev/null &&
+                bash /check/apt-repository.sh check /tree --keyring /check/keyring.pgp --verifier "$1"' \
+              check "${system#*/}"
+          done
+
+      - name: Deploy it
+        if: steps.gate.outputs.go == 'true' && steps.gate.outputs.deploy == 'true'
+        env:
+          APT_DEPLOY_KEY: ${{ secrets.APT_DEPLOY_KEY }}
+          TREE: ${{ steps.build.outputs.tree }}
+          RUN: ${{ github.run_id }}
+        run: |
+          message="apt.reqly.net, from $REPOSITORY's releases${TAG:+, with $TAG}, by run $RUN"
+          linux/scripts/apt-publish.sh deploy --work "$RUNNER_TEMP/reqly-apt" --tree "$TREE" \
+            --to "git@github.com:$PAGES.git" --message "$message"
+
+      - name: Keep the tree with the run
+        if: steps.gate.outputs.go == 'true' && steps.gate.outputs.deploy != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: apt-reqly-net-${{ github.run_number }}
+          path: ${{ steps.build.outputs.tree }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Delete the GnuPG folder and the deploy key
+        if: always()
+        run: linux/scripts/apt-publish.sh clean --work "$RUNNER_TEMP/reqly-apt"

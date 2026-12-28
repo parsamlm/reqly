@@ -108,6 +108,20 @@ enum ActivationToken {
     /// go as the window it's for shows.
     private(set) static var kept: String?
 
+    /// Tells the desktop that the launch whose startup ID the display keeps, as GtkApplication
+    /// keeps a later launch's, is done, for a launch that may bring no window forward, as the
+    /// desktop file's Start Capturing doesn't with the icon: X11's desktops show an app as
+    /// starting until they hear so, or give up. A window that shows tells them itself as it
+    /// first shows, but not one that showed already. On Wayland the display keeps the token for
+    /// the window that shows next.
+    static func launchIsDone() {
+        guard let display = gdk_display_get_default() else { return }
+        // Deprecated since GTK 4.10, as a window that shows says so itself. With nil, the
+        // display's own startup ID, which it then lets go.
+        typealias Done = @convention(c) (OpaquePointer?, UnsafePointer<CChar>?) -> Void
+        Newer.lookup("gdk_display_notify_startup_complete", as: Done.self)?(display, nil)
+    }
+
     // MARK: - A menu's entry chosen by a key
 
     /// The key that went down last in a menu, by its keycode, while it's down, and when it went

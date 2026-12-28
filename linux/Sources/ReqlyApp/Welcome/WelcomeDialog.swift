@@ -267,6 +267,12 @@ final class WelcomeDialog {
         (observer, httpsObserver) = (nil, nil)
         if Self.current === self {
             Self.current = nil
+            // The offer to report a crash waits for Welcome.
+            let app = window.app
+            idle {
+                app.offerCrash()
+                return false
+            }
         }
     }
 
@@ -446,7 +452,10 @@ enum WelcomeStyles {
     private static let css = """
         .welcome-badge { min-width: 26px; min-height: 26px; border-radius: 13px; font-weight: bold; }
         .welcome-badge.next { box-shadow: inset 0 0 0 2px @accent_color; color: @accent_color; }
-        .welcome-badge.later { box-shadow: inset 0 0 0 1.5px alpha(currentColor, 0.3); color: alpha(currentColor, 0.6); }
+        .welcome-badge.later {
+            box-shadow: inset 0 0 0 1.5px alpha(currentColor, 0.3);
+            color: alpha(currentColor, 0.6);
+        }
         .welcome-badge.done { background-color: @accent_bg_color; color: @accent_fg_color; }
         row.welcome-next { background-color: alpha(@accent_bg_color, 0.1); }
         .welcome-tag { font-weight: 500; }

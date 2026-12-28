@@ -31,31 +31,36 @@ enum NotificationServer: Equatable, Sendable {
 
 extension Attention {
     /// The app's action that shows it, which its notification's default action runs: show-paused,
-    /// with the request's ID, or review-device, with the device's.
+    /// with the request's ID, review-device, with the device's, show-live, which brings the live
+    /// window back, as a launch does, or show-updates, which shows Settings › General.
     var action: String {
         switch subject {
         case .paused: "show-paused"
         case .deviceWaiting: "review-device"
+        case .stillRunning: "show-live"
+        case .updateOut: "show-updates"
         }
     }
 
-    /// The action's parameter, a floating GVariant, which the call it's handed to takes.
-    func actionTarget() -> OpaquePointer {
+    /// The action's parameter, a floating GVariant, which the call it's handed to takes, or nil
+    /// for none.
+    func actionTarget() -> OpaquePointer? {
         switch subject {
         case .paused(let id, _, _): return g_variant_new_uint64(guint64(id.rawValue))
         case .deviceWaiting(let id, _): return g_variant_new_string(id)
+        case .stillRunning, .updateOut: return nil
         }
     }
 
     /// How long its notification shows, in milliseconds, as the desktop's notification server
     /// takes it: a paused request's until it's answered, 0, as a request held holds up its app,
-    /// and a device's as long as the desktop's others, -1. Not by its urgency, critical, which
-    /// Cinnamon would show over every later notification until it's answered, without its
-    /// list's entry.
+    /// and a device's and the others' as long as the desktop's own, -1. Not by its urgency,
+    /// critical, which Cinnamon would show over every later notification until it's answered,
+    /// without its list's entry.
     var notificationTimeout: Int32 {
         switch subject {
         case .paused: 0
-        case .deviceWaiting: -1
+        case .deviceWaiting, .stillRunning, .updateOut: -1
         }
     }
 }

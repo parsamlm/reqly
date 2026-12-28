@@ -3,6 +3,7 @@ import CGtk
 import Foundation
 import GtkBinding
 import Presentation
+import ReqlyBuild
 
 /// An image body, as the Mac's preview shows it: the picture on a checkerboard, so its
 /// transparency shows, in the style's own two shades; its format, its size in pixels and its size
@@ -225,18 +226,23 @@ final class PreviewView {
         }
     }
 
-    /// The folder the pictures you open are written to: Reqly's in `XDG_RUNTIME_DIR`, which only
-    /// you can open, as its icons' is, or in your cache folder. Never one in the temporary folder
-    /// others share, which another account could make first, with links in it.
-    static func openingFolder(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
+    /// The folder the pictures you open are written to: `build`'s in `XDG_RUNTIME_DIR`, named by
+    /// its app ID, which only you can open, as its icons' is, or its own in your cache folder.
+    /// Never one in the temporary folder others share, which another account could make first,
+    /// with links in it. Each build has its own, since each clears it as it starts.
+    static func openingFolder(
+        environment: [String: String] = ProcessInfo.processInfo.environment, build: Build = .current
+    ) -> URL? {
         if let runtime = environment["XDG_RUNTIME_DIR"], runtime.hasPrefix("/") {
             return URL(filePath: runtime, directoryHint: .isDirectory)
-                .appending(path: "net.reqly.Reqly/images", directoryHint: .isDirectory)
+                .appending(path: "\(build.appID)/images", directoryHint: .isDirectory)
         }
         let cache =
             environment["XDG_CACHE_HOME"].flatMap { $0.hasPrefix("/") ? $0 : nil }
             ?? environment["HOME"].map { $0 + "/.cache" }
-        return cache.map { URL(filePath: $0, directoryHint: .isDirectory).appending(path: "reqly/images") }
+        return cache.map {
+            URL(filePath: $0, directoryHint: .isDirectory).appending(path: "\(build.folderName)/images")
+        }
     }
 
     /// Opens the picture in an app you choose, through GTK's file launcher, which asks.

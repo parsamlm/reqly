@@ -4,6 +4,7 @@ import LinuxApps
 import LinuxDesktop
 import LinuxSystem
 import LinuxTrust
+import ReqlyBuild
 import ReqlyModel
 import Testing
 
@@ -89,14 +90,15 @@ import Testing
     /// The requests you write and resend are Reqly's, as Linux names apps: by its desktop ID,
     /// which names its icon, as the app it's credited as, and its program. A request the running
     /// Reqly sends through its own port is credited the same, so they share a row, whether
-    /// Reqly's entry names its program with no folder, as the package's does, or a link to it.
+    /// Reqly's entry names its program with no folder, as the package's does, or a link to it, and
+    /// though the entry has this build's name, as a development build's is Reqly (Development).
     @Test func creditsTheRequestsYouWriteToReqlyByItsDesktopID() async throws {
         let folder = try scratchFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let server = try OkServer()
         defer { server.stop() }
         let program = try FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe")
-        let reqly = Source(name: "Reqly", bundleID: "net.reqly.Reqly", path: program)
+        let reqly = Source(name: "Reqly", bundleID: Build.current.appID, path: program)
         #expect(SystemParts.linux.reqly == reqly)
         #expect(SystemParts.linux(adb: "/nowhere/adb").reqly == reqly)
         let link = folder.appending(path: "bin/reqly")
@@ -106,8 +108,9 @@ import Testing
         for (index, exec) in [URL(filePath: program).lastPathComponent, link.path].enumerated() {
             let applications = folder.appending(path: "applications-\(index)")
             try FileManager.default.createDirectory(at: applications, withIntermediateDirectories: true)
-            try "[Desktop Entry]\nType=Application\nName=Reqly\nExec=\"\(exec)\" %F\n".write(
-                to: applications.appending(path: "net.reqly.Reqly.desktop"), atomically: true, encoding: .utf8)
+            let entry = applications.appending(path: "\(Build.current.appID).desktop")
+            try "[Desktop Entry]\nType=Application\nName=\(Build.current.name)\nExec=\"\(exec)\" %F\n".write(
+                to: entry, atomically: true, encoding: .utf8)
             let entries = DesktopEntries(folders: [.init(path: applications.path)], locales: [], searchPath: [])
             #expect(Crediting.source(of: running, entries: entries) == SystemParts.linux.reqly, "\(exec)")
         }

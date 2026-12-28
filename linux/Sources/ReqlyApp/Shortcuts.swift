@@ -20,6 +20,7 @@ enum ShortcutList {
             title: "General",
             items: [
                 Item(title: "Main Menu", keys: "F10"), Item(title: "Keyboard Shortcuts", keys: "<Control>question"),
+                Item(title: "Help", keys: "F1"),
                 Item(title: "Settings", keys: "<Control>comma"), Item(title: "Close Window", keys: "<Control>w"),
                 Item(title: "Quit", keys: "<Control>q"),
             ]),

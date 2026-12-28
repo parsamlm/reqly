@@ -7,9 +7,9 @@ import LinuxSystem
 
 /// The self-check, `--smoke <report>`: runs its parts one after another on the main loop, each
 /// within its time limit, or only the ones `--smoke-parts` names, which may be ones that run only
-/// by name, such as `speed`, and writes PASS or FAIL for each to the report, with what it found. Then Reqly quits, with status 0 when every part
-/// passed and 1 when any failed. linux/scripts/app.sh's `self-check` runs it headless, with
-/// stand-ins for your settings.
+/// by name, such as `speed`, and writes PASS or FAIL for each to the report, with what it found.
+/// Then Reqly quits, with status 0 when every part passed and 1 when any failed.
+/// linux/scripts/app.sh's `self-check` runs it headless, with stand-ins for your settings.
 ///
 /// Each feature lists its own parts, in a file of its own beside this one; ``parts`` puts the
 /// lists in order.
@@ -35,17 +35,21 @@ final class SelfCheck {
     /// Every part, in the order they run. Step 5's parts each have a list of their own: files,
     /// open-files, composer and resend (opening, saving and sending); breakpoints, rules and
     /// slow-network; scripts; connections and protobuf; devices and emulators; messages, welcome
-    /// and frame. Step 6's Your Android App…, android-app, follows the emulators'.
+    /// and frame. Step 6's Your Android App…, android-app, follows the emulators', build, the
+    /// names and folders of the build this is, the window's, tray, the notification area's icon,
+    /// the frame's, and updates, the update check, the tray's.
     static var parts: [Part] {
-        windowParts + captureParts + httpsParts + findParts + toolParts + trafficParts + detailsParts + bodyParts
-            + inspectParts + filesParts + composerParts + resendParts + breakpointsParts + rulesParts + scriptsParts
-            + slowNetworkParts + connectionsParts + protobufParts + devicesParts + emulatorsParts + androidAppParts
-            + messagesParts + welcomeParts + frameParts + openFilesParts
+        windowParts + buildParts + captureParts + httpsParts + findParts + toolParts + trafficParts + detailsParts
+            + bodyParts + inspectParts + filesParts + composerParts + resendParts + breakpointsParts + rulesParts
+            + scriptsParts + slowNetworkParts + connectionsParts + protobufParts + devicesParts + emulatorsParts
+            + androidAppParts + messagesParts + welcomeParts + frameParts + trayParts + updatesParts + openFilesParts
+            + crashParts
     }
 
     /// Parts that run only when `--smoke-parts` names them, never in the whole self-check.
     static var partsByName: [Part] {
-        speedParts + notificationProbeParts + toastSlidesParts + standInParts + emulatorsStandInParts
+        speedParts + notificationProbeParts + toastSlidesParts + standInParts + emulatorsStandInParts + trayCopyParts
+            + crashOfferParts
     }
 
     let app: App
@@ -143,7 +147,8 @@ final class SelfCheck {
             }
         }
         let display = gdk_display_get_default().map { typeName(raw($0)) } ?? "no display"
-        say("Reqly \(App.version), GTK \(LibraryVersion.gtk), libadwaita \(LibraryVersion.adwaita), \(display)")
+        let libraries = "GTK \(LibraryVersion.gtk), libadwaita \(LibraryVersion.adwaita)"
+        say("Reqly \(App.version), \(App.id), \(libraries), \(display)")
         let named = Self.parts + Self.partsByName
         let chosen: [(name: String, part: Part?)] =
             names.map { names in names.map { name in (name, named.first { $0.name == name }) } }

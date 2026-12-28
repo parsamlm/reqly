@@ -21,6 +21,16 @@ import Testing
         "[Desktop Entry]\nType=Application\nName=\(name)\nExec=/usr/bin/true\nIcon=\(icon)\n"
     }
 
+    /// A run from the build folder, or a copy elsewhere, takes the app's icon from the checkout it
+    /// was built from, while the package's program, in /usr/lib/reqly, takes the icons the package
+    /// installs.
+    @Test func takesTheAppsIconFromTheCheckoutUnlessInstalled() {
+        #expect(!Icons.usesCheckoutIcons(program: "/usr/lib/reqly/reqly"))
+        #expect(Icons.usesCheckoutIcons(program: "/build/release/reqly"))
+        #expect(Icons.usesCheckoutIcons(program: "/home/you/.local/bin/reqly-devel"))
+        #expect(Icons.usesCheckoutIcons(program: "/usr/lib/reqly-other/reqly"))
+    }
+
     @Test func readsAnEntrysIconAsAThemedNameOrAFile() {
         #expect(AppIcon(entryIcon: "org.gnome.Calculator") == .themed("org.gnome.Calculator"))
         #expect(AppIcon(entryIcon: "firefox.png") == .themed("firefox"))

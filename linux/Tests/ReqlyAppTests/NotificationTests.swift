@@ -24,13 +24,16 @@ import Testing
         #expect(NotificationServer.isSandboxed(environment: ["SNAP": "/snap/reqly/1"]))
     }
 
-    /// A paused request's notification stays until it's answered, a device's as long as the
-    /// desktop's others, and each runs the action that shows it.
+    /// A paused request's notification stays until it's answered, a device's and the one-time
+    /// notice's as long as the desktop's others, and each runs the action that shows it, the
+    /// notice's its own, not the main menu's Show Live Traffic, which waits for dialogs.
     @Test func showsEachNotificationForItsTime() {
+        let notice = Attention(.stillRunning(isCapturing: true))
         #expect(paused.notificationTimeout == 0)
-        #expect(device.notificationTimeout == -1)
+        #expect(device.notificationTimeout == -1 && notice.notificationTimeout == -1)
         #expect(paused.action == "show-paused")
         #expect(device.action == "review-device")
+        #expect(notice.action == "show-live" && notice.actionTarget() == nil)
     }
 
     /// The server's ID is kept from its answer, a click finds what it's about with the token that

@@ -145,6 +145,40 @@ import Testing
         #expect(restored.kde?.proxyType == "0")
     }
 
+    /// Each released version's restore file, as it writes it, in RestoreFiles beside this file,
+    /// one for each version whose restore file changed, named after it: a Reqly that updates while
+    /// an earlier one's settings are left behind, after a power cut while it captured, still puts
+    /// yours back. Reqly 1.0's is the first.
+    @Test func readsEachReleasedVersionsRestoreFile() throws {
+        let fixtures = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "RestoreFiles")
+        let files = try FileManager.default.contentsOfDirectory(at: fixtures, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "json" }
+        #expect(files.map(\.lastPathComponent).contains("1.0.json"))
+        for file in files {
+            let folder = try TestEnvironment.folder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let restoreFile = folder.appending(path: "ProxyRestore.json")
+            try FileManager.default.copyItem(at: file, to: restoreFile)
+            let kept = try JSONDecoder().decode(Kept.self, from: Data(contentsOf: restoreFile))
+            let standIn = DesktopProxyStandIn(file: folder.appending(path: "ProxySettings.json"))
+            try standIn.write(kept.yours.capturing(port: kept.port))
+            #expect(try UserProxySwitch.restoreLeftBehind(settings: standIn, restoreFile: restoreFile))
+            #expect(try standIn.read() == kept.yours, "\(file.lastPathComponent) didn't put the settings back")
+            #expect(!FileManager.default.fileExists(atPath: restoreFile.path))
+        }
+        let first = try JSONDecoder().decode(Kept.self, from: Data(contentsOf: fixtures.appending(path: "1.0.json")))
+        #expect(first.port == 9090)
+        #expect(first.yours.gnome?.httpHost == .set("proxy.example.test") && first.yours.gnome?.socksHost != nil)
+        #expect(first.yours.kde?.httpProxy == "http://proxy.example.test 3128" && first.yours.kde?.others != nil)
+    }
+
+    /// What a restore file holds, as the core's switch reads it: your settings, and the port Reqly
+    /// pointed them at.
+    struct Kept: Decodable {
+        var yours: DesktopProxySettings
+        var port: Int
+    }
+
     /// Test runs keep the same settings in a file, through the same switch.
     @Test func runsTheSwitchOnTheStandIn() async throws {
         let folder = try TestEnvironment.folder()

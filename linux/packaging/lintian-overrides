@@ -1,0 +1,18 @@
+# What lintian would say of Reqly's package that's on purpose, each with its reason. The package
+# installs this as /usr/share/lintian/overrides/reqly.
+
+# The program keeps its function names, so a crash's report names them on your computer. Its debug
+# information is split off and kept apart, with each release's build.
+reqly: unstripped-binary-or-object [usr/lib/reqly/reqly]
+
+# Reqly isn't in Debian's archive, so there's no bug asking for it to close.
+reqly: initial-upload-closes-no-bugs [usr/share/doc/reqly/changelog.Debian.gz:1]
+
+# The copyright file passes on each package's notices as they are, as their licenses ask, and
+# swift-foundation's NOTICE.txt quotes the Apache License in full, for the code it took from
+# Base64.swift.
+reqly: copyright-file-contains-full-apache-2-license
+
+# The copyright file passes on ICU's license as it is, and it has pkg.m4's notice, with the Free
+# Software Foundation's old address.
+reqly: old-fsf-address-in-copyright-file

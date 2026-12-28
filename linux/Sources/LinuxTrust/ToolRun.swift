@@ -17,22 +17,23 @@ public final class Cancellation: Sendable {
     }
 }
 
-/// Runs a tool, such as certutil or pkexec, and waits for it. The tool inherits none of Reqly's
-/// descriptors, so it never holds Reqly's sockets open, and none of its ignored signals.
-struct ToolRun: Sendable {
+/// Runs a tool, such as certutil or pkexec, or the update check's dpkg-query, and waits for it. The
+/// tool inherits none of Reqly's descriptors, so it never holds Reqly's sockets open, and none of
+/// its ignored signals.
+public struct ToolRun: Sendable {
     /// How the tool ended.
-    struct Ended: Sendable {
+    public struct Ended: Sendable {
         /// Its exit status, or 128 and the signal's number when a signal ended it.
-        var status: Int32
-        var output: Data
-        var errors: Data
+        public var status: Int32
+        public var output: Data
+        public var errors: Data
 
-        var errorText: String {
+        public var errorText: String {
             String(decoding: errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
 
-    enum Failure: Error, Equatable {
+    public enum Failure: Error, Equatable {
         /// There's no such program.
         case notFound
         /// It ran past its time limit, so it was stopped.
@@ -54,8 +55,21 @@ struct ToolRun: Sendable {
     /// Whether it starts a session of its own, without Reqly's terminal, if Reqly has one.
     var newSession = false
 
+    public init(
+        path: String, arguments: [String], environment: [String: String], input: Data = Data(),
+        timeLimit: TimeInterval? = nil, cancellation: Cancellation? = nil, newSession: Bool = false
+    ) {
+        self.path = path
+        self.arguments = arguments
+        self.environment = environment
+        self.input = input
+        self.timeLimit = timeLimit
+        self.cancellation = cancellation
+        self.newSession = newSession
+    }
+
     /// Starts the tool and waits for it to end. Call it off the main thread.
-    func run() throws(Failure) -> Ended {
+    public func run() throws(Failure) -> Ended {
         // The input goes in before the tool starts, so it never meets a closed pipe. A pipe holds
         // 64 KB.
         guard input.count <= 60_000 else { throw .failed(EFBIG) }
@@ -126,7 +140,7 @@ struct ToolRun: Sendable {
     }
 
     /// The first `name` in the `PATH` of `environment`, or `nil` when there's none.
-    static func find(_ name: String, in environment: [String: String]) -> String? {
+    public static func find(_ name: String, in environment: [String: String]) -> String? {
         let folders = (environment["PATH"] ?? "/usr/local/bin:/usr/bin:/bin").split(separator: ":")
         for folder in folders where folder.hasPrefix("/") {
             let path = "\(folder)/\(name)"

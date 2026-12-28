@@ -12,9 +12,12 @@
 # names a folder, and otherwise in the scratch folder, which goes. While some of the parts'
 # steps run, what Reqly writes to its standard error goes to a file in the scratch folder,
 # printed as the step ends; if Reqly crashes meanwhile, this prints the file, with Swift's report
-# of the crash. With REQLY_POISON_FREED_MEMORY=1 (app.sh's --poison-freed-memory), glibc fills all
-# the memory Reqly frees, including what its per-thread cache would have kept as it was, so using
-# memory after it's freed crashes Reqly nearly every time, rather than now and then.
+# of the crash. Run through the package's launcher, /usr/bin/reqly, Reqly has Swift write that
+# report to the Crashes folder in its state folder instead, here the scratch folder's, so after a
+# crash this prints what's there too. With REQLY_POISON_FREED_MEMORY=1 (app.sh's
+# --poison-freed-memory), glibc fills all the memory Reqly frees, including what its per-thread
+# cache would have kept as it was, so using memory after it's freed crashes Reqly nearly every
+# time, rather than now and then.
 set -euo pipefail
 
 if [[ $# -lt 1 || $1 == -h || $1 == --help ]]; then
@@ -35,6 +38,9 @@ chmod 700 "$XDG_RUNTIME_DIR"
 # Nothing of a desktop this may run in: its bus, its screens or its settings.
 unset DBUS_SESSION_BUS_ADDRESS DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
 export GSETTINGS_BACKEND=memory GDK_BACKEND=x11
+# dpkg's variables, which point dpkg-query at another database: the updates part puts databases
+# with a newer Reqly in these folders, which the dpkg-query Reqly runs must never read.
+export DPKG_ADMINDIR=$scratch/dpkg-elsewhere DPKG_ROOT=$scratch/dpkg-root
 
 poison=()
 [[ ${REQLY_POISON_FREED_MEMORY:-} != 1 ]] ||
@@ -53,12 +59,15 @@ dbus-run-session -- xvfb-run --auto-servernum --server-args="-screen 0 1280x800x
     --secrets-stand-in "$scratch/Secrets.json" \
     --allows-network-devices no --checks-for-updates no --has-seen-welcome yes --port 9191 \
     "$@" || status=$?
-# A crash: what a part kept of the standard error, with Swift's report.
+# A crash: what a part kept of the standard error, with Swift's report, and the report the
+# launcher had Swift write in its Crashes folder, $XDG_STATE_HOME/reqly/Crashes, before the
+# scratch folder goes.
 if ((status > 128)); then
-    for file in "$scratch"/standard-error-*.txt; do
-        [[ -s $file ]] || continue
+    for file in "$scratch"/standard-error-*.txt "$XDG_STATE_HOME"/reqly/Crashes/*; do
+        [[ -f $file && -s $file ]] || continue
         echo "self-check.sh: Reqly ended with status $status; ${file#"$scratch"/}:" >&2
         cat "$file" >&2
+        [[ -z $(tail -c 1 "$file") ]] || echo >&2
     done
 fi
 if [[ -s $report ]]; then

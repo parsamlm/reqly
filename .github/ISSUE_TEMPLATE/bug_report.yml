@@ -25,7 +25,7 @@ body:
     id: version
     attributes:
       label: Reqly's version
-      description: In Reqly › About Reqly on the Mac, or Help › About Reqly on Windows.
+      description: In Reqly › About Reqly on the Mac, Help › About Reqly on Windows, or About Reqly in the main menu on Linux.
       placeholder: "1.0"
     validations:
       required: true
@@ -36,13 +36,14 @@ body:
       options:
         - macOS
         - Windows
+        - Linux
     validations:
       required: true
   - type: input
     id: system-version
     attributes:
       label: System version
-      placeholder: macOS 26.1, or Windows 11 25H2
+      placeholder: macOS 26.1, Windows 11 25H2, or Ubuntu 24.04 with GNOME
   - type: textarea
     id: more
     attributes:

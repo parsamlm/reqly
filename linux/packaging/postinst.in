@@ -1,0 +1,325 @@
+#!/bin/sh
+# The package's postinst, which dpkg runs as root once Reqly's files are in place. It puts the apt
+# repository's key where apt reads it, and adds Reqly's apt repository, https://apt.reqly.net, as
+# a source, so apt keeps Reqly up to date with the rest of the system. linux/scripts/package.sh
+# packs it, with the package's suite, stable for a release and beta for a beta, in place of
+# @SUITE@, and its architecture in place of @ARCH@.
+#   postinst configure [<version>]  copies the key from /usr/share/reqly when it's at least as new
+#                                   as the one it put there before, so a new subkey reaches every
+#                                   copy, and adds the source, as below
+#   postinst abort-upgrade|abort-remove|abort-deconfigure ...
+#                                   does nothing: the key and the source stay as they were
+# The key is /usr/share/keyrings/reqly-archive-keyring.pgp. Beside the keyring the package carries,
+# package.sh writes how new it is, in reqly-archive-keyring.time: the newest time on any key,
+# subkey or signature in it, so a new subkey or a revocation made with a clock that's right raises
+# it, and the keyring's sha256 sum, without which postinst fails. Each time postinst copies a
+# keyring, it notes that line in /var/lib/reqly/keyring, and it copies only when the carried
+# keyring is at least as new as the one it noted. So an upgrade always brings a newer key, and an
+# older package installed by hand never brings back a key or subkey that a newer keyring dropped or
+# revoked, as long as each version whose keyring has other bytes than a lower version's carries a
+# newer one, which apt-repository.sh checks across every release. A keyring isn't newer when a
+# subkey, a user ID or a signature is only taken out of it, or when its revocation or new subkey is
+# made with a clock behind: so a subkey is revoked, never deleted. postinst reads the first line of
+# each, the time in seconds since 1970, a space and the sum, and ignores anything after the sum, on
+# that line or after it. Computers keep the note an older version wrote, and every Reqly package
+# can be installed by hand later, so those two fields stay as Reqly 1.0 writes them: a later
+# version may add to the line, or add lines, but must still start it with them. postinst can't
+# count on gpg to read a keyring, so it goes by the note:
+# - A key with the carried keyring's bytes is the carried keyring, so postinst notes it, if it
+#   hasn't: one it copied just before it stopped, or one put there by hand.
+# - A missing key is put back, unless the one noted is newer than the carried one: putting back
+#   an older one would trust again what the newer one dropped or revoked. So it stays missing,
+#   and apt can't read Reqly's source, until a newer package puts it back, which postinst says.
+# - A key that isn't the one noted, with other bytes, a link or anything but a file, has been
+#   changed by other hands, as by the install page's steps, which use the same file. postinst
+#   can't tell how new it is, so it leaves it as they left it, unless the carried keyring is newer
+#   than the one it noted: so the same package installed again leaves a key they put there, which
+#   may be newer than any Reqly put there, and an upgrade still always brings a newer key, though
+#   it replaces theirs even when theirs is newer still. postinst never follows a link there: when
+#   it copies, the link is replaced by a file.
+# - With no note it can read, as with /var/lib/reqly deleted, or a note that's a link or doesn't
+#   start with a time and a sum, postinst copies the carried keyring, as on a first install.
+#   Leaving the key there instead could leave an older one for good, since no later package could
+#   tell how new it is either. Purge keeps the note while it keeps the key, for a source of yours,
+#   so a package installed after it still can. A first install from an old release's link gets
+#   that release's key, so install the newest.
+# The source is /etc/apt/sources.list.d/reqly.sources. It's added only when /etc/default/reqly
+# doesn't say add_repository=no, Reqly hasn't added it before, which repository_added=yes there
+# says, so a source you deleted stays deleted, and no other source names apt.reqly.net, since two
+# different Signed-By files for one repository stop apt reading any source. In that file,
+# add_repository adds the source only when it's yes, true, 1, on or empty, or isn't set, and
+# repository_added counts as not yet added only when it's no, false, 0, off or empty, or isn't set,
+# in capitals or not. Any other value, or a line that sets one in a way postinst can't read, counts
+# as no for add_repository and as yes for repository_added: when in doubt, it doesn't add the
+# source. Once it's there, a later package writes it again only while it's exactly as a package of
+# Reqly's wrote it: so a beta's moves to stable when a release is installed over it, and one you
+# changed stays as you left it. Each suite's text differs in a comment as well as in its Suites
+# line, so changing only the suite, as to have betas, counts as a change. The source is written
+# before the line that says so, and a postinst that stopped between the two writes the line the
+# next time, when it finds the source exactly as Reqly writes it. With add_repository=no, the
+# package never writes it. Where the source or the line can't be written, as in a folder that's
+# read-only, postinst says so and goes without them, as on a system without apt, rather than fail
+# the install. postrm keeps it all on remove, and takes out what Reqly wrote on purge.
+# A source exactly as Reqly writes it, but for an Enabled: no line after it, is switched off: by
+# Ubuntu's release upgrader, which switches off every source that isn't Ubuntu's, or by you, with
+# Software & Updates, which writes the same line. So whenever postinst finds the source on, it
+# notes the system's release, by the code name /etc/os-release gives, in /var/lib/reqly/codename,
+# and it turns a source that's off back on only once the system has moved to another release
+# since. A source you switch off stays off until then; after a release upgrade, Reqly's next
+# package can't tell your line from the upgrader's, and turns it on.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+suite=@SUITE@
+arch=@ARCH@
+carried=/usr/share/reqly/reqly-archive-keyring.pgp
+carriedTime=/usr/share/reqly/reqly-archive-keyring.time
+keyring=/usr/share/keyrings/reqly-archive-keyring.pgp
+copied=/var/lib/reqly/keyring
+source=/etc/apt/sources.list.d/reqly.sources
+settings=/etc/default/reqly
+noted=/var/lib/reqly/codename
+# The byte-order mark some editors put at the start of a file.
+bom=$(printf '\357\273\277')
+
+case ${1:-} in
+    configure) ;;
+    abort-upgrade | abort-remove | abort-deconfigure) exit 0 ;;
+    *)
+        echo "reqly's postinst doesn't know \"${1:-}\"." >&2
+        exit 1
+        ;;
+esac
+
+# The source Reqly writes, for a suite. Its first line is how postrm knows it's Reqly's. Computers
+# keep what an older version wrote, so once a version that writes these texts is released, they
+# stay: a later version may write a new text, but reqlys() must still take each of these as
+# Reqly's, and postrm its first line. linux/scripts/check-package-apt.sh holds them to Reqly 1.0's.
+written() {
+    cat <<EOF
+# Added by Reqly's package, which keeps it up to date through apt. To stop that, delete this
+# file; Reqly won't add it again. https://reqly.net/docs/install/
+EOF
+    if [ "$1" = stable ]; then
+        cat <<EOF
+# This source has Reqly's releases. To have its betas as well, change stable to beta below.
+# Reqly's package leaves a file you've changed as you left it.
+EOF
+    else
+        cat <<EOF
+# This source has Reqly's betas and releases. Once a release is installed, its package moves
+# this file to stable, unless you've changed it.
+EOF
+    fi
+    cat <<EOF
+Types: deb
+URIs: https://apt.reqly.net
+Suites: $1
+Components: main
+Architectures: $arch
+Signed-By: $keyring
+EOF
+}
+
+# Whether the source is exactly as a package of Reqly's writes it, for either suite, with the line
+# given after it, if one is: a file, never a link to somewhere else. Sets wrote to that suite.
+reqlys() {
+    { [ -f "$source" ] && [ ! -L "$source" ]; } || return 1
+    for wrote in stable beta; do
+        if { written "$wrote"; [ $# -eq 0 ] || echo "$1"; } | cmp -s - "$source"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Writes the source. Where it can't be, as in a folder that's read-only, postinst says so and
+# stops there, so nothing says it added the source: a failed postinst would leave Reqly
+# half-configured, and every later apt run would fail on it.
+writeSource() {
+    if ! { written "$suite" >"$source.new" && chmod 0644 "$source.new" && mv -f "$source.new" "$source"; }; then
+        echo "reqly: $source can't be written, so Reqly's apt source is left as it was." >&2
+        exit 0
+    fi
+}
+
+# A setting in /etc/default/reqly, a file of name=value lines, read rather than run: the value the
+# last line that sets it gives, in lowercase, without quotes around it, or blanks, a comment or a
+# CR after it, or ? when that line sets it in a way this can't read. The name may be in any case,
+# with export before it, as in a shell, and the file may start with a byte-order mark.
+setting() {
+    [ -f "$settings" ] || return 0
+    line=$(LC_ALL=C sed -n -e "1s/^$bom//" \
+        -e "s/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}$1[[:space:]]*=[[:space:]]*/=/Ip" "$settings" |
+        tail -n 1)
+    [ -n "$line" ] || return 0
+    end='[[:space:]]*\(#.*\)\{0,1\}$'
+    printf '%s\n' "$line" | LC_ALL=C sed -n -e "s/^=\"\([^\"]*\)\"$end/\1/p" -e t \
+        -e "s/^='\([^']*\)'$end/\1/p" -e t -e "s/^=\([^\"'#[:space:]]*\)$end/\1/p" -e t -e 's/.*/?/p' |
+        LC_ALL=C tr '[:upper:]' '[:lower:]'
+}
+
+# Whether Reqly has added the source before, as repository_added says: when in doubt, it has.
+added() {
+    case $(setting repository_added) in
+        '' | no | false | 0 | off) return 1 ;;
+    esac
+    return 0
+}
+
+# Says Reqly has added the source, which a later package reads. A file with nothing in it, as one
+# left when writing it failed, is written as Reqly writes its own. Where it can't be written,
+# postinst says so and stops, as when it can't write the source: a later package that finds the
+# source as Reqly writes it says it then.
+record() {
+    if [ -s "$settings" ]; then
+        { [ -z "$(tail -c 1 "$settings")" ] || echo; echo repository_added=yes; } >>"$settings"
+    else
+        mkdir -p /etc/default && cat >"$settings" <<EOF && chmod 0644 "$settings"
+# Written by Reqly's package. repository_added=yes says it has added Reqly's apt source,
+# /etc/apt/sources.list.d/reqly.sources, so it won't add it again if you delete it. To stop it
+# adding the source at all, write add_repository=no here before you install Reqly.
+repository_added=yes
+EOF
+    fi || {
+        echo "reqly: $settings can't be written, so a later package may add Reqly's apt source again if" \
+            "you delete it." >&2
+        exit 0
+    }
+}
+
+# The system's release, by the code name /etc/os-release gives, such as noble, read rather than run.
+release() {
+    LC_ALL=C sed -n "s/^VERSION_CODENAME=[\"']\{0,1\}\([A-Za-z0-9._-]\{1,\}\)[\"']\{0,1\}[[:space:]]*\$/\1/p" \
+        /etc/os-release 2>/dev/null | tail -n 1
+}
+
+# The release noted when postinst last found the source on.
+noted() {
+    cat "$noted" 2>/dev/null || true
+}
+
+# Notes the system's release, when it isn't what's noted already.
+note() {
+    now=$(release)
+    { [ -n "$now" ] && [ "$(noted)" != "$now" ]; } || return 0
+    mkdir -p "${noted%/*}"
+    echo "$now" >"$noted.new"
+    chmod 0644 "$noted.new"
+    mv -f "$noted.new" "$noted"
+}
+
+# Whether a source apt reads, outside its comments, names this: sources.list, or a .list or
+# .sources file in sources.list.d, the files apt reads there.
+named() {
+    for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+        [ -f "$file" ] || continue
+        if grep -v '^[[:space:]]*#' "$file" | grep -qF -- "$1"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# A keyring's sha256 sum.
+sumOf() {
+    sum=$(sha256sum <"$1") || return 1
+    echo "${sum%% *}"
+}
+
+# A keyring's time and sum, as package.sh writes them and postinst notes what it copied: the first
+# line's seconds since 1970 and sum, without what follows them there or after, or nothing when the
+# file is a link, or its first line doesn't start with them.
+stamp() {
+    { [ -f "$1" ] && [ ! -L "$1" ]; } || return 0
+    LC_ALL=C sed -n '1s/^\(0\|[1-9][0-9]\{0,11\}\) \([0-9a-f]\{64\}\)\( .*\)\{0,1\}$/\1 \2/p' "$1"
+}
+
+# Notes the carried keyring as the one copied, which a later package reads.
+noteKey() {
+    mkdir -p "${copied%/*}"
+    rm -f "$copied.new"
+    echo "$carriedStamp" >"$copied.new"
+    chmod 0644 "$copied.new"
+    mv -fT "$copied.new" "$copied"
+}
+
+# Copies the carried keyring into place, then notes it. If postinst stops between the two, the
+# next run of the same package finds the keyring's bytes its own, and notes it then.
+copyKey() {
+    mkdir -p "${keyring%/*}"
+    rm -f "$keyring.new"
+    cp "$carried" "$keyring.new"
+    chmod 0644 "$keyring.new"
+    mv -fT "$keyring.new" "$keyring"
+    noteKey
+}
+
+# Files are written beside where they go, then moved into place, so apt never reads half of one.
+trap 'rm -f "$keyring.new" "$copied.new" "$source.new" "$noted.new"' EXIT
+
+carriedStamp=$(stamp "$carriedTime")
+carriedSum=$(sumOf "$carried")
+if [ "${carriedStamp#* }" != "$carriedSum" ]; then
+    echo "reqly's package is damaged: $carriedTime isn't the time and sum of $carried." >&2
+    exit 1
+fi
+keyTime=${carriedStamp%% *}
+copiedStamp=$(stamp "$copied")
+installedSum=
+if [ -f "$keyring" ] && [ ! -L "$keyring" ]; then
+    installedSum=$(sumOf "$keyring")
+fi
+if [ "$installedSum" = "$carriedSum" ]; then
+    [ "$copiedStamp" = "$carriedStamp" ] || noteKey
+elif [ ! -e "$keyring" ] && [ ! -L "$keyring" ]; then
+    if [ -n "$copiedStamp" ] && [ "$keyTime" -lt "${copiedStamp%% *}" ]; then
+        echo "reqly: Reqly's apt key, $keyring, is missing. This package's key is older than the one" \
+            "Reqly put there before, so it stays missing, and apt can't read Reqly's source, until a" \
+            "newer Reqly package puts it back." >&2
+    else
+        copyKey
+    fi
+elif [ -z "$copiedStamp" ]; then
+    copyKey
+elif [ "$installedSum" = "${copiedStamp#* }" ]; then
+    [ "$keyTime" -lt "${copiedStamp%% *}" ] || copyKey
+elif [ "$keyTime" -gt "${copiedStamp%% *}" ]; then
+    copyKey
+fi
+
+# A system without apt has nowhere to add it.
+[ -d /etc/apt/sources.list.d ] || exit 0
+case $(setting add_repository) in
+    '' | yes | true | 1 | on) ;;
+    *) exit 0 ;;
+esac
+
+if ! added; then
+    if [ -e "$source" ] || [ -L "$source" ]; then
+        # Never over a file of someone else's, even one that names another address. One exactly as
+        # Reqly writes it, on or off, is Reqly's, from a postinst that stopped before it said it had
+        # added it.
+        reqlys || reqlys 'Enabled: no' || exit 0
+    elif named apt.reqly.net; then
+        exit 0
+    else
+        writeSource
+    fi
+    record
+fi
+
+if reqlys; then
+    # The other suite's source, exactly as a package of Reqly's wrote it, becomes this one's.
+    [ "$wrote" = "$suite" ] || writeSource
+    note
+elif reqlys 'Enabled: no'; then
+    # Switched off: back on only once the system has moved to another release since it was on.
+    now=$(release) was=$(noted)
+    if [ -n "$now" ] && [ -n "$was" ] && [ "$now" != "$was" ]; then
+        writeSource
+        note
+    fi
+fi
+exit 0

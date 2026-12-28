@@ -1,5 +1,6 @@
 import DeviceBridge
 import Glibc
+import ReqlyBuild
 import ReqlyModel
 
 /// Decides where a connection's traffic is credited, from the unit it was made in and the process
@@ -43,7 +44,7 @@ public enum Crediting {
             // A terminal's own units hold the commands you run in it. So does Reqly's: the
             // requests you write never come through its port, so what else comes from its unit is
             // what it started, such as the shell of a terminal that stayed there.
-            if entry?.isTerminalEmulator ?? SystemdUnit.terminals.contains(id) || id == reqlyID {
+            if entry?.isTerminalEmulator ?? SystemdUnit.terminals.contains(id) || reqlyIDs.contains(id) {
                 return process.map { source(of: $0, entries: entries, flatpakID: flatpakID) }
             }
             // A copy of Reqly is Reqly in another app's unit too, as VS Code's holds what you run
@@ -65,18 +66,27 @@ public enum Crediting {
         }
     }
 
-    /// Reqly's own desktop ID, which names its units.
-    public static let reqlyID = "net.reqly.Reqly"
+    /// Reqly's own desktop ID, this build's, which names its units, and the requests you write.
+    public static let reqlyID = Build.current.appID
+    /// The desktop IDs of both of Reqly's builds, the package's and a development build's, either
+    /// of which can run beside this one: each is Reqly, by the rules for Reqly here.
+    public static let reqlyIDs = Set(Build.all.map(\.appID))
 
     /// The process's app, from the desktop entry it matches, or the tool it is. Reqly is only its
     /// own program: the requests you write never come through Reqly's port, so another program or
     /// script in Reqly's folder is one you keep there, credited by itself. Reqly's program is the
     /// one it runs, with links followed, as the requests you write name it, so they share a row.
-    /// Any copy of Reqly is Reqly, as on the Mac, even one its entry doesn't name.
+    /// Any copy of Reqly is Reqly, as on the Mac, even one its entry doesn't name. The Reqly that's
+    /// running, when it matches an entry of Reqly's, is ``reqly``, as the requests you write are,
+    /// whichever build's entry it matches and whatever that entry calls it, as a development
+    /// build's `reqly` in a build folder matches the package's by its name.
     public static func source(of process: RunningProcess, entries: DesktopEntries, flatpakID: String? = nil) -> Source {
         if let entry = entries.entry(for: process, flatpakID: flatpakID) {
-            if entry.id != reqlyID {
+            if !reqlyIDs.contains(entry.id) {
                 return Source(name: entry.name, bundleID: entry.id, path: path(of: entry) ?? process.path)
+            }
+            if let path = process.path, path == runningReqly {
+                return reqly
             }
             if runsTheProgram(of: entry, process) || isCopyOfReqly(process, entry: entry) {
                 return Source(name: entry.name, bundleID: entry.id, path: process.path ?? path(of: entry))
@@ -88,7 +98,9 @@ public enum Crediting {
 
     /// Whether a process is a copy of Reqly, by the entry it matches.
     private static func isReqly(_ process: RunningProcess, entries: DesktopEntries, flatpakID: String?) -> Bool {
-        guard let entry = entries.entry(for: process, flatpakID: flatpakID), entry.id == reqlyID else { return false }
+        guard let entry = entries.entry(for: process, flatpakID: flatpakID), reqlyIDs.contains(entry.id) else {
+            return false
+        }
         return runsTheProgram(of: entry, process) || isCopyOfReqly(process, entry: entry)
     }
 
@@ -116,6 +128,13 @@ public enum Crediting {
     /// The program of the Reqly that's running, with links followed, which names the requests you
     /// write too.
     public static let runningReqly = Processes.program(of: getpid())
+
+    /// The Reqly that's running, as the app the requests you write and resend are credited to, and
+    /// its own connections through its port, so the two share a row: Reqly, by this build's desktop
+    /// ID, which names its icon, and by its program. It's called Reqly in either build, whether or
+    /// not this build's entry is installed, and whichever build's entry its program matches.
+    public static let reqly = Source(
+        name: "Reqly", bundleID: reqlyID, path: runningReqly ?? CommandLine.arguments.first)
 
     /// The desktop entry of the app a unit is for.
     private static func entry(of unit: SystemdUnit, id: String, entries: DesktopEntries) -> DesktopEntry? {

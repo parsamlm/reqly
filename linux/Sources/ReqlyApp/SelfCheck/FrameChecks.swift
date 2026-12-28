@@ -18,10 +18,11 @@ extension SelfCheck {
     /// The shortcuts have their actions; the Rules button and Shift+Ctrl+B turn Breakpoints on and
     /// off, and the button says so, and Shift+Ctrl+B, Shift+Ctrl+T and Space in the Rules menu to
     /// screen readers too; Keyboard Shortcuts opens over the window Ctrl+? is pressed in, focused,
-    /// and closes; the new actions wait behind a dialog; Shift+Ctrl+D runs Devices, not GTK's
-    /// Inspector; a file's window has no capture switch or Rules button, the Request menu's entries
-    /// in its rows' menu, and Show Live Traffic; Ctrl+W closes it, but not the live window; the new
-    /// events reach the app's model. GTK warns of nothing meanwhile.
+    /// and closes; the new actions wait behind a dialog; F1 opens Help, over About too, which a
+    /// test run only notes; Shift+Ctrl+D runs Devices, not GTK's Inspector; a file's window has no
+    /// capture switch or Rules button, the Request menu's entries in its rows' menu, and Show Live
+    /// Traffic; Ctrl+W closes it, but not the live window; the new events reach the app's model.
+    /// GTK warns of nothing meanwhile.
     func checkFrame() async throws {
         let window = window
         _ = try await session()
@@ -30,6 +31,7 @@ extension SelfCheck {
             ("the Rules button", { try await self.checkRulesButton(window) }),
             ("Keyboard Shortcuts", { try await self.checkShortcutsDialog(window) }),
             ("behind a dialog", { try await self.checkBehindADialog(window) }),
+            ("F1", { try await self.checkHelpKey(window) }),
             ("Shift+Ctrl+D", { try await self.checkDevicesKey(window) }),
             ("a file's window", { try await self.checkFileWindow(window) }),
             ("files that don't open", { try await self.checkFilesThatDontOpen() }),
@@ -55,7 +57,8 @@ extension SelfCheck {
             ("win.copy-curl", "<Control><Alt>c"), ("app.breakpoints", "<Shift><Control>b"),
             ("app.slow-network", "<Shift><Control>t"), ("app.continue-all", "<Control><Alt>Return"),
             ("app.show-rules", "<Control><Alt>r"), ("app.devices", "<Shift><Control>d"),
-            ("app.shortcuts", "<Control>question"), ("app.settings", "<Control>comma"), ("app.quit", "<Control>q"),
+            ("app.shortcuts", "<Control>question"), ("app.help", "F1"), ("app.settings", "<Control>comma"),
+            ("app.quit", "<Control>q"),
         ]
         let listed = Set(
             ShortcutList.sections.flatMap(\.items).flatMap { $0.keys.split(separator: " ") }.map(String.init))
@@ -316,6 +319,34 @@ extension SelfCheck {
         note("behind About, the new actions did nothing")
     }
 
+    /// F1 opens Help, reqly.net's docs, which a test run only notes, once, from the window and with
+    /// About open over it, as Help doesn't wait for a dialog: pressed with the keyboard's focus in
+    /// About, where yours is while it shows, and where libadwaita 1.7 and later keep the keys from
+    /// the app's shortcuts. About, not Settings, which Reqly keeps: GTK complains as Settings opens
+    /// again once screen readers have read Reqly's windows while it was closed
+    /// (``settingsOpenedAgain``), as earlier parts have them do.
+    private func checkHelpKey(_ window: MainWindow) async throws {
+        var count = Links.opened.count
+        try FakeInput.press("F1", in: window.window)
+        try await until("F1 to open Help") { Links.opened.count > count && Links.opened.last == Links.help }
+        activate("about")
+        try await until("About to open") { window.about.map { gtk_widget_get_mapped($0) != 0 } ?? false }
+        // libadwaita 1.5 doesn't close a dialog that's still opening.
+        await settle()
+        try require(Links.opened.count == count + 1, "F1 opened Help \(Links.opened.count - count) times")
+        try await until("the keyboard's focus in About") { window.about.map { hasFocus(inside: $0) } ?? false }
+        count = Links.opened.count
+        try FakeInput.press("F1", in: window.window)
+        try await until("F1 to open Help over About") {
+            Links.opened.count > count && Links.opened.last == Links.help
+        }
+        adw_dialog_close(cast(try present(window.about, "About closed")))
+        try await until("About to close") { window.about == nil }
+        await settle()
+        try require(Links.opened.count == count + 1, "F1 over About opened Help \(Links.opened.count - count) times")
+        note("F1 opened Help, \(Links.help), once from the window and once over About, with the keyboard's focus in it")
+    }
+
     /// Shift+Ctrl+D, GTK's own key for its Inspector too, runs Devices: GTK asks nothing about
     /// the Inspector, which would show a window of its own. The Devices window belongs to the live
     /// window, and isn't transient for it, which would keep it over the live window as Set Up
@@ -404,8 +435,9 @@ extension SelfCheck {
     /// window, which shows behind it, to the front, with a token asked for first, as GNOME's
     /// Wayland wants: here on the X screen, where GTK and GLib must take the calls without a word,
     /// though only Wayland's display keeps the token. The file's window comes back to the front. A
-    /// notification's action, run as the desktop runs it, brings the live window forward with the
-    /// desktop's own token, which GtkApplication gives the display: none is asked for. A
+    /// notification's action, a paused request's or the one-time notice's, run as the desktop runs
+    /// it, brings the live window forward with the desktop's own token, which GtkApplication gives
+    /// the display: none is asked for. A
     /// notification Reqly sends to the desktop's server itself comes forward with the token that
     /// server sent, or on X11, when there's none X11 can take, with X's time: see
     /// ``checkDesktopNotifications``.
@@ -454,6 +486,19 @@ extension SelfCheck {
         let asks = ActivationToken.asked - beforeNotification
         try require(asks == 0, "the notification's action asked for \(asks) tokens, not the desktop's")
         note("a notification's action, the file's window in front: the live window came to the front, no token asked")
+        gtk_window_present(cast(file.window))
+        try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
+        await settle()
+
+        // The one-time notice's, which says Reqly is still running in the panel.
+        let beforeNotice = ActivationToken.asked
+        app.runNotificationAction(Attention(.stillRunning(isCapturing: true)))
+        try await until("the notice's action to bring the live window to the front") {
+            gtk_window_is_active(cast(window.window)) != 0
+        }
+        let noticeAsks = ActivationToken.asked - beforeNotice
+        try require(noticeAsks == 0, "the notice's action asked for \(noticeAsks) tokens, not the desktop's")
+        note("the notice's action, the file's window in front: the live window came to the front, no token asked")
         gtk_window_present(cast(file.window))
         try await until("the file's window in front again") { gtk_window_is_active(cast(file.window)) != 0 }
         await settle()

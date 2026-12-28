@@ -71,4 +71,13 @@ const gchar *reqly_type_name(gpointer object);
 /// Standard output a line at a time. Swift 6 won't touch C's stdout, a global it can't check.
 void reqly_line_buffered_stdout(void);
 
+/// From now on, GLib's messages go to the standard error, or for its info and debug messages the
+/// standard output, as GLib's own writer sends them where the systemd journal isn't the standard
+/// error: never to the journal. GLib's writer asks only once, at its first message, whether the
+/// standard error is the journal's, so after a desktop's launch, which gives an app the journal's,
+/// the messages of a run's file that takes the standard error later would go on to the journal.
+/// Otherwise as GLib's writer: what G_MESSAGES_DEBUG leaves out goes, and a message G_DEBUG makes
+/// fatal ends the program. Call once, from the program, never a library.
+void reqly_log_to_standard_streams(void);
+
 #endif

@@ -165,13 +165,17 @@ extension SelfCheck {
     /// What GTK says as Open Containing Folder finds no portal to open folders with, as in the
     /// self-check's container, before it fails.
     static let noOpenURIPortal = "Not a supported version of the OpenURI portal"
-    /// What GTK 4.14 says, once for each of a few widgets, as Settings, which Reqly keeps, opens
-    /// again after another window was active and a screen reader read Reqly's windows while it was
-    /// closed: 6 times with Step 4's General and HTTPS pages alone, 8 with all four.
+    /// What GTK says, from 4.14 to 4.22, once for each widget in Settings that a screen reader
+    /// reached while Settings was closed, as Settings, which Reqly keeps, opens again. As Settings
+    /// closes, GTK leaves the pages of its stacks, which aren't widgets, on the accessibility bus,
+    /// such as those in libadwaita's page switcher. Each time a screen reader lists Reqly's
+    /// elements, as one does as it starts, GTK puts each one's parent back on the bus too, a step
+    /// further up Settings each time: on GTK 4.14, 8 widgets after one reading and 15 after two.
+    /// Their roles stay as they were, so nothing else changes.
     static let settingsOpenedAgain = "gtk_at_context_set_accessible_role: assertion '!self->realized' failed"
 
     /// Runs `body`, and fails if GTK, libadwaita or GLib warned meanwhile, apart from GTK's for
-    /// choosing a folder, or opening one, with no portal, and GTK 4.14's as Settings opened again,
+    /// choosing a folder, or opening one, with no portal, and GTK's as Settings opened again,
     /// while `opening` was, by the times GLib's messages give.
     private func withoutWarnings(
         during opening: () -> ClosedRange<String>?, _ body: () async throws -> Void
