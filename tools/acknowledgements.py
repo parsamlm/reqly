@@ -1191,13 +1191,16 @@ def linux_list(arguments, warnings):
 # The libraries Reqly for Linux's program, and its backtracer, use from your system, which the package
 # doesn't carry but depends on: each with its license by name, as its project gives it, and the files the
 # programs need, as readelf says, with the loader for each architecture. linux/scripts/package.sh checks this
-# names each file they need, and no other but the other architecture's loader. Your system's packages have
-# their licenses' texts, so the list and About name them in a section of their own, without them.
+# names each file they need, and no other but the other architecture's loader. Your system has their
+# licenses' texts: each package's copyright file, in /usr/share/doc, has its license's, or for the longer
+# ones, such as the LGPL's, sends you to /usr/share/common-licenses, where they are. So the list and About
+# name them in a section of their own, without them.
 LGPL_2_1 = "GNU Lesser General Public License 2.1 or later"
 LINUX_SYSTEM = {
     "title": "From your system",
     "about": "Reqly also uses these libraries from your system, which it doesn't carry. Each is under the"
-    " license it names here, and your system's package for it has its license's text, in /usr/share/doc.",
+    " license it names here. Your system has each license's text: the library's copyright file, in"
+    " /usr/share/doc, has it, or says where it is, in /usr/share/common-licenses.",
     "libraries": [
         {
             "name": "cairo",

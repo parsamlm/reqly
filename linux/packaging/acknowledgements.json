@@ -267,7 +267,7 @@
   ],
   "system": {
     "title": "From your system",
-    "about": "Reqly also uses these libraries from your system, which it doesn't carry. Each is under the license it names here, and your system's package for it has its license's text, in /usr/share/doc.",
+    "about": "Reqly also uses these libraries from your system, which it doesn't carry. Each is under the license it names here. Your system has each license's text: the library's copyright file, in /usr/share/doc, has it, or says where it is, in /usr/share/common-licenses.",
     "libraries": [
       {
         "name": "cairo",

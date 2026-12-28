@@ -276,6 +276,13 @@ class SystemTests(unittest.TestCase):
         names = [library["name"].lower() for library in acknowledgements.LINUX_SYSTEM["libraries"]]
         self.assertEqual(names, sorted(names, key=lambda name: name.removeprefix("the ")))
 
+    def test_says_where_the_licenses_texts_are(self):
+        """Most of the libraries' copyright files, such as GTK's, have no text of the LGPL, but send you to
+        /usr/share/common-licenses, so the section's words name it beside /usr/share/doc."""
+        about = " ".join(acknowledgements.LINUX_SYSTEM["about"].split())
+        for folder in ("/usr/share/doc", "/usr/share/common-licenses"):
+            self.assertIn(folder, about)
+
 
 if __name__ == "__main__":
     unittest.main()
