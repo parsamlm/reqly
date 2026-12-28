@@ -2,7 +2,8 @@
 # Checks linux/scripts/apt-repository.sh with stand-in packages of a few KB, made here, and keys
 # made here and thrown away: which releases each suite takes, from a folder, from GitHub's list read
 # from a file, with file: addresses, and from GitHub's pages and files through a stand-in for curl,
-# with a stand-in for gh's attestations, so nothing reaches the network; that build --github stops
+# with a stand-in for gh's attestations and the commits tags name, so nothing reaches the network,
+# with a tag that has moved since its release was built; that build --github stops
 # before it downloads anything with a gh like Ubuntu's and Debian's own, which has no gh
 # attestation; what it refuses; the keyrings the packages carry, with a subkey revoked, and that a
 # .deb left out for its keyring isn't in the pool either; the time and sum beside them, two keyrings
@@ -12,9 +13,10 @@
 # by a beta outside both suites that sorts above a release served; the subkey's and the main key's
 # dates, a subkey that has ended, served by releases that have it ended too, and that no agent signs
 # once it's done; the by-hash files it carries forward, and for how long; that apt reads what it
-# builds, through check; and that check, and apt, refuse a tree that's been changed. Run it as root
-# in a throwaway container of a system Reqly supports, as CI does, with apt-utils, gpg, gpg-agent,
-# gpgv, xz-utils, curl and jq installed:
+# builds, through check; that a suite's newest never goes back from the tree before, unless
+# --allow-older says it may; and that check, and apt, refuse a tree that's been changed. Run it as
+# root in a throwaway container of a system Reqly supports, as CI does, with apt-utils, gpg,
+# gpg-agent, gpgv, xz-utils, curl and jq installed:
 #   linux/scripts/check-apt-repository.sh [gpgv|sqv]
 # The argument is what apt must check signatures with there: gpgv on Ubuntu, sqv on Debian 13.
 set -euo pipefail
@@ -247,8 +249,9 @@ printf 'null\n' >"$work/pages/2.json"
 refuses "a page of GitHub's that's null" "answer for page 2 of owner/reqly's releases isn't a list" fromPages
 
 # gh attestation verify, as a stand-in, which takes a file as attested when its sum is in $ATTESTED
-# with the tag's ref, and the attestation was asked for as build asks for it. Its help lists the
-# flags build gives it, as GitHub's own gh does.
+# with the tag's ref and the commit it was built from, and the attestation was asked for as build
+# asks for it. Its help lists the flags build gives it, as GitHub's own gh does. And gh api for the
+# commit a tag names, which is commitOf's for the tag, unless $MOVED says the tag names another.
 cat >"$work/bin/gh" <<'EOF'
 #!/bin/bash
 if [[ $1 == --version ]]; then
@@ -267,26 +270,35 @@ FLAGS
       --deny-self-hosted-runners          Fail verification for attestations generated on self-hosted runners
   -R, --repo string                       Repository name in the format <owner>/<repo>
       --signer-workflow string            Enforce that the workflow that signed the attestation matches
+      --source-digest string              Enforce that the digest associated with the source repository matches
       --source-ref string                 Enforce that the git ref associated with the source matches
 HELP
     exit 0
 fi
 printf '%s\n' "$*" >>"$GH_LOG"
+if [[ $1 == api && $2 =~ ^repos/owner/reqly/commits/refs/tags/(linux-v[^/]+)$ && $3 == --jq && $4 == .sha ]]; then
+    tag=${BASH_REMATCH[1]}
+    commit=$(awk -v tag="$tag" '$1 == tag { print $2 }' "${MOVED:-/dev/null}")
+    [[ -n $commit ]] || commit=$(printf '%s' "$tag" | sha1sum | cut -d' ' -f1)
+    echo "$commit"
+    exit 0
+fi
 [[ $1 == attestation && $2 == verify ]] || exit 2
-file=$3 repo= workflow= ref= hosted=
+file=$3 repo= workflow= ref= digest= hosted=
 shift 3
 while (($#)); do
     case $1 in
         --repo) repo=$2; shift 2 ;;
         --signer-workflow) workflow=$2; shift 2 ;;
         --source-ref) ref=$2; shift 2 ;;
+        --source-digest) digest=$2; shift 2 ;;
         --deny-self-hosted-runners) hosted=denied; shift ;;
         *) echo "unknown flag: $1"; exit 2 ;;
     esac
 done
 sum=$(sha256sum "$file" | cut -d' ' -f1)
 if [[ $repo == owner/reqly && $workflow == owner/reqly/.github/workflows/linux-release.yml && $hosted == denied ]] &&
-    grep -qxF "$sum $ref" "$ATTESTED"; then
+    grep -qxF "$sum $ref $digest" "$ATTESTED"; then
     echo "Loaded 1 attestation from GitHub API"
     exit 0
 fi
@@ -302,18 +314,22 @@ httpsPages() {
     sed -n 1p "$2/all.json" >"$2/1.json"
     sed -n 2p "$2/all.json" >"$2/2.json"
 }
+# The commit a tag names, as the stand-in for gh says it, which its release was built from.
+commitOf() { printf '%s' "$1" | sha1sum | cut -d' ' -f1; }
 attest() {
-    local dir deb
+    local dir deb tag
     for dir in "$1"/linux-v*; do
+        tag=$(basename "$dir")
         for deb in "$dir"/*.deb; do
-            echo "$(sha256sum "$deb" | cut -d' ' -f1) refs/tags/$(basename "$dir")"
+            echo "$(sha256sum "$deb" | cut -d' ' -f1) refs/tags/$tag $(commitOf "$tag")"
         done
     done
 }
 fromGitHub() {
     : >"$work/gh.log"
     env PATH="$work/bin:$PATH" PAGES="$2" ASSETS="$1" ATTESTED="$3" GH_LOG="$work/gh.log" GNUPGHOME="$work/gnupg" \
-        bash "$script" build --github owner/reqly --keyring "$work/keyring.pgp" --signing-key "$subkey" "$4"
+        MOVED="${MOVED:-}" bash "$script" build --github owner/reqly --keyring "$work/keyring.pgp" \
+        --signing-key "$subkey" "$4"
 }
 # Only the 10 .debs it serves: it reads the two betas outside both suites for their keyrings alone.
 httpsPages "$A" "$work/pages-https"
@@ -323,9 +339,12 @@ fromGitHub "$A" "$work/pages-https" "$work/attested" "$work/tree-attested" >"$wo
 [[ $(grep -c '^attestation verify ' "$work/gh.log") == 10 ]] ||
     bad "build asked gh for attestations: $(cat "$work/gh.log")"
 asked="--repo owner/reqly --signer-workflow owner/reqly/.github/workflows/linux-release.yml"
-asked+=" --source-ref refs/tags/linux-v1.1.0 --deny-self-hosted-runners"
+asked+=" --source-ref refs/tags/linux-v1.1.0 --source-digest $(commitOf linux-v1.1.0) --deny-self-hosted-runners"
 grep -q -- "/reqly-1.1.0-arm64.deb $asked\$" "$work/gh.log" || bad "build asked gh otherwise: $(cat "$work/gh.log")"
-ok "build --github has gh check each .deb's attestation from linux-release.yml, for its own tag"
+grep -qx 'api repos/owner/reqly/commits/refs/tags/linux-v1.1.0 --jq .sha' "$work/gh.log" ||
+    bad "build didn't ask gh for the commit linux-v1.1.0 names: $(cat "$work/gh.log")"
+ok "build --github has gh check each .deb's attestation from linux-release.yml, for its own tag and the commit it" \
+    "names"
 # A release published by something else, which no attestation covers, and a .deb attested for
 # another tag.
 copyOf "$A" "$work/assets-extra"
@@ -334,14 +353,21 @@ httpsPages "$work/assets-extra" "$work/pages-extra"
 refuses "a release no attestation covers" "The release linux-v9.9.9's reqly-9.9.9-amd64.deb has no attestation" \
     fromGitHub "$work/assets-extra" "$work/pages-extra" "$work/attested" "$work/out"
 sum=$(sha256sum "$A/linux-v1.0.1/reqly-1.0.1-arm64.deb" | cut -d' ' -f1)
-sed "s|^$sum refs/tags/linux-v1.0.1\$|$sum refs/heads/main|" "$work/attested" >"$work/attested-elsewhere"
+sed "s|^$sum refs/tags/linux-v1.0.1 |$sum refs/heads/main |" "$work/attested" >"$work/attested-elsewhere"
 ! cmp -s "$work/attested" "$work/attested-elsewhere" || bad "The attestation's ref didn't change."
 refuses "a .deb attested for another ref" "The release linux-v1.0.1's reqly-1.0.1-arm64.deb has no attestation" \
     fromGitHub "$A" "$work/pages-https" "$work/attested-elsewhere" "$work/out"
+# A tag moved since its release was built, as when a run for the tag's old commit drafted it: its
+# .debs were built from another commit than the one it names now.
+printf 'linux-v1.0.1 %s\n' "$(commitOf moved)" >"$work/moved"
+text="for linux-v1.0.1, from $(commitOf moved), the commit its tag names now, so nothing says it's Reqly's own"
+text+=" build. If the tag has moved since the release was built, make the release a draft"
+MOVED=$work/moved refuses "a release whose tag has moved since it was built" "$text" \
+    fromGitHub "$A" "$work/pages-https" "$work/attested" "$work/out"
 # gh as Ubuntu 24.04, Ubuntu 26.04 and Debian 13 have it, 2.45 or 2.46, with no gh attestation, and
 # a gh whose gh attestation verify lacks one of build's flags: build says what gh it found, and
 # what to install, before it downloads anything.
-mkdir -p "$work/debian-gh" "$work/older-gh"
+mkdir -p "$work/debian-gh" "$work/older-gh" "$work/no-digest-gh"
 cat >"$work/debian-gh/gh" <<'EOF'
 #!/bin/bash
 if [[ $1 == --version ]]; then
@@ -353,7 +379,9 @@ exit 1
 EOF
 sed '/^      --source-ref string /d' "$work/bin/gh" >"$work/older-gh/gh"
 ! cmp -s "$work/bin/gh" "$work/older-gh/gh" || bad "The stand-in gh without --source-ref still has it."
-chmod 0755 "$work/debian-gh/gh" "$work/older-gh/gh"
+sed '/^      --source-digest string /d' "$work/bin/gh" >"$work/no-digest-gh/gh"
+! cmp -s "$work/bin/gh" "$work/no-digest-gh/gh" || bad "The stand-in gh without --source-digest still has it."
+chmod 0755 "$work/debian-gh/gh" "$work/older-gh/gh" "$work/no-digest-gh/gh"
 tooOld() {
     local what=$1 folder=$2 version=$3 text
     text="this is $version, which hasn't them. Ubuntu's and Debian's own gh is too old: install GitHub's own"
@@ -366,6 +394,8 @@ tooOld() {
 tooOld "build --github with Ubuntu's and Debian's own gh, which has no gh attestation" "$work/debian-gh" \
     'gh version 2.46.0 (2025-01-13 Debian 2.46.0-3)'
 tooOld "build --github with a gh whose gh attestation verify has no --source-ref" "$work/older-gh" \
+    "gh version 0.0.0 (check-apt-repository.sh's stand-in)"
+tooOld "build --github with a gh whose gh attestation verify has no --source-digest" "$work/no-digest-gh" \
     "gh version 0.0.0 (check-apt-repository.sh's stand-in)"
 
 # --- What it builds -------------------------------------------------------------------------------
@@ -749,6 +779,23 @@ ok "an older .deb whose .time is another keyring's is left out, and one with mor
 odd linux-v1.1.0 1.1.0-1 none
 refuses "a suite's newest .deb with no .time" "its reqly-archive-keyring.time isn't its keyring's time and sum" \
     build --folder "$work/odd" "$work/out"
+# The keyring's own sum, but another time, or neither as postinst reads them: a second later, a time
+# with a 0 before it, the sum in capitals, two spaces between them, or the line second.
+stamp=$(stampOf "$work/keyring.pgp")
+made=${stamp%% *} sum=${stamp#* }
+odd linux-v1.1.0 1.1.0-1 ''
+for line in "$((made + 1)) $sum" "0$made $sum" "$made $(tr a-f A-F <<<"$sum")" "$made  $sum" $'\n'"$stamp"; do
+    odd linux-v1.0.0 1.0.0-1 "$line"
+    build --folder "$work/odd" "$work/tree-odd" >"$work/said" 2>&1 || bad "build failed: $(cat "$work/said")"
+    grep -qF "Leaving reqly 1.0.0-1 for amd64 out of stable: its reqly-archive-keyring.time isn't its keyring's" \
+        "$work/said" || bad "build served a .deb whose .time is '$line': $(cat "$work/said")"
+    [[ $(poolOf "$work/tree-odd") != *reqly_1.0.0-1_* ]] || bad "The pool has $(poolOf "$work/tree-odd")"
+    rm -rf "$work/tree-odd"
+done
+ok "an older .deb whose .time has its keyring's sum but another time, or isn't as postinst reads it, is left out"
+odd linux-v1.1.0 1.1.0-1 "$((made - 1)) $sum"
+refuses "a suite's newest .deb whose .time has its keyring's sum but another time" \
+    "its reqly-archive-keyring.time isn't its keyring's time and sum" build --folder "$work/odd" "$work/out"
 
 mkdir -p "$work/full" && touch "$work/full/file"
 refuses "an out-dir that isn't empty" "isn't empty" build --folder "$A" "$work/full"
@@ -817,8 +864,11 @@ mapfile -t next < <(newKey "$work/next" 'Next <next@reqly.invalid>' '' 200d neve
 gpg --homedir "$work/next" --batch --export >"$work/next.pgp"
 GNUPGHOME=$work/next bash "$script" build --folder "$empty" --keyring "$work/next.pgp" --signing-key "${next[1]}" \
     "$work/tree-next" >"$work/said" 2>&1 || bad "build with a next subkey failed: $(cat "$work/said")"
-! grep -qF "warning" "$work/said" || bad "build warned: $(cat "$work/said")"
-ok "a subkey that ends within a year, with a next one in the keyring, signs without a warning"
+grep -qF "has a subkey that ends later, ${next[2]}, which this tree isn't signed with" "$work/said" &&
+    grep -qF "switch APT_SIGNING_KEY, APT_SIGNING_PASSPHRASE and APT_SIGNING_FINGERPRINT to it" "$work/said" ||
+    bad "build didn't say to switch to the next subkey: $(cat "$work/said")"
+! grep -qF "has no subkey that ends later" "$work/said" || bad "build warned otherwise: $(cat "$work/said")"
+ok "a subkey that ends within a year, with a next one in the keyring, signs with a warning to switch to that one"
 # A subkey that ended on 2025-07-01, which Debian 13's apt still takes a list from that says it was
 # signed before then, so build warns while --keyring doesn't revoke it. Once --keyring revokes it,
 # as after it leaked, an older .deb whose keyring only has it ended is left out, as it still trusts it.
@@ -998,6 +1048,27 @@ ok "an hour on, only the previous tree's own indexes go forward"
 
 refuses "a suite's newest going back" "would go back from 1.3.0-1" build --folder "$A" --previous "$work/tree-b" \
     "$work/out"
+# As when 1.3.0's release was made a draft to stop serving it: each suite's newest goes back, with a
+# warning, and the previous tree's indexes still go forward.
+build --folder "$A" --previous "$work/tree-b" --allow-older "$work/tree-older" >"$work/said" 2>&1 ||
+    bad "build with --allow-older failed: $(cat "$work/said")"
+for suite in stable beta; do
+    for arch in amd64 arm64; do
+        grep -qF "warning: $suite's newest for $arch goes back from 1.3.0-1" "$work/said" ||
+            bad "build with --allow-older didn't warn that $suite's newest for $arch goes back: $(cat "$work/said")"
+        ! grep -qx 'Version: 1.3.0-1' "$work/tree-older/dists/$suite/main/binary-$arch/Packages" ||
+            bad "With --allow-older, $suite still serves 1.3.0-1 for $arch."
+    done
+    while read -r entry; do
+        byHash "$work/tree-older" "$suite" "$entry" ||
+            bad "With --allow-older, $suite's ${entry%/*} from the previous tree wasn't carried forward."
+    done < <(hashes "$work/tree-b/dists/$suite/Release")
+done
+[[ $(poolOf "$work/tree-older") != *reqly_1.3.0-1_* ]] ||
+    bad "With --allow-older, the pool has $(poolOf "$work/tree-older")"
+bash "$script" check "$work/tree-older" --keyring "$work/keyring.pgp" ${verifier:+--verifier "$verifier"} \
+    >"$work/said" 2>&1 || bad "check of the tree that went back failed: $(cat "$work/said")"
+ok "with --allow-older, a suite's newest goes back, with a warning, and the previous tree's indexes go forward"
 copyOf "$A" "$work/odd"
 fakeDeb 1.1.0-1 amd64 "$work/keyring.pgp" "$work/odd/linux-v1.1.0/reqly-1.1.0-amd64.deb" "other bytes"
 (cd "$work/odd/linux-v1.1.0" && sha256sum reqly-*.deb >SHA256SUMS)

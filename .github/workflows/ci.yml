@@ -17,6 +17,8 @@ on:
       - .github/workflows/website.yml
       - .github/workflows/release.yml
       - .github/workflows/windows*.yml
+      - .github/workflows/linux-release.yml
+      - .github/workflows/linux-apt.yml
   pull_request:
     paths-ignore:
       - '*.md'
@@ -29,6 +31,8 @@ on:
       - .github/workflows/website.yml
       - .github/workflows/release.yml
       - .github/workflows/windows*.yml
+      - .github/workflows/linux-release.yml
+      - .github/workflows/linux-apt.yml
 
 # A newer push to a pull request makes an older run's results moot. On main, a run that has
 # started always finishes.
@@ -275,29 +279,14 @@ jobs:
       - name: Check the licenses list
         run: python3 tools/acknowledgements.py --app linux --check --checkouts linux/.build/checkouts
 
-      # Only its public keyring is kept: the key's folder goes, and its agent, once that's exported.
-      # As the real key will be once it has moved on to its next subkey: a first subkey, as if on
-      # 2020-01-01, a second a month later, and the first revoked a month after that, so the time
-      # package.sh writes beside it is the revocation's, which the next step checks.
+      # With linux/scripts/throwaway-keyring.sh, as linux-release.yml's runs by hand make theirs until
+      # Reqly's key is committed. Only its public keyring is kept: the key's folder goes, and its
+      # agent, once that's exported. As the real key will be once it has moved on to its next subkey:
+      # a first subkey, as if on 2020-01-01, a second a month later, and the first revoked a month
+      # after that, so the time package.sh writes beside it is the revocation's, which a step below
+      # checks.
       - name: Make a throwaway key
-        shell: bash
-        run: |
-          export GNUPGHOME=$RUNNER_TEMP/gnupg
-          install -d -m 0700 "$GNUPGHOME"
-          gpg=(gpg --batch --pinentry-mode loopback --passphrase '')
-          "${gpg[@]}" --faked-system-time '20200101T000000!' --quick-gen-key \
-            'Reqly CI throwaway key <ci@reqly.invalid>' ed25519 cert never
-          main=$(gpg --batch --with-colons --list-keys | awk -F: '$1 == "fpr" { print $10; exit }')
-          "${gpg[@]}" --faked-system-time '20200101T000000!' --quick-add-key "$main" ed25519 sign never
-          "${gpg[@]}" --faked-system-time '20200201T000000!' --quick-add-key "$main" ed25519 sign never
-          printf 'key 1\nrevkey\ny\n0\n\ny\nsave\n' |
-            "${gpg[@]}" --faked-system-time '20200301T000000!' --command-fd 0 --edit-key "$main" > /dev/null 2>&1
-          [[ $(gpg --batch --with-colons --list-keys | awk -F: '$1 == "sub" { print $2 $6 }' | tr '\n' ' ') == \
-            "r$(date -u -d 2020-01-01 +%s) u$(date -u -d 2020-02-01 +%s) " ]]
-          install -d linux/.build/package
-          gpg --batch --export > linux/.build/package/ci-keyring.pgp
-          gpgconf --kill gpg-agent
-          rm -rf "$GNUPGHOME"
+        run: bash linux/scripts/throwaway-keyring.sh linux/.build/package/ci-keyring.pgp
 
       # As the image's ordinary account, which gets the folder the package goes in. The version is
       # the app's numbers, without what follows its -, such as -dev or -beta.1, and two tildes, which
@@ -695,6 +684,62 @@ jobs:
       # update reads only the cases' own sources, so it needs neither Ubuntu's nor Debian's archive.
       - name: Check what the package does to apt
         run: bash linux/scripts/check-package-apt.sh package --verifier ${{ matrix.system.verifier }}
+
+  # The scripts .github/workflows/linux-release.yml and linux-apt.yml run, which GitHub runs only
+  # once they're on main, so this checks them here, with keys made and thrown away, stand-ins for
+  # gh and ssh, and a local bare repository in place of reqly-apt (linux/scripts/check-release-scripts.sh):
+  # release-version.sh against made-up lists of releases, each refusal and each pass, for a tag and
+  # a run by hand; release-draft.sh, with the keyring's time against the release before's and the
+  # commit the tag names; apt-publish.sh's steps, with the subkey's end, a release that's a draft or
+  # the latest, a suite's newest going back, and the deploy, as one commit with no history; and that
+  # both workflows' actions are pinned to their commits. About 40 seconds, after the packages it uses.
+  linux-release-scripts:
+    name: Linux release scripts on ${{ matrix.system.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - { name: Ubuntu 24.04, image: 'ubuntu:24.04' }
+          - { name: Ubuntu 26.04, image: 'ubuntu:26.04' }
+          - { name: Debian 13, image: 'debian:13' }
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.system.image }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install what the scripts use
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: >
+          apt-get update && apt-get install -y --no-install-recommends
+          jq gpg gpg-agent gpgv git apt-utils xz-utils
+
+      - name: Check the release workflows' scripts
+        run: bash linux/scripts/check-release-scripts.sh
+
+      # Once Reqly's public keyring is committed, it must hold the subkey that the repository
+      # variable APT_SIGNING_FINGERPRINT names, in force, as a tag needs, so its pull request shows it.
+      - name: Check the committed keyring
+        shell: bash
+        env:
+          APT_SIGNING_FINGERPRINT: ${{ vars.APT_SIGNING_FINGERPRINT }}
+        run: |
+          if [[ ! -e linux/packaging/reqly-archive-keyring.pgp ]]; then
+            echo "Reqly's public keyring isn't committed yet."
+            exit 0
+          elif [[ -z $APT_SIGNING_FINGERPRINT ]]; then
+            echo "This run can't read the APT_SIGNING_FINGERPRINT variable, so it can't check the keyring."
+            exit 0
+          fi
+          echo '[]' > "$RUNNER_TEMP/no-releases.json"
+          said=$(env -u GITHUB_ACTIONS -u GITHUB_OUTPUT \
+            bash linux/scripts/release-version.sh rehearsal 1 --releases "$RUNNER_TEMP/no-releases.json" 2>&1)
+          echo "$said"
+          if ! grep -qx 'throwaway=false' <<< "$said"; then
+            echo "::error::The committed keyring hasn't the subkey APT_SIGNING_FINGERPRINT names, in force."
+            exit 1
+          fi
 
   # libReqlyCore.so for release, with the parts of Swift's runtime it needs and its debug
   # information apart (linux/scripts/stage-core.sh). The Linux app won't load it. It's built

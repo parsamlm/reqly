@@ -1,0 +1,350 @@
+name: Linux release
+
+# When a tag such as linux-v1.0.0 is pushed, this builds Reqly for Linux's packages, for x64 and
+# arm64, checks them on each system it supports, and puts them on GitHub Releases as a draft to
+# check before publishing: never the latest release, which the Mac's updates read, and a
+# prerelease for a beta. Publishing it starts linux-apt.yml, which adds it to apt.reqly.net. Run by
+# hand, it builds and checks with CI's version, such as 1.0.0~~ci42-1, and drafts nothing: with a
+# throwaway key's keyring until Reqly's apt key is set up, as private/releasing.md says, and with
+# Reqly's once it is. It uses no secret, and runs on nothing a pull request sends.
+on:
+  push:
+    tags: ['linux-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# What the build jobs make is what linux-apt.yml signs into apt.reqly.net, once GitHub's attestation
+# says this workflow built it, so every action here is pinned to its commit, and the build's image
+# to its digest, as linux-apt.yml's are.
+
+# A tag's runs, one at a time, each to the end. A run for a tag that has moved since it started
+# drafts nothing: release-draft.sh checks the tag still names the commit it built.
+concurrency:
+  group: linux-release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # bash, with pipefail, on the runners and in the job containers alike.
+    shell: bash
+
+jobs:
+  # linux/scripts/release-version.sh checks that the tag's commit is on main, the tag against
+  # App.version, the metainfo's newest release and the published releases, and that the keyring the
+  # package carries is Reqly's, with the subkey APT_SIGNING_FINGERPRINT names. A tag stops on any
+  # of them; a run by hand warns.
+  version:
+    name: Check the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      debian: ${{ steps.version.outputs.debian }}
+      name: ${{ steps.version.outputs.name }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      previous: ${{ steps.version.outputs.previous }}
+      stable: ${{ steps.version.outputs.stable }}
+      keyring: ${{ steps.version.outputs.keyring }}
+      throwaway: ${{ steps.version.outputs.throwaway }}
+      draft: ${{ steps.version.outputs.draft }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      # The repository's own token sees no drafts, so the draft job looks for this tag's again. A
+      # tag's commit must be on main, the same as main or behind it, as GitHub compares them: a tag
+      # ruleset says who may push a tag, but not which commit it names.
+      - name: Check the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+          RUN: ${{ github.run_number }}
+          APT_SIGNING_FINGERPRINT: ${{ vars.APT_SIGNING_FINGERPRINT }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" > "$RUNNER_TEMP/releases.json"
+          if [[ $EVENT == push ]]; then
+            main=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)
+            linux/scripts/release-version.sh tag "$TAG" --releases "$RUNNER_TEMP/releases.json" --main "$main"
+          else
+            linux/scripts/release-version.sh rehearsal "$RUN" --releases "$RUNNER_TEMP/releases.json"
+          fi
+
+  # As CI's linux-app-release builds it, with only the versions linux/Package.resolved pins, then
+  # packed by package.sh as an ordinary account, with the committed keyring, or for a run by hand
+  # before Reqly's key is committed, a throwaway key's. Each .deb gets GitHub's attestation that
+  # this workflow built it, for this tag and its commit, which linux-apt.yml checks before it signs
+  # anything. The image is swift:6.4.1-noble, as CI's linux-app-release has it, pinned to the digest
+  # of its list for both architectures: docker buildx imagetools inspect swift:6.4.1-noble says the
+  # tag's digest now.
+  build:
+    name: Build (${{ matrix.arch }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: swift:6.4.1-noble@sha256:19cbe56bdaec1918f7cf5fdeba42b9bd55bdd8a6149c9990d0e0e3a89a127d63
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      DEBIAN: ${{ needs.version.outputs.debian }}
+      NAME: ${{ needs.version.outputs.name }}
+      KEYRING: ${{ needs.version.outputs.keyring }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install the development packages
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: >
+          apt-get update && apt-get install -y --no-install-recommends
+          libsqlite3-dev zlib1g-dev pkg-config
+          libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libsecret-1-dev
+          chrpath python3
+
+      - name: Build the release program
+        run: >
+          linux/scripts/app.sh build -c release --product reqly --static-swift-stdlib
+          -Xswiftc -DREQLY_PACKAGE --disable-local-rpath --force-resolved-versions
+
+      - name: Check its version
+        run: |
+          said=$(linux/.build/release/reqly --version | sed -n 1p)
+          [[ $said == "Reqly $VERSION" ]] || { echo "::error::The program says $said, not Reqly $VERSION"; exit 1; }
+
+      - name: Make a throwaway key
+        if: needs.version.outputs.throwaway == 'true'
+        run: bash linux/scripts/throwaway-keyring.sh linux/.build/keyring/throwaway.pgp
+
+      - name: Make the package
+        run: |
+          keyring=${KEYRING:-linux/.build/keyring/throwaway.pgp}
+          install -d -o ubuntu -g ubuntu linux/.build/package
+          runuser -u ubuntu -- linux/scripts/package.sh linux/.build/release/reqly "$DEBIAN" "$ARCH" "$keyring" \
+            linux/.build/package
+          install -d linux/.build/release-files
+          cp "linux/.build/package/reqly_${DEBIAN}_$ARCH.deb" "linux/.build/release-files/reqly-$NAME-$ARCH.deb"
+
+      # Its fields, and the keyring it carries, with the time and sum beside it that postinst reads.
+      - name: Check the package
+        run: |
+          deb=linux/.build/release-files/reqly-$NAME-$ARCH.deb
+          keyring=${KEYRING:-linux/.build/keyring/throwaway.pgp}
+          fields=$(dpkg-deb -f "$deb" Package Version Architecture | tr '\n' ' ')
+          [[ $fields == "Package: reqly Version: $DEBIAN Architecture: $ARCH " ]] ||
+            { echo "::error::The package says $fields"; exit 1; }
+          dpkg-deb --fsys-tarfile "$deb" | tar -xOf - ./usr/share/reqly/reqly-archive-keyring.pgp | cmp - "$keyring" ||
+            { echo "::error::The package doesn't carry $keyring"; exit 1; }
+          said=$(dpkg-deb --fsys-tarfile "$deb" | tar -xOf - ./usr/share/reqly/reqly-archive-keyring.time)
+          [[ ${said#* } == "$(sha256sum < "$keyring" | cut -d ' ' -f 1)" ]] ||
+            { echo "::error::The package says its keyring's time and sum are $said"; exit 1; }
+
+      - name: Attest where it was built
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: linux/.build/release-files/reqly-${{ needs.version.outputs.name }}-${{ matrix.arch }}.deb
+
+      - name: Keep it with the run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reqly-linux-${{ needs.version.outputs.name }}-${{ matrix.arch }}
+          path: linux/.build/release-files/*.deb
+          if-no-files-found: error
+          retention-days: 7
+
+      # The only way to read this version's crash reports: private/releasing.md says where it goes.
+      - name: Keep its debug information with the run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reqly-linux-${{ needs.version.outputs.name }}-debug-${{ matrix.arch }}
+          path: linux/.build/package/*.debug
+          if-no-files-found: error
+          retention-days: 90
+
+  # The package on each system Reqly for Linux supports, as someone installs it: with apt, which
+  # brings what its Depends name from that system's archive. As in every job that installs it,
+  # add_repository=no comes first, so it never adds apt.reqly.net here, and apt-get update fails on
+  # any source it can't read. Then the installed program's whole self-check, as an ordinary account,
+  # as CI's linux-app-elsewhere runs it, with the desktop's own font, in about 36 minutes; a purge,
+  # which must leave nothing; and once there's a Linux release, an install over the newest one below
+  # this version, from its release, then another purge, and for a release after betas, the same
+  # over the newest release, which stable's computers upgrade from, about a minute each.
+  check:
+    name: Check on ${{ matrix.system.name }} (${{ matrix.arch }})
+    needs: [version, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - { name: Ubuntu 24.04, image: 'ubuntu:24.04', fonts: '', font: '' }
+          - { name: Ubuntu 26.04, image: 'ubuntu:26.04', fonts: 'fonts-ubuntu fonts-adwaita', font: 'Ubuntu Sans 11' }
+          - { name: Debian 13, image: 'debian:13', fonts: '', font: 'Cantarell 11' }
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.system.image }}
+    timeout-minutes: 60
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      VERSION: ${{ needs.version.outputs.version }}
+      DEBIAN: ${{ needs.version.outputs.debian }}
+      NAME: ${{ needs.version.outputs.name }}
+      PREVIOUS: ${{ needs.version.outputs.previous }}
+      STABLE: ${{ needs.version.outputs.stable }}
+      ARCH: ${{ matrix.arch }}
+      FONTS: ${{ matrix.system.fonts }}
+      FONT: ${{ matrix.system.font }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Get the package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: reqly-linux-${{ needs.version.outputs.name }}-${{ matrix.arch }}
+          path: package
+
+      - name: Install it with apt
+        run: |
+          mkdir -p /etc/default
+          printf 'add_repository=no\n' > /etc/default/reqly
+          apt-get update --error-on=any
+          apt-get install -y "./package/reqly-$NAME-$ARCH.deb"
+          [[ $(dpkg-query -W -f='${Version}' reqly) == "$DEBIAN" ]]
+
+      - name: Start it
+        run: |
+          reqly --version
+          [[ $(reqly --version) == "Reqly $VERSION"$'\n''App ID: net.reqly.Reqly' ]]
+          useradd --create-home tester
+          runuser -u tester -- env -i HOME=/home/tester PATH=/usr/bin:/bin reqly --version
+
+      - name: Check its desktop file and metainfo
+        run: |
+          apt-get install -y --no-install-recommends desktop-file-utils appstream
+          desktop-file-validate /usr/share/applications/net.reqly.Reqly.desktop
+          appstreamcli validate --no-net /usr/share/metainfo/net.reqly.Reqly.metainfo.xml
+
+      # What the self-check runs on headless, as linux/docker/Dockerfile has for Ubuntu 24.04, and
+      # the desktop's own font: Ubuntu 24.04's is the image's, as CI's linux-app has it.
+      - name: Install what the self-check runs on
+        run: |
+          apt-get install -y --no-install-recommends tzdata libgl1-mesa-dri libegl1 \
+            fonts-cantarell fonts-dejavu-core adwaita-icon-theme $FONTS \
+            libgtk-4-bin xvfb xauth dbus at-spi2-core python3-pyatspi libglib2.0-bin x11-utils imagemagick
+          if [[ -n $FONT ]]; then
+            mkdir -p /etc/gtk-4.0
+            printf '[Settings]\ngtk-font-name=%s\n' "$FONT" > /etc/gtk-4.0/settings.ini
+          fi
+
+      # With /run/systemd/journal for the crash part's stand-in for the journal, as in CI.
+      - name: Run its self-check
+        run: |
+          install -d -m 1777 /run/systemd/journal
+          runuser -u tester -- linux/scripts/self-check.sh /usr/lib/reqly/reqly
+
+      # Only a run through the launcher has its SWIFT_BACKTRACE, which its terminal must not get.
+      - name: Run its terminal part through the launcher
+        run: runuser -u tester -- linux/scripts/self-check.sh /usr/bin/reqly --smoke-parts terminal
+
+      # postrm takes out the key postinst copied, as no source names it. Only /etc/default/reqly,
+      # which this job wrote, stays.
+      - name: Purge it
+        run: |
+          apt-get purge -y reqly
+          kept='-path /proc -o -path /home -o -path /tmp'
+          left=$(find / -xdev \( $kept -o -path "$HOME" -o -path "$GITHUB_WORKSPACE" \) -prune \
+            -o -name '*reqly*' ! -path /etc/default/reqly -print)
+          [[ -z $left ]] || { echo "::error::Purging left$(printf ' %s' $left)"; exit 1; }
+
+      # The newest published Linux release below this version, and for a release after betas, the
+      # newest release too, each as GitHub serves its files, checked against its SHA256SUMS, then
+      # purged.
+      - name: Install it over the last Linux releases
+        if: needs.version.outputs.previous != ''
+        run: |
+          apt-get install -y --no-install-recommends curl ca-certificates
+          for tag in $PREVIOUS $STABLE; do
+            old=${tag#linux-v}
+            mkdir -p "previous/$old"
+            for file in SHA256SUMS "reqly-$old-$ARCH.deb"; do
+              curl -fsSL --proto =https --retry 3 -o "previous/$old/$file" \
+                "https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$file"
+            done
+            (cd "previous/$old" && grep -F " reqly-$old-$ARCH.deb" SHA256SUMS | sha256sum --strict -c -)
+            apt-get install -y "./previous/$old/reqly-$old-$ARCH.deb"
+            reqly --version
+            apt-get install -y "./package/reqly-$NAME-$ARCH.deb"
+            [[ $(dpkg-query -W -f='${Version}' reqly) == "$DEBIAN" ]]
+            [[ $(reqly --version | sed -n 1p) == "Reqly $VERSION" ]]
+            runuser -u tester -- env -i HOME=/home/tester PATH=/usr/bin:/bin reqly --version
+            apt-get purge -y reqly
+            kept='-path /proc -o -path /home -o -path /tmp'
+            left=$(find / -xdev \( $kept -o -path "$HOME" -o -path "$GITHUB_WORKSPACE" \) -prune \
+              -o -name '*reqly*' ! -path /etc/default/reqly -print)
+            [[ -z $left ]] || { echo "::error::Purging left$(printf ' %s' $left) after an install over $tag"; exit 1; }
+          done
+
+  # Only for a tag, once every check has passed: linux/scripts/release-draft.sh holds the keyring
+  # the packages carry to the last Linux release's, as linux-apt.yml would once it's published,
+  # writes SHA256SUMS, checks the tag still names this run's commit, and drafts the release, with
+  # GitHub's own token, which only its step gets, never as the latest release.
+  draft:
+    name: Draft the release
+    needs: [version, build, check]
+    if: needs.version.outputs.draft == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.version.outputs.tag }}
+      VERSION: ${{ needs.version.outputs.version }}
+      DEBIAN: ${{ needs.version.outputs.debian }}
+      PREVIOUS: ${{ needs.version.outputs.previous }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Get the x64 package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: reqly-linux-${{ needs.version.outputs.name }}-amd64
+          path: release
+
+      - name: Get the arm64 package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: reqly-linux-${{ needs.version.outputs.name }}-arm64
+          path: release
+
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: linux/scripts/release-draft.sh release

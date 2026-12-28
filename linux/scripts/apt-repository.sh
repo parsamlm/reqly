@@ -2,7 +2,7 @@
 # Builds Reqly for Linux's apt repository, the tree https://apt.reqly.net serves, from the published
 # Linux releases, or checks one:
 #   linux/scripts/apt-repository.sh build <releases> --keyring <file> --signing-key <fingerprint>
-#       [--passphrase-file <file>] [--previous <tree>] <out-dir>
+#       [--passphrase-file <file>] [--previous <tree> [--allow-older]] <out-dir>
 #   linux/scripts/apt-repository.sh list <releases>
 #   linux/scripts/apt-repository.sh check <tree> --keyring <file> [--verifier gpgv|sqv]
 # <releases> says where the releases come from, and is one of:
@@ -49,14 +49,15 @@
 # release outside both suites whose SHA256SUMS, a .deb or its fields aren't as above stops the run
 # too, until you make it a draft or put its file back. With --github, build also asks gh attestation
 # verify for each .deb it serves: GitHub's attestation must say that the repository's
-# .github/workflows/linux-release.yml built it, for the release's tag, on one of GitHub's own
-# runners, or the run stops. So a release that anything else published, such as another workflow
-# with the repository's token, never gets signed. That needs GitHub's own gh, from
+# .github/workflows/linux-release.yml built it, for the release's tag, from the commit the tag
+# names now, which gh api says, on one of GitHub's own runners, or the run stops. So a release that
+# anything else published, such as another workflow with the repository's token, never gets signed,
+# nor one whose tag has moved since its packages were built. That needs GitHub's own gh, from
 # https://cli.github.com: Ubuntu's and Debian's own, 2.45 and 2.46, have no gh attestation. Before
-# it downloads anything, build checks that gh attestation verify has --signer-workflow, --source-ref
-# and --deny-self-hosted-runners, and stops, saying so, when it hasn't. --github-json and --folder
-# take a release's files as they are: they're for checks, and for a tree built from files you've
-# checked yourself.
+# it downloads anything, build checks that gh attestation verify has --signer-workflow, --source-ref,
+# --source-digest and --deny-self-hosted-runners, and stops, saying so, when it hasn't. --github-json
+# and --folder take a release's files as they are: they're for checks, and for a tree built from
+# files you've checked yourself.
 # build writes this, newer files in a scratch folder first, then moves it to <out-dir>, which must
 # be empty or missing:
 #   index.html                           what this is, and a link to the install page
@@ -72,15 +73,19 @@
 # asks, with the signing subkey, --signing-key, whose secret part must be in $GNUPGHOME, which must
 # be set, so a run never signs with what's in your own ~/.gnupg. It signs InRelease and Release.gpg
 # with that subkey alone, with SHA-512. It stops if the subkey has ended or ends within 14 days, or
-# its main key does, since a subkey ends with it, and warns when it ends within a year and the
-# keyring has no subkey that ends later. Once it has signed, it stops $GNUPGHOME's gpg-agent, so
-# nothing can sign with the subkey after the run. --passphrase-file holds the subkey's passphrase,
-# read once. --previous is the tree served now, such as a checkout of the site's branch: the
-# indexes its Release files name are carried forward by hash, as a cache may serve its old
+# its main key does, since a subkey ends with it, and warns when it ends within a year: to add the
+# next subkey when the keyring has none that ends later, and otherwise to sign with that one, as
+# Ubuntu's apt refuses what a subkey signed once it ends. Once it has signed, it stops $GNUPGHOME's
+# gpg-agent, so nothing can sign with the subkey after the run. --passphrase-file holds the subkey's
+# passphrase, read once. --previous is the tree served now, such as a checkout of the site's branch:
+# the indexes its Release files name are carried forward by hash, as a cache may serve its old
 # InRelease for 10 minutes, and apt then asks for them by hash. When that tree was built within the
 # hour, every index it has by hash goes forward, those it carried too, since the InRelease before
-# it may still be served. Nothing else is kept between runs. build then checks the tree's sums and
-# signatures, with gpgv, and with sqv when it's there.
+# it may still be served. A suite's newest version for an architecture never goes back from
+# --previous's, which would mean a release that's gone, or a list that's short, unless
+# --allow-older says it may, as when you've made that release a draft to stop serving it: then
+# build warns of each that goes back. Nothing else is kept between runs. build then checks the
+# tree's sums and signatures, with gpgv, and with sqv when it's there.
 # list prints the releases build would take, newest first: the tag, the Debian version and its
 # suites. It downloads nothing.
 # check is for a container of a system Reqly supports, as root: apt reads the tree through a file:
@@ -135,7 +140,7 @@ case $command in
     *) usage ;;
 esac
 
-github= json= folder= keyring= signing= passphraseFile= previous= verifier=
+github= json= folder= keyring= signing= passphraseFile= previous= verifier= allowOlder=false
 positional=()
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -146,6 +151,7 @@ while [[ $# -gt 0 ]]; do
         --signing-key) [[ $# -ge 2 ]] || usage; signing=$2; shift 2 ;;
         --passphrase-file) [[ $# -ge 2 ]] || usage; passphraseFile=$2; shift 2 ;;
         --previous) [[ $# -ge 2 ]] || usage; previous=$2; shift 2 ;;
+        --allow-older) allowOlder=true; shift ;;
         --verifier) [[ $# -ge 2 && ($2 == gpgv || $2 == sqv) ]] || usage; verifier=$2; shift 2 ;;
         -h | --help) usage ;;
         -*) usage ;;
@@ -402,9 +408,10 @@ day() { date -u -d "@$1" +%F; }
 moment() { date -u -d "@$1" '+%F %T'; }
 
 # The subkey that signs: in the keyring, able to sign, and not ending within 14 days, nor its main
-# key.
+# key. Within a year it warns: to add the next subkey when the keyring has none that ends later, and
+# otherwise to sign with that one, as Ubuntu's apt refuses what this subkey signed once it ends.
 checkSigningKey() {
-    local now ends whose
+    local now ends whose later
     signing=${signing%!}
     signing=${signing//[[:space:]]/}
     signing=${signing^^}
@@ -425,9 +432,16 @@ checkSigningKey() {
     fi
     ((ends - now > 14 * 86400)) || fail "The signing subkey $signing ends on $(day "$ends"), within 14 days." \
         "Sign with the next one."
-    if ((ends - now < 365 * 86400)) && [[ -z $(laterSubkeys "$keyring" "$ends") ]]; then
+    ((ends - now < 365 * 86400)) || return 0
+    later=$(laterSubkeys "$keyring" "$ends" | paste -sd ' ')
+    if [[ -z $later ]]; then
         warn "The signing subkey $signing ends on $(day "$ends"), and the keyring has no subkey that ends later." \
             "Add the next one, and ship it in a release."
+    else
+        warn "The signing subkey $signing ends on $(day "$ends"), and the keyring has a subkey that ends later," \
+            "$later, which this tree isn't signed with: Ubuntu's apt refuses what the signing subkey signed once" \
+            "it ends. Once a release, not only a beta, has carried it a few months, switch APT_SIGNING_KEY," \
+            "APT_SIGNING_PASSPHRASE and APT_SIGNING_FINGERPRINT to it, and run linux-apt.yml by hand."
     fi
 }
 
@@ -506,15 +520,20 @@ download() {
 }
 
 # With --github, that GitHub's attestation says the repository's linux-release.yml built the .deb,
-# for the release's tag, on one of GitHub's own runners. gh checks the attestation's signature
-# against Sigstore's and GitHub's keys.
+# for the release's tag, from the commit the tag names now, on one of GitHub's own runners. A tag
+# moved since, as when a run for its old commit drafted the release, names another commit than its
+# packages were built from. gh checks the attestation's signature against Sigstore's and GitHub's
+# keys.
 checkAttested() {
-    local tag=$1 deb=$2 name=$3 said
+    local tag=$1 deb=$2 name=$3 said commit
+    commit=$(gh api "repos/$github/commits/refs/tags/$tag" --jq .sha 2>&1) && [[ $commit =~ ^[0-9a-f]{40}$ ]] ||
+        fail "gh couldn't say which commit the release $tag's tag names: $commit"
     said=$(gh attestation verify "$deb" --repo "$github" \
         --signer-workflow "$github/.github/workflows/linux-release.yml" --source-ref "refs/tags/$tag" \
-        --deny-self-hosted-runners 2>&1) ||
+        --source-digest "$commit" --deny-self-hosted-runners 2>&1) ||
         fail "The release $tag's $name has no attestation that $github's linux-release.yml built it for $tag," \
-            "so nothing says it's Reqly's own build: $said"
+            "from $commit, the commit its tag names now, so nothing says it's Reqly's own build. If the tag has" \
+            "moved since the release was built, make the release a draft, and tag the next version: $said"
 }
 
 # That gh attestation verify has the flags checkAttested gives it. Ubuntu's and Debian's own gh has
@@ -522,12 +541,12 @@ checkAttested() {
 checkGh() {
     local help flag version
     help=$(gh attestation verify --help 2>&1) || true
-    for flag in --signer-workflow --source-ref --deny-self-hosted-runners; do
+    for flag in --signer-workflow --source-ref --source-digest --deny-self-hosted-runners; do
         grep -qE -- "(^|[[:space:]])$flag([[:space:]]|\$)" <<<"$help" && continue
         version=$(gh --version 2>/dev/null | head -n 1) || true
         [[ -n $version ]] || version="a gh that won't say its version"
-        fail "build --github needs gh attestation verify with --signer-workflow, --source-ref and" \
-            "--deny-self-hosted-runners, and this is $version, which hasn't them. Ubuntu's and Debian's own gh" \
+        fail "build --github needs gh attestation verify with --signer-workflow, --source-ref, --source-digest" \
+            "and --deny-self-hosted-runners, and this is $version, which hasn't them. Ubuntu's and Debian's own gh" \
             "is too old: install GitHub's own, from https://cli.github.com."
     done
 }
@@ -738,7 +757,8 @@ writeIndexes() {
 }
 
 # A suite's newest version never goes back from the previous tree's: that would mean a release
-# that's gone, or a list that's short, such as GitHub's answering part of it.
+# that's gone, or a list that's short, such as GitHub's answering part of it. With --allow-older
+# it may, as when that release was made a draft, and each that does is a warning.
 highest() {
     local version top=
     [[ -f $1 ]] || return 0
@@ -756,9 +776,14 @@ checkNotBack() {
         for arch in "${architectures[@]}"; do
             was=$(highest "$previous/dists/$suite/main/binary-$arch/Packages")
             now=$(highest "$tree/dists/$suite/main/binary-$arch/Packages")
-            [[ -z $was ]] || { [[ -n $now ]] && dpkg --compare-versions "$now" ge "$was"; } ||
-                fail "$suite's newest for $arch would go back from $was, in $previous, to ${now:-nothing}." \
-                    "Is a release missing from the list?"
+            if [[ -z $was ]] || { [[ -n $now ]] && dpkg --compare-versions "$now" ge "$was"; }; then
+                continue
+            fi
+            $allowOlder || fail "$suite's newest for $arch would go back from $was, in $previous, to" \
+                "${now:-nothing}. Is a release missing from the list? If you've made it a draft to stop serving" \
+                "it, build again with --allow-older."
+            warn "$suite's newest for $arch goes back from $was, in $previous, to ${now:-nothing}, as" \
+                "--allow-older lets it."
         done
     done
 }
