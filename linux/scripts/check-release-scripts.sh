@@ -702,13 +702,14 @@ folder=$(draftFolder 1.0.0 1.0.0-1)
 refuses "a draft whose tag has moved since the run started" \
     "The tag linux-v1.0.0 names $(commitOf moved) now, but this run built $GITHUB_SHA: the tag has moved" \
     draft "$folder"
+[[ ! -f $GH_STAND_IN/create ]] || bad "release-draft.sh drafted a release for a tag that has moved."
 standIn unnamed
 folder=$(draftFolder 1.0.0 1.0.0-1)
 refuses "a draft whose tag gh can't find" "gh couldn't say which commit linux-v1.0.0 names" draft "$folder"
 folder=$(draftFolder 1.0.0 1.0.0-1)
 GITHUB_SHA= refuses "a draft with no commit" "GITHUB_SHA isn't set" draft "$folder"
 GITHUB_SHA=main refuses "a draft whose commit isn't one" "GITHUB_SHA is main, not a commit" draft "$folder"
-[[ ! -f $GH_STAND_IN/create ]] || bad "release-draft.sh drafted a release for a tag that has moved."
+[[ ! -f $GH_STAND_IN/create ]] || bad "release-draft.sh drafted a release for a tag gh can't find, or with no commit."
 ok "a draft whose tag has moved since the run started, or whose commit gh can't say, is never made"
 unset TAG VERSION DEBIAN PREVIOUS PRERELEASE
 
