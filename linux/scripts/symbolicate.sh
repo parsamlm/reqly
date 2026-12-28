@@ -14,7 +14,9 @@
 # each release's there, in its version's folder. Of the files there, the one with the report's
 # build ID is used, so it's the same build's. For a build of your own, give its program, which
 # has its debug information. It needs Swift's toolchain, for its llvm-symbolizer and
-# swift-demangle, readelf, and python3 for a JSON report.
+# swift-demangle, readelf, and python3 for a JSON report. A report attached to an issue may come
+# from anyone, so what it says is only ever read, never run, and its version names a folder only
+# in Reqly's form: linux/scripts/check-symbolicate.sh checks that, as CI does.
 set -euo pipefail
 
 fail() {
@@ -39,11 +41,12 @@ frames=
 if [[ $(head -c 1 "$report") == "{" ]]; then
     command -v python3 >/dev/null || fail "reading Swift's JSON needs python3."
     frames=$(python3 -I - "$report" <<'EOF'
-import json, sys
+import json, re, sys
 
 report = json.load(open(sys.argv[1], encoding="utf-8"))
 images = report.get("images") or []
-print("build", (images[0].get("buildId") if images else None) or "")
+build = str((images[0].get("buildId") if images else None) or "")
+print("build", build if re.fullmatch(r"[0-9a-f]{1,128}", build) else "")
 bases = {}
 for image in images:
     if image.get("name") and image.get("baseAddress"):
@@ -52,15 +55,19 @@ thread = next((t for t in report.get("threads") or [] if t.get("crashed")), None
 for number, frame in enumerate((thread or {}).get("frames") or []):
     if frame.get("thunk"):
         continue
-    image = frame.get("image") or "?"
+    image = str(frame.get("image") or "?")
     address = int(frame.get("address") or "0", 16) & 0x0000FFFFFFFFFFFF
     kind = {"programCounter": "pc", "asyncResumePoint": "async"}.get(frame.get("kind"), "ret")
-    said = frame.get("description") or ""
+    said = str(frame.get("description") or "")
     said = "" if said == "<unknown>" else said
+    # A report may come from anyone, so its words stay in their fields: an image's name in one
+    # word, and what it said on the rest of the line.
+    shown = re.sub(r"\s", "?", image)
+    said = " ".join(said.split())
     if image in bases and address >= bases[image]:
-        print(number, image, hex(address - bases[image]), kind, said)
+        print(number, shown, hex(address - bases[image]), kind, said)
     else:
-        print(number, image, "-", kind, hex(address), said)
+        print(number, shown, "-", kind, hex(address), said)
 EOF
     )
     build=$(sed -n 's/^build //p' <<<"$frames")
@@ -87,6 +94,9 @@ else
     ' "$report")
 fi
 [[ -n $frames ]] || fail "$report has no frames of a crashed thread."
+# The version names a folder, so it counts only in Reqly's form, such as 1.0.0 or 1.0.0-beta.1,
+# as a report may come from anyone. With any other, every version's folder is looked in.
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || version=
 
 # The debug information: the file, or of the folder's, or every version's when the report doesn't
 # say its version, the one with the report's build ID.
@@ -120,10 +130,13 @@ echo "${version:+Reqly $version, }build ${build:-unknown}, with $debug"
 # A frame's offset is from where the program starts in memory, its first segment's place in the
 # file, which is 0 for a program that can load anywhere, as Reqly's is.
 first=$(readelf -l -W "$debug" 2>/dev/null | awk '$1 == "LOAD" { print $3; exit }')
-first=$((${first:-0} & ~0xfff))
+[[ ${first:=0x0} =~ ^0x[0-9a-f]{1,16}$ ]] || fail "$debug's first segment is at $first, which isn't an address."
+first=$((first & ~0xfff))
 lookups=()
 while read -r number image offset kind said; do
     [[ $image == reqly && $offset != - ]] || continue
+    # Only a number is worked out, as bash would run what's in anything else.
+    [[ $offset =~ ^0x[0-9a-f]{1,16}$ ]] || fail "frame $number's offset isn't a number: $offset"
     at=$((offset + first))
     [[ $kind != ret ]] || at=$((at - 1))
     lookups+=("$(printf '0x%x' "$at")")

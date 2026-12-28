@@ -325,6 +325,13 @@ jobs:
           [[ $said == "$(date -u -d 2020-03-01 +%s) $sum" ]] ||
             { echo "::error::The package says its keyring's time and sum are $said"; exit 1; }
 
+      # symbolicate.sh, which reads a release's crash reports with its debug information, with the
+      # package's: Swift's report and the issue's text, made here for this build, must give a
+      # function's line, and reports made to do harm, as one attached to an issue may come from
+      # anyone, must run nothing and look in no other folder.
+      - name: Check symbolicate.sh
+        run: bash linux/scripts/check-symbolicate.sh linux/.build/package/reqly_*.debug
+
       # apt trusts every key in the package's keyring for apt.reqly.net, so package.sh takes Reqly's
       # public key alone, shaped as the real one is: never armored text, a secret key, or a keyring
       # with another main key in it, as gpg --export without a key's ID makes; never a main key that
