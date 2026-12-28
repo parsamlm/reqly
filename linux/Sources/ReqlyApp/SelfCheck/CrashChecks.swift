@@ -156,9 +156,12 @@ extension SelfCheck {
             "\(name): \(reportName), \(format(took)) s from the crash to the end (Swift's backtracer "
                 + "\(format(read.backtraceTime)) s), \(frames.count) frames on thread “\(thread.name ?? "?")”, "
                 + "\(function) at frame \(named), down to \(bottom); \(String(format: "%.1f", seconds)) s in all")
+        // A crash with no time would pass however long the report took.
+        let measured = try present(
+            took, "\(name): the run's file has no “crashing on purpose, … at <time>” to time Swift's report from")
         try require(
-            (took ?? 0) <= reportSeconds,
-            "\(name): Swift's report took \(format(took)) s, more than \(reportSeconds) s")
+            measured <= reportSeconds,
+            "\(name): Swift's report took \(format(measured)) s, more than \(reportSeconds) s")
         // Kept with the pictures, to read.
         let slug = name.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }
         for (file, suffix) in [(report, "report.json"), (runFile, "run.txt")] {
