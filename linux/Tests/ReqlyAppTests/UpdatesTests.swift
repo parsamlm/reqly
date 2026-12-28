@@ -271,7 +271,8 @@ import Testing
     /// a computer whose clock keeps local time in a zone 3.5 hours ahead of UTC, and every check
     /// after the first failing, as offline: the check saved while it was ahead is forgotten as
     /// soon as Reqly sees the clock put back, so the failed checks go on coming an hour apart past
-    /// the time saved, rather than stop once the clock passes it, until a day after it.
+    /// the time saved, rather than stop once the clock passes it, until a day after it. It stops
+    /// at the first step that goes wrong, rather than say the same for each check after it.
     @Test func forgetsACheckSavedAheadWhileLaterChecksFail() async throws {
         let folder = try scratchFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -289,16 +290,18 @@ import Testing
             let wait = try #require(updates.dueIn())
             if waited >= putBack {
                 let saved = store.settings.lastCheckedForUpdates
-                #expect(saved == nil, "at \(waited) s, with the clock put back, it kept \(String(describing: saved))")
+                try #require(
+                    saved == nil, "at \(waited) s, with the clock put back, it kept \(String(describing: saved))")
             }
             if wait > 0 {
                 waited += wait
                 continue
             }
-            #expect(await updates.checkIfDue())
+            let checked = await updates.checkIfDue()
+            try #require(checked, "at \(waited) s, it was due but didn't check")
             checks.append(waited)
             if checks.count == 1 {
-                #expect(store.settings.lastCheckedForUpdates == real + 30 + ahead && updates.status == .upToDate)
+                try #require(store.settings.lastCheckedForUpdates == real + 30 + ahead && updates.status == .upToDate)
                 try FileManager.default.removeItem(at: list)
             }
         }

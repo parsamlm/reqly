@@ -78,7 +78,7 @@ extension SettingsDialog {
 
         adw_preferences_page_add(cast(page), cast(capture))
         adw_preferences_page_add(cast(page), cast(notificationAreaGroup()))
-        let updates = UpdatesGroup(updates: model.updates, store: model, opensLinks: !model.options.isTestRun) {
+        let updates = UpdatesGroup(updates: model.updates, store: model) {
             [weak self] text in self?.toast(text)
         }
         updatesGroup = updates
@@ -191,8 +191,8 @@ extension SettingsDialog {
 /// gets installed: by the system's updates, with the commands that do it by hand and the system's
 /// software updater, while apt has Reqly's repository; otherwise its download, on its release's
 /// page, and how to turn Reqly's updates through apt on. Once apt has installed it, only that it's
-/// installed. A test run, `opensLinks` false, opens no page and no program: it notes each instead,
-/// for the self-check, which builds groups of its own for its own checks.
+/// installed. Its pages and the software updater open through ``Links``, so a test run opens none:
+/// it notes each instead, for the self-check, which builds groups of its own for its own checks.
 @MainActor
 final class UpdatesGroup {
     let group: Widget
@@ -207,20 +207,13 @@ final class UpdatesGroup {
     let offRow: Widget
     let downloadButton: Widget
     let linkRow: Widget
-    /// What a test run would have opened: addresses, and the updater's command.
-    private(set) var opened: [String] = []
     private let updates: UpdatesModel
     private unowned let store: any UpdateSettings
-    private let opensLinks: Bool
     private let toast: @MainActor (String) -> Void
 
-    init(
-        updates: UpdatesModel, store: any UpdateSettings, opensLinks: Bool,
-        toast: @escaping @MainActor (String) -> Void
-    ) {
+    init(updates: UpdatesModel, store: any UpdateSettings, toast: @escaping @MainActor (String) -> Void) {
         self.updates = updates
         self.store = store
-        self.opensLinks = opensLinks
         self.toast = toast
         group = adw_preferences_group_new()!
         adw_preferences_group_set_title(cast(group), "Updates")
@@ -339,54 +332,17 @@ final class UpdatesGroup {
         }
     }
 
-    /// Opens `address` in your browser, as GTK's launcher does: through the portal, or GIO.
+    /// Opens `address` in your browser, and says so in a toast if it couldn't.
     private func open(_ address: String) {
-        guard opensLinks else {
-            opened.append(address)
-            AppLog.write("a test run opens no page: \(address)")
-            return
-        }
-        guard let launcher = gtk_uri_launcher_new(address) else { return }
-        let window: UnsafeMutablePointer<GtkWindow>? = gtk_widget_get_root(group).map { cast($0) }
-        let (callback, context) = whenReady { [weak self] source, result in
-            var error: UnsafeMutablePointer<GError>?
-            if gtk_uri_launcher_launch_finish(cast(source), result, &error) == 0 {
-                AppLog.write("couldn't open \(address): \(message(error))")
-                self?.toast("Reqly couldn't open \(address).")
-            }
-            g_object_unref(raw(launcher))
-        }
-        gtk_uri_launcher_launch(launcher, window, nil, callback, context)
+        Links.open(address, from: group) { [weak self] in self?.toast("Reqly couldn't open \(address).") }
     }
 
-    /// Opens the system's software updater, which tells your desktop it's starting.
+    /// Opens the system's software updater, which tells your desktop it's starting, and says so
+    /// in a toast if it couldn't.
     private func openUpdater() {
         guard let command = updates.softwareUpdater else { return }
-        let line = command.joined(separator: " ")
-        guard opensLinks else {
-            opened.append(line)
-            AppLog.write("a test run opens no program: \(line)")
-            return
-        }
-        var error: UnsafeMutablePointer<GError>?
-        // G_APP_INFO_CREATE_SUPPORTS_STARTUP_NOTIFICATION, which Swift doesn't see by its name.
-        let supportsStartupNotification = GAppInfoCreateFlags(rawValue: 1 << 2)
-        guard
-            let app = g_app_info_create_from_commandline(
-                line, UpdateWords.openUpdater, supportsStartupNotification, &error)
-        else {
-            AppLog.write("couldn't start \(line): \(message(error))")
-            toast("Reqly couldn't open the software updater.")
-            return
-        }
-        defer { g_object_unref(raw(app)) }
-        let context = gtk_widget_get_display(group).flatMap { gdk_display_get_app_launch_context($0) }
-        defer {
-            if let context { g_object_unref(raw(context)) }
-        }
-        if g_app_info_launch(app, nil, context.map { cast($0) }, &error) == 0 {
-            AppLog.write("couldn't start \(line): \(message(error))")
-            toast("Reqly couldn't open the software updater.")
+        Links.start(command, named: UpdateWords.openUpdater, from: group) { [weak self] in
+            self?.toast("Reqly couldn't open the software updater.")
         }
     }
 }

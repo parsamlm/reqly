@@ -264,5 +264,124 @@
         }
       ]
     }
-  ]
+  ],
+  "system": {
+    "title": "From your system",
+    "about": "Reqly also uses these libraries from your system, which it doesn't carry. Each is under the license it names here. Your system has each license's text: the library's copyright file, in /usr/share/doc, has it, or says where it is, in /usr/share/common-licenses.",
+    "libraries": [
+      {
+        "name": "cairo",
+        "license": "GNU Lesser General Public License 2.1 or Mozilla Public License 1.1",
+        "files": [
+          "libcairo.so.2",
+          "libcairo-gobject.so.2"
+        ]
+      },
+      {
+        "name": "GCC's runtime libraries, libstdc++ and libgcc_s",
+        "license": "GNU General Public License 3 or later, with the GCC Runtime Library Exception 3.1",
+        "files": [
+          "libstdc++.so.6",
+          "libgcc_s.so.1"
+        ]
+      },
+      {
+        "name": "GdkPixbuf",
+        "license": "GNU Lesser General Public License 2.1 or later",
+        "files": [
+          "libgdk_pixbuf-2.0.so.0"
+        ]
+      },
+      {
+        "name": "GLib, with GObject and GIO",
+        "license": "GNU Lesser General Public License 2.1 or later",
+        "files": [
+          "libglib-2.0.so.0",
+          "libgobject-2.0.so.0",
+          "libgio-2.0.so.0"
+        ]
+      },
+      {
+        "name": "The GNU C Library",
+        "license": "GNU Lesser General Public License 2.1 or later",
+        "files": [
+          "libc.so.6",
+          "libm.so.6",
+          "ld-linux-aarch64.so.1",
+          "ld-linux-x86-64.so.2"
+        ]
+      },
+      {
+        "name": "Graphene",
+        "license": "MIT License",
+        "files": [
+          "libgraphene-1.0.so.0"
+        ]
+      },
+      {
+        "name": "GTK 4",
+        "license": "GNU Lesser General Public License 2.1 or later",
+        "files": [
+          "libgtk-4.so.1"
+        ]
+      },
+      {
+        "name": "GtkSourceView 5",
+        "license": "GNU Lesser General Public License 2.1 or later",
+        "files": [
+          "libgtksourceview-5.so.0"
+        ]
+      },
+      {
+        "name": "HarfBuzz",
+        "license": "MIT License",
+        "files": [
+          "libharfbuzz.so.0"
+        ]
+      },
+      {
+        "name": "libadwaita",
+        "license": "GNU Lesser General Public License 2.1 or later",
+        "files": [
+          "libadwaita-1.so.0"
+        ]
+      },
+      {
+        "name": "libsecret",
+        "license": "GNU Lesser General Public License 2.1 or later",
+        "files": [
+          "libsecret-1.so.0"
+        ]
+      },
+      {
+        "name": "Pango",
+        "license": "GNU Lesser General Public License 2.1 or later",
+        "files": [
+          "libpango-1.0.so.0",
+          "libpangocairo-1.0.so.0"
+        ]
+      },
+      {
+        "name": "SQLite",
+        "license": "Public domain",
+        "files": [
+          "libsqlite3.so.0"
+        ]
+      },
+      {
+        "name": "The Vulkan loader",
+        "license": "Apache License 2.0",
+        "files": [
+          "libvulkan.so.1"
+        ]
+      },
+      {
+        "name": "zlib",
+        "license": "zlib License",
+        "files": [
+          "libz.so.1"
+        ]
+      }
+    ]
+  }
 }

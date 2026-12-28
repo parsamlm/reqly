@@ -64,9 +64,10 @@ appID=net.reqly.Reqly
 [[ $(id -u) -ne 0 ]] || fail "Run it as an ordinary account, not as root. dpkg-deb makes root the files' owner anyway."
 [[ $version =~ ^[0-9][A-Za-z0-9.+~]*-[1-9][0-9]*$ ]] ||
     fail "$version isn't a Debian version such as 1.0.0-1 or 1.0.0~beta.1-1."
+# The other architecture's loader, which the licenses list names too.
 case $arch in
-    amd64) machine='Advanced Micro Devices X86-64' ;;
-    arm64) machine=AArch64 ;;
+    amd64) machine='Advanced Micro Devices X86-64' otherLoader=ld-linux-aarch64.so.1 ;;
+    arm64) machine=AArch64 otherLoader=ld-linux-x86-64.so.2 ;;
     *) fail "$arch isn't amd64 or arm64." ;;
 esac
 [[ -f $program && -x $program ]] || fail "There's no program at $program."
@@ -187,6 +188,26 @@ for pair in "Swift $swift" "ICU $icu"; do
         fail "The toolchain carries $name $carried, but the licenses list has $name $(listed "$name")." \
             "Update LINUX_RUNTIMES in tools/acknowledgements.py, and the texts it asks for."
 done
+# The package carries no library, so every one the program and the backtracer need is your
+# system's, and the list's From your system names it, with its license: the libraries they name,
+# and the loader that starts them. And it names no other, but the other architecture's loader, so
+# it never says Reqly uses a library it no longer does.
+needed=$({ readelf -d "$program" && readelf -d "$backtracer"; } | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' &&
+    { readelf -l "$program" && readelf -l "$backtracer"; } | sed -n 's|.*program interpreter: .*/\([^/]*\)\]$|\1|p') ||
+    fail "Couldn't read the libraries the program needs."
+needed=$(LC_ALL=C sort -u <<<"$needed")
+named=$(perl -MJSON::PP -e '
+    my $list = decode_json(do { local $/; <STDIN> });
+    print map { map { "$_\n" } @{$_->{files}} } @{$list->{system}{libraries} // []};' \
+    <"$packaging/acknowledgements.json" | LC_ALL=C sort -u) || fail "Couldn't read the licenses list's libraries."
+unnamed=$(LC_ALL=C comm -23 <(printf '%s\n' "$needed") <(printf '%s\n' "$named"))
+unused=$(LC_ALL=C comm -13 <(printf '%s\n' "$needed") <(printf '%s\n' "$named") | grep -vxF "$otherLoader" || true)
+[[ -z $unnamed ]] || fail "The program or the backtracer needs libraries the licenses list's From your" \
+    "system doesn't name: $(paste -sd ' ' <<<"$unnamed"). Add each to LINUX_SYSTEM in" \
+    "tools/acknowledgements.py, with its license, and run it again."
+[[ -z $unused ]] || fail "The licenses list's From your system names libraries neither the program nor the" \
+    "backtracer needs: $(paste -sd ' ' <<<"$unused"). Take each out of LINUX_SYSTEM in" \
+    "tools/acknowledgements.py, and run it again."
 built=$(grep -a -o -m1 'Swift version [0-9][0-9.]*' "$program" | head -n1 | sed 's/Swift version //' || true)
 [[ $built == "$swift" ]] ||
     fail "$program was built with Swift ${built:-of no version it names}, not this toolchain's $swift."
@@ -274,7 +295,8 @@ message=$("$lib/swift-backtrace" --help 2>&1 >/dev/null) || fail "swift-backtrac
 
 # The license the copyright file gives each file the package installs, by Debian's rule: the last
 # paragraph whose Files it matches, where * matches any characters, / too. The icon is under
-# Reqly's trademark rule, the backtracer is Swift's, and the rest is Reqly's own.
+# Reqly's trademark rule, the backtracer is Swift's, with LLVM's code but none of Foundation's,
+# and the rest is Reqly's own.
 wrong=$(cd "$tree" && find . -path ./DEBIAN -prune -o -type f -print | sed 's|^\./||' | LC_ALL=C sort | perl -e '
     open(my $copyright, "<", $ARGV[0]) or die "$ARGV[0]: $!\n";
     my @paragraphs;
@@ -289,12 +311,13 @@ wrong=$(cd "$tree" && find . -path ./DEBIAN -prune -o -type f -print | sed 's|^\
         my $license = "none";
         for (@paragraphs) { my ($patterns, $name) = @$_; $license = $name if grep { $path =~ $_ } @$patterns; }
         my $expected = $path =~ m{^usr/share/icons/} ? qr/^Reqly-trademark$/
-            : $path eq "usr/lib/reqly/swift-backtrace" ? qr/^Apache-2\.0 with Swift exception( and .*)?$/
+            : $path eq "usr/lib/reqly/swift-backtrace"
+                ? qr/^Apache-2\.0 with Swift exception and Apache-2\.0 with LLVM exception$/
             : qr/^Expat$/;
         print "$path: $license\n" unless $license =~ $expected;
     }' "$packaging/copyright")
-[[ -z $wrong ]] || fail "$packaging/copyright gives these files the wrong license. Check DEP5_FILES and
-DEP5_TRADEMARK_FILES in tools/acknowledgements.py.
+[[ -z $wrong ]] || fail "$packaging/copyright gives these files the wrong license. Check DEP5_FILES,
+DEP5_BACKTRACER and DEP5_TRADEMARK_FILES in tools/acknowledgements.py.
 $wrong"
 
 # The control file, md5sums, conffiles and the maintainer scripts. Installed-Size is in KiB, as

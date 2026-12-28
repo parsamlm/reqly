@@ -3,15 +3,17 @@ import CGtk
 import GtkBinding
 
 /// The app's few styles on top of libadwaita's: the status line, and its dot, which is Reqly teal
-/// while Reqly captures, as the design guidelines color success. libadwaita 1.5 has no CSS media
-/// query for the dark style, so the dark colors are a provider of their own, swapped in when the
-/// style manager turns dark.
+/// while Reqly captures, as the design guidelines color success, and a link button whose words
+/// line up with the text beside it, its focus ring around them rather than over them. libadwaita
+/// 1.5 has no CSS media query for the dark style, so the dark colors are a provider of their own,
+/// swapped in when the style manager turns dark.
 @MainActor
 enum Styles {
     private static let shared = """
         .status-line { padding: 4px 12px; }
         .status-line label { font-size: smaller; }
         .status-dot { min-width: 8px; min-height: 8px; border-radius: 4px; background-color: alpha(currentColor, 0.3); }
+        .flush-link { padding-left: 0; padding-right: 0; outline-offset: 1px; }
         """
     private static let light = ".status-dot.capturing { background-color: #0B9A83; }"
     private static let dark = ".status-dot.capturing { background-color: #3FDDC0; }"

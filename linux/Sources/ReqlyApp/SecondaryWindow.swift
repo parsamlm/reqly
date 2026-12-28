@@ -37,15 +37,15 @@ func toastPlace(in window: Widget, toasts: Widget) -> Widget? {
     return firstWidget(under: dialog, of: adw_toast_overlay_get_type())
 }
 
-/// The first widget of `type` under `widget`, depth first.
+/// The first widget of `type` under `widget` that `matches`, depth first.
 @MainActor
-private func firstWidget(under widget: Widget, of type: GType) -> Widget? {
+func firstWidget(under widget: Widget, of type: GType, where matches: (Widget) -> Bool = { _ in true }) -> Widget? {
     var child = gtk_widget_get_first_child(widget)
     while let current = child {
-        if g_type_check_instance_is_a(cast(current), type) != 0 {
+        if g_type_check_instance_is_a(cast(current), type) != 0, matches(current) {
             return current
         }
-        if let found = firstWidget(under: current, of: type) {
+        if let found = firstWidget(under: current, of: type, where: matches) {
             return found
         }
         child = gtk_widget_get_next_sibling(current)
