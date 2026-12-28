@@ -2,8 +2,8 @@ import AppSetup
 import Foundation
 import Testing
 
-/// What the update check reads of apt's and dpkg's files: a repository's list of packages, the
-/// sources apt reads, and dpkg's record of what's installed.
+/// What the update check reads of apt's files and dpkg's answers: a repository's list of
+/// packages, the sources apt reads, and dpkg-query's answer of what's installed.
 @Suite struct AptFilesTests {
     /// A list as apt-repository.sh writes it, newest first, with another package between.
     static let list = """
@@ -126,48 +126,60 @@ import Testing
         #expect(AptSources.reqlys(in: folder.appending(path: "missing").path) == .missing)
     }
 
-    /// dpkg's record: the version installed, or on its way in, of reqly alone.
-    @Test func readsDpkgsRecord() throws {
-        let folder = try scratchFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let record = folder.appending(path: "status")
-        func status(_ state: String, _ version: String = "1.1.0-1") -> String {
-            """
-            Package: libreqly
-            Status: install ok installed
-            Version: 9.0.0-1
+    /// What the app asks dpkg-query: reqly's state and version, a line for each instance, from
+    /// dpkg's own database, which it never names, or from a test's stand-in for its folder.
+    @Test func asksDpkgQueryForReqlysStateAndVersion() {
+        let format = #"--showformat=${db:Status-Status}\t${Version}\n"#
+        #expect(InstalledVersion.query() == ["--show", format, "reqly"])
+        #expect(InstalledVersion.query(database: "/t/dpkg") == ["--admindir=/t/dpkg", "--show", format, "reqly"])
+    }
 
-            Package: reqly
-            Status: \(state)
-            Priority: optional
-            Architecture: arm64
-            Version: \(version)
-            Description: see what your apps send and receive
-             Version: 8.0.0-1
+    /// dpkg-query's answer: the newest version in a state that counts, as with its files in place,
+    /// or more, of each instance, as for two architectures; none when it has none, as when it
+    /// found nothing, or reqly was removed; unsettled while dpkg unpacks or removes it; and lines
+    /// that aren't a state and a version left out.
+    @Test func readsDpkgQuerysAnswer() {
+        /// What the answer reads as: its newest version, “none” or “unsettled”.
+        func read(_ output: String) -> String {
+            switch InstalledVersion.Answer(output) {
+            case .settled(let version): version?.description ?? "none"
+            case .unsettled: "unsettled"
+            }
+        }
+        for state in ["installed", "unpacked", "half-configured", "triggers-awaited", "triggers-pending"] {
+            #expect(read("\(state)\t1.1.0-1\n") == "1.1.0-1", "\(state)")
+        }
+        for state in ["config-files", "not-installed", "Installed", "installed ", ""] {
+            #expect(read("\(state)\t1.1.0-1\n") == "none", "\(state)")
+        }
+        #expect(read("not-installed\t\n") == "none")
+        #expect(read("installed\t1.0.0~beta.1-1") == "1.0.0~beta.1-1")
+        // Two architectures, as a package that's Multi-Arch: same may have, in either order.
+        let two = "installed\t1.1.0-1\nunpacked\t1.2.0-1\n"
+        #expect(read(two) == "1.2.0-1")
+        let reversed = "unpacked\t1.2.0-1\ninstalled\t1.1.0-1\n"
+        #expect(read(reversed) == "1.2.0-1")
+        #expect(read("config-files\t1.2.0-1\ninstalled\t1.1.0-1\n") == "1.1.0-1")
+        // Half-installed, as while dpkg unpacks an upgrade, with the version before, or one that
+        // isn't in yet, or removes it: unsettled, whatever another instance has.
+        #expect(read("half-installed\t1.1.0-1\n") == "unsettled")
+        #expect(read("half-installed\t\n") == "unsettled")
+        #expect(read("installed\t1.2.0-1\nhalf-installed\t1.1.0-1\n") == "unsettled")
+        // Nothing found, which dpkg-query says on its standard error alone.
+        #expect(read("") == "none")
+        // Stray lines: a warning, words without a tab, a field too many, a version dpkg wouldn't
+        // take.
+        let stray = """
+            dpkg-query: warning: parsing file 'status' near line 4 package 'reqly':
+            installed 9.0.0-1
+            half-installed 9.0.0-1
+            installed\t9.0.0-1\tarm64
+            half-installed\t9.0.0-1\tarm64
+            installed\tnot a version
+            installed\t1.1.0-1
 
             """
-        }
-        #expect(InstalledVersion.recorded(statusFile: record.path) == nil)
-        for state in [
-            "install ok installed", "install ok unpacked", "install ok half-configured",
-            "install ok triggers-pending", "install ok triggers-awaited", "hold ok installed",
-        ] {
-            try Data(status(state).utf8).write(to: record)
-            #expect(InstalledVersion.recorded(statusFile: record.path)?.description == "1.1.0-1", "\(state)")
-        }
-        for state in ["deinstall ok config-files", "purge ok not-installed", "install ok half-installed"] {
-            try Data(status(state).utf8).write(to: record)
-            #expect(InstalledVersion.recorded(statusFile: record.path) == nil, "\(state)")
-        }
-        try Data(status("install ok installed", "1.0.0~beta.1-1").utf8).write(to: record)
-        #expect(InstalledVersion.recorded(statusFile: record.path)?.description == "1.0.0~beta.1-1")
-        // Another package's Maintainer in Latin-1, a byte that isn't UTF-8, as a third party's
-        // package may have, leaves the rest of the record as it reads.
-        var latin1 = Data("Package: libother\nStatus: install ok installed\nMaintainer: J".utf8)
-        latin1.append(0xF6)
-        latin1.append(Data("rg <j@example.com>\nVersion: 2.0-1\n\n".utf8))
-        try (latin1 + Data(status("install ok installed").utf8)).write(to: record)
-        #expect(InstalledVersion.recorded(statusFile: record.path)?.description == "1.1.0-1")
+        #expect(read(stray) == "1.1.0-1")
     }
 
     /// Sources with a byte that isn't UTF-8, a Latin-1 comment, which apt reads past, as it
@@ -192,58 +204,20 @@ import Testing
         #expect(AptSources.reqlys(in: folder.path) == .off)
     }
 
-    /// A newer version under this copy only once its program has been replaced, as
-    /// /proc/self/exe's link says: a link of the test's own stands in for it.
-    @Test func findsANewerVersionUnderThisCopy() throws {
+    /// Whether this copy's program was replaced, as /proc/self/exe's link says once it ends in
+    /// " (deleted)": a link of the test's own stands in for it.
+    @Test func seesWhenTheProgramWasReplaced() throws {
         let folder = try scratchFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let record = folder.appending(path: "status").path
         let link = folder.appending(path: "exe").path
-        try Data("Package: reqly\nStatus: install ok installed\nVersion: 1.1.0-1\n".utf8).write(
-            to: URL(filePath: record))
-        let running = try #require(DebianVersion("1.0.0-1"))
         #expect(!InstalledVersion.programWasReplaced(link: link))
         try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "/usr/lib/reqly/reqly")
         #expect(!InstalledVersion.programWasReplaced(link: link))
-        #expect(InstalledVersion.newer(than: running, statusFile: record, link: link) == nil)
         try FileManager.default.removeItem(atPath: link)
         try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "/usr/lib/reqly/reqly (deleted)")
         #expect(InstalledVersion.programWasReplaced(link: link))
-        #expect(InstalledVersion.newer(than: running, statusFile: record, link: link)?.description == "1.1.0-1")
-        // The same version, or an older one, as after a downgrade, isn't newer.
-        #expect(InstalledVersion.newer(than: DebianVersion("1.1.0-1")!, statusFile: record, link: link) == nil)
-        #expect(InstalledVersion.newer(than: DebianVersion("1.2.0-1")!, statusFile: record, link: link) == nil)
-        // Removed, with its program gone too.
-        try Data("Package: reqly\nStatus: deinstall ok config-files\nVersion: 1.1.0-1\n".utf8).write(
-            to: URL(filePath: record))
-        #expect(InstalledVersion.newer(than: running, statusFile: record, link: link) == nil)
         // This test's own program hasn't been replaced.
         #expect(!InstalledVersion.programWasReplaced())
-    }
-
-    /// dpkg's record, of a few MB, is read only once the link says the program was replaced, as
-    /// it seldom is: the kernel, through inotify, says whether anything opened it.
-    @Test func readsTheRecordOnlyOnceTheProgramWasReplaced() throws {
-        let folder = try scratchFolder()
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let record = folder.appending(path: "status").path
-        let link = folder.appending(path: "exe").path
-        try Data("Package: reqly\nStatus: install ok installed\nVersion: 1.1.0-1\n".utf8).write(
-            to: URL(filePath: record))
-        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "/usr/lib/reqly/reqly")
-        let watch = inotify_init1(Int32(IN_NONBLOCK))
-        try #require(watch >= 0)
-        defer { Glibc.close(watch) }
-        try #require(inotify_add_watch(watch, record, UInt32(IN_OPEN)) >= 0)
-        var events = [UInt8](repeating: 0, count: 4096)
-        func opened() -> Bool { Glibc.read(watch, &events, events.count) > 0 }
-        let running = try #require(DebianVersion("1.0.0-1"))
-        #expect(InstalledVersion.newer(than: running, statusFile: record, link: link) == nil)
-        #expect(!opened(), "the record was read with the program still there")
-        try FileManager.default.removeItem(atPath: link)
-        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: "/usr/lib/reqly/reqly (deleted)")
-        #expect(InstalledVersion.newer(than: running, statusFile: record, link: link)?.description == "1.1.0-1")
-        #expect(opened(), "the record wasn't read with the program replaced")
     }
 
     private func write(_ text: String, to folder: URL, _ path: String) throws {

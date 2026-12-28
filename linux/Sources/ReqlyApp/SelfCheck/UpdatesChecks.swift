@@ -2,6 +2,7 @@ import AppSetup
 import CGtk
 import Foundation
 import GtkBinding
+import LinuxTrust
 import LinuxUpdates
 
 extension SelfCheck {
@@ -12,16 +13,19 @@ extension SelfCheck {
 
     /// The update check, against a stand-in for apt.reqly.net over HTTPS on 127.0.0.1, whose
     /// throwaway authority only these checks trust, as `--updates-trust` names it, with stand-ins
-    /// for apt's sources and dpkg's record. This run's own check never checks, as a test run's:
-    /// its Settings › General says so, for the build this is, and Check for Updates… fetches
-    /// nothing. Then checks of the part's own, each from a command line, as a package's build's,
-    /// whatever this build is: up to date; a newer version, with its words, the panel's entry and
-    /// the notification, once; a beta that sees betas and a release that ignores them; the three
-    /// states of apt's source, and what Settings shows for each; a newer version installed under
-    /// this copy; the schedule, and nothing fetched with the switch off or `--checks-for-updates
-    /// no`; a status other than 200, a feed nobody answers at, and a certificate nothing but the
-    /// throwaway authority trusts. Then the app's own check, pointed at the stand-in, as the app
-    /// shows what it finds, and put back. Never apt.reqly.net itself.
+    /// for apt's sources and dpkg's database, which the system's dpkg-query reads. This run's own
+    /// check never checks, as a test run's: its Settings › General says so, for the build this is,
+    /// and Check for Updates… fetches nothing. Then checks of the part's own, each from a command
+    /// line, as a package's build's, whatever this build is: up to date; a newer version, with its
+    /// words, the panel's entry and the notification, once; a beta that sees betas and a release
+    /// that ignores them; the three states of apt's source, and what Settings shows for each; a
+    /// newer version installed under this copy, one still being installed, in dpkg's journal
+    /// alone, and the next being unpacked over it, which keeps it; dpkg's own database, never the
+    /// ones `DPKG_ADMINDIR` and `DPKG_ROOT` name; the schedule, and nothing fetched with the
+    /// switch off or `--checks-for-updates no`; a status other than 200, a feed nobody answers
+    /// at, and a certificate nothing but the throwaway authority trusts. Then the app's own
+    /// check, pointed at the stand-in, as the app shows what it finds, and put back. Never
+    /// apt.reqly.net itself.
     func checkUpdates() async throws {
         try await checkOwnUpdates()
         let ownSetup = model.updates.setup
@@ -86,13 +90,15 @@ extension SelfCheck {
 
     private func checkUpdates(feed: FeedStandIn, folder: URL) async throws {
         let sources = folder.appending(path: "apt")
-        let record = folder.appending(path: "status")
+        let database = folder.appending(path: "dpkg")
+        try FileManager.default.createDirectory(at: database, withIntermediateDirectories: true)
         let link = folder.appending(path: "exe")
         try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/usr/lib/reqly/reqly")
-        let given = [
+        let withoutDatabase = [
             "--updates-feed", feed.address().absoluteString, "--updates-trust", feed.authorityFile,
-            "--apt-sources-stand-in", sources.path, "--dpkg-status-stand-in", record.path,
+            "--apt-sources-stand-in", sources.path,
         ]
+        let given = withoutDatabase + ["--dpkg-database-stand-in", database.path]
         // A check of the part's own, for a package's build of `version`, with settings of its own,
         // kept for the part, as a check holds its settings unowned, as the app's holds its model.
         var stores: [UpdatesStandInSettings] = []
@@ -160,9 +166,10 @@ extension SelfCheck {
         try await checkSources(newer, sources: sources)
         try await checkTrayEntry(newer)
         try await checkSchedule(checker: { try checker("1.0.0", given) }, feed: feed)
-        try await checkInstalled(checker: { try checker("1.0.0", given) }, record: record, link: link, feed: feed)
+        try await checkInstalled(checker: { try checker("1.0.0", given) }, database: database, link: link, feed: feed)
+        try await checkDpkgsOwnDatabase(checker: { try checker("1.0.0", withoutDatabase) }, link: link)
         try await checkFailures(checker: checker, given: given, feed: feed)
-        try await checkAppsOwn(given: given, feed: feed, sources: sources, record: record, link: link)
+        try await checkAppsOwn(given: given, feed: feed, sources: sources, database: database, link: link)
     }
 
     /// The app's own check, as the app shows what it finds, pointed at the stand-in for a
@@ -176,7 +183,9 @@ extension SelfCheck {
     /// and its end heard; and a failed check, which
     /// keeps what the one before found. Quitting stops the check too, which the part can't see, as
     /// Reqly ends then.
-    private func checkAppsOwn(given: [String], feed: FeedStandIn, sources: URL, record: URL, link: URL) async throws {
+    private func checkAppsOwn(
+        given: [String], feed: FeedStandIn, sources: URL, database: URL, link: URL
+    ) async throws {
         let own = model.updates
         let ownSetup = own.setup
         let kept = model.settings
@@ -249,7 +258,7 @@ extension SelfCheck {
 
         try await checkCheckNow(own, group: group, settings: settings, feed: feed, sources: sources)
         try await checkInstalledAsSettingsOpens(
-            group: group, settings: settings, tray: tray, record: record, link: link, feed: feed)
+            group: group, settings: settings, tray: tray, database: database, link: link, feed: feed)
 
         // The switch, saved, stops checking by itself, and starts it again.
         own.start()
@@ -431,10 +440,11 @@ extension SelfCheck {
         note("\(ways.map(\.name).joined(separator: " and ")): the focus on the version row, in view, and no check")
     }
 
-    /// A newer version installed under this copy, read as Settings opens, then removed under it,
-    /// then installed again as Check Now checks, which finds it once the answer comes.
+    /// A newer version installed under this copy, as dpkg-query says once Settings has opened,
+    /// then removed under it, then installed again as Check Now checks, which finds it once the
+    /// answer comes.
     private func checkInstalledAsSettingsOpens(
-        group: UpdatesGroup, settings: SettingsDialog, tray: Tray, record: URL, link: URL, feed: FeedStandIn
+        group: UpdatesGroup, settings: SettingsDialog, tray: Tray, database: URL, link: URL, feed: FeedStandIn
     ) async throws {
         func reopen() async throws {
             adw_dialog_close(cast(settings.dialog))
@@ -442,27 +452,29 @@ extension SelfCheck {
             activate("settings")
             try await until("Settings to open") { settings.isShowing }
         }
-        try Data("Package: reqly\nStatus: install ok installed\nVersion: 1.3.0-1\n".utf8).write(to: record)
+        try Self.writeRecord("install ok installed", "1.3.0-1", in: database)
         try FileManager.default.removeItem(at: link)
         try FileManager.default.createSymbolicLink(
             atPath: link.path, withDestinationPath: "/usr/lib/reqly/reqly (deleted)")
         defer {
             try? FileManager.default.removeItem(at: link)
             try? FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/usr/lib/reqly/reqly")
-            try? FileManager.default.removeItem(at: record)
+            try? Self.writeRecord(nil, in: database)
         }
         try await reopen()
         let installed = "Reqly 1.3.0 is installed. Quit Reqly and open it again to use it."
-        try require(
-            subtitle(group.versionRow) == installed && !isVisible(group.checkNow),
-            "with 1.3.0 installed, Settings says “\(subtitle(group.versionRow))”")
+        try await until("Settings to say 1.3.0 is installed, as dpkg-query answers", seconds: 5) {
+            self.subtitle(group.versionRow) == installed
+        }
+        try require(!isVisible(group.checkNow), "with 1.3.0 installed, Check Now still shows")
         try require(
             tray.update?.words == "Reqly 1.3.0 Is Installed…", "the panel's entry is “\(tray.update?.words ?? "none")”")
-        try Data("Package: reqly\nStatus: deinstall ok config-files\nVersion: 1.3.0-1\n".utf8).write(to: record)
+        try Self.writeRecord("deinstall ok config-files", "1.3.0-1", in: database)
         try await reopen()
-        try require(
-            subtitle(group.versionRow) == "Reqly 1.3.0 is available." && isVisible(group.checkNow),
-            "with 1.3.0 removed, Settings says “\(subtitle(group.versionRow))”")
+        try await until("Settings to say 1.3.0 is available again, as dpkg-query answers", seconds: 5) {
+            self.subtitle(group.versionRow) == "Reqly 1.3.0 is available."
+        }
+        try require(isVisible(group.checkNow), "with 1.3.0 removed, there's no Check Now")
         try require(
             tray.update?.words == "Reqly 1.3.0 Is Available…", "the panel's entry is “\(tray.update?.words ?? "none")”")
 
@@ -477,14 +489,14 @@ extension SelfCheck {
         defer { feed.holds = false }
         gtk_widget_activate(group.checkNow)
         try await until("Check Now's request") { feed.requests.count > requests }
-        try Data("Package: reqly\nStatus: install ok installed\nVersion: 1.3.0-1\n".utf8).write(to: record)
+        try Self.writeRecord("install ok installed", "1.3.0-1", in: database)
         feed.holds = false
         try await until("Check Now to find 1.3.0 installed, with the focus on its row", seconds: 5) {
             self.subtitle(group.versionRow) == installed && gtk_root_get_focus(root) == group.versionRow
         }
         try require(!isVisible(group.checkNow), "with 1.3.0 installed, Check Now still shows")
-        try Data("Package: reqly\nStatus: deinstall ok config-files\nVersion: 1.3.0-1\n".utf8).write(to: record)
-        model.updates.refresh()
+        try Self.writeRecord("deinstall ok config-files", "1.3.0-1", in: database)
+        await model.updates.refresh()
         try require(isVisible(group.checkNow), "with 1.3.0 removed again, there's no Check Now")
         note(
             "as Settings opened: “\(installed)”, then, removed, “Reqly 1.3.0 is available.” again; installed "
@@ -505,7 +517,7 @@ extension SelfCheck {
             withExtendedLifetime(settings) {}
         }
         try writeSource(.on, in: sources)
-        updates.refresh()
+        await updates.refresh()
         group.show()
         try require(updates.source == .on, "with Reqly's source, apt's sources read \(updates.source)")
         try require(isVisible(group.systemRow) && !isVisible(group.offRow), "with the source on, the rows are wrong")
@@ -561,7 +573,7 @@ extension SelfCheck {
 
         for state in [AptSource.off, .missing] {
             try writeSource(state, in: sources)
-            updates.refresh()
+            await updates.refresh()
             group.show()
             try require(updates.source == state, "apt's sources read \(updates.source), not \(state)")
             try require(
@@ -589,7 +601,7 @@ extension SelfCheck {
             "source off and missing: “\(UpdateWords.sourceIsOff)”, Download Reqly 1.1.0 and "
                 + "\(UpdateWords.howToTurnOn); where a page or the updater doesn't open, it says so in a toast")
         try writeSource(.on, in: sources)
-        updates.refresh()
+        await updates.refresh()
     }
 
     /// The panel's menu's entry while a version is out, which opens Settings on General, then
@@ -675,13 +687,15 @@ extension SelfCheck {
         app.notified.removeAll { $0.id == "update" }
     }
 
-    /// A newer version installed under this copy, as a stand-in for dpkg's record says, and the
-    /// link that stands in for /proc/self/exe, once it ends in " (deleted)": it says so, without
-    /// Check Now, and the panel's entry too, with no fetch and no notification.
+    /// A newer version installed under this copy, as the system's dpkg-query says of a stand-in
+    /// for dpkg's database, and the link that stands in for /proc/self/exe, once it ends in
+    /// " (deleted)": it says so, without Check Now, and the panel's entry too, with no fetch and no
+    /// notification. Then a newer one still that's being installed, in dpkg's journal alone, which
+    /// stays while the next upgrade unpacks, as dpkg-query then says Reqly is half-installed.
     private func checkInstalled(
-        checker: () throws -> (UpdatesModel, UpdatesStandInSettings), record: URL, link: URL, feed: FeedStandIn
+        checker: () throws -> (UpdatesModel, UpdatesStandInSettings), database: URL, link: URL, feed: FeedStandIn
     ) async throws {
-        try Data("Package: reqly\nStatus: install ok installed\nVersion: 1.1.0-1\n".utf8).write(to: record)
+        try Self.writeRecord("install ok installed", "1.1.0-1", in: database)
         let (kept, _) = try checker()
         await kept.check()
         try require(kept.installed == nil, "with the program still there, it found \(kept.words)")
@@ -691,12 +705,12 @@ extension SelfCheck {
         defer {
             try? FileManager.default.removeItem(at: link)
             try? FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/usr/lib/reqly/reqly")
-            try? FileManager.default.removeItem(at: record)
+            try? Self.writeRecord(nil, in: database)
         }
         let (installed, settings) = try checker()
         var said = 0
         installed.onNewVersion = { _, _ in said += 1 }
-        installed.refresh()
+        await installed.refresh()
         try require(installed.installed?.appVersion == "1.1.0", "as Settings opened, it found \(installed.words)")
         let requests = feed.requests.count
         await installed.check()
@@ -712,6 +726,126 @@ extension SelfCheck {
         try require(subtitle(group.versionRow) == words && !isVisible(group.checkNow), "Settings shows Check Now")
         try require(!isVisible(group.systemRow) && !isVisible(group.offRow), "Settings shows the version as out")
         note("installed: “\(words)”, “\(installed.trayWords ?? "")”, no Check Now, fetch or notification")
+
+        // 1.2.0 half-configured, in the journal dpkg writes as it installs, before it folds that
+        // into its status file, which still says 1.1.0.
+        try Self.writeJournal("install ok half-configured", "1.2.0-1", in: database)
+        await installed.refresh()
+        try require(
+            installed.installed?.appVersion == "1.2.0", "with 1.2.0 in dpkg's journal, it found \(installed.words)")
+        // 1.3.0 being unpacked over it: dpkg-query says 1.2.0 is half-installed, which says
+        // nothing settled, so 1.2.0 stays.
+        try Self.writeJournal("install reinstreq half-installed", "1.2.0-1", in: database)
+        await installed.refresh()
+        try require(
+            installed.installed?.appVersion == "1.2.0", "with 1.3.0 being unpacked, it found \(installed.words)")
+        note("being installed, in dpkg's journal alone: “\(installed.words)”, which stays as the next one unpacks")
+    }
+
+    /// dpkg's own database, with no stand-in, while Reqly's environment has `DPKG_ADMINDIR` and
+    /// `DPKG_ROOT`, which self-check.sh points at new folders, where this puts databases with Reqly
+    /// 9.9.9: dpkg-query reads each when its variable alone is in the environment it runs with,
+    /// but Reqly runs it with an environment of its own, so it never reads them, and a copy of
+    /// 1.0.0 whose program was replaced never finds 9.9.9 installed, only the Reqly dpkg's own has,
+    /// when that's newer than 1.0.0. dpkg's own may have a Reqly, as where the package is installed
+    /// for the self-check, older than 1.0.0 or newer, as CI's package is once Reqly's version is
+    /// past 1.0.0, or none.
+    private func checkDpkgsOwnDatabase(
+        checker: () throws -> (UpdatesModel, UpdatesStandInSettings), link: URL
+    ) async throws {
+        for variable in try Self.dpkgVariables(in: ProcessInfo.processInfo.environment) {
+            try FileManager.default.createDirectory(at: variable.database, withIntermediateDirectories: true)
+            try Self.writeRecord("install ok installed", "9.9.9-1", in: variable.database)
+            // As a program that passes its environment on would run it.
+            let environment = DpkgQuery().environment.merging([variable.name: variable.path]) { $1 }
+            let answer = await onOwnThread { () -> String? in
+                guard let program = ToolRun.find("dpkg-query", in: environment) else { return nil }
+                let ended = try? ToolRun(
+                    path: program, arguments: InstalledVersion.query(), environment: environment, timeLimit: 5
+                ).run()
+                return ended.map { String(decoding: $0.output, as: UTF8.self) }
+            }
+            try require(
+                answer.map { InstalledVersion.Answer($0) } == .settled(DebianVersion("9.9.9-1")),
+                "with \(variable.name) alone, dpkg-query reads \(variable.database.path) as “\(answer ?? "nothing")”")
+        }
+        let own = await onOwnThread { DpkgQuery().run() }
+        guard case .success(.settled(let version)) = own else {
+            throw Failure("dpkg-query couldn't read dpkg's own database: \(own)")
+        }
+        try require(version?.appVersion != "9.9.9", "dpkg-query read DPKG_ADMINDIR's or DPKG_ROOT's database")
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(
+            atPath: link.path, withDestinationPath: "/usr/lib/reqly/reqly (deleted)")
+        defer {
+            try? FileManager.default.removeItem(at: link)
+            try? FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "/usr/lib/reqly/reqly")
+        }
+        let (updates, _) = try checker()
+        try require(updates.setup.dpkgQuery == DpkgQuery(), "with no stand-in, it asks \(updates.setup.dpkgQuery)")
+        await updates.refresh()
+        try require(updates.queryFailures.isEmpty, "dpkg-query failed: \(updates.queryFailures)")
+        try require(updates.installed?.appVersion != "9.9.9", "it found 9.9.9 installed, as DPKG_ADMINDIR says")
+        // What dpkg's own has counts when it's newer than 1.0.0, as CI's package is once Reqly's
+        // version is past 1.0.0.
+        let newer = version.flatMap { updates.setup.running < $0 ? $0 : nil }
+        let found = updates.installed?.description ?? "none"
+        let has = version?.description ?? "none"
+        try require(updates.installed == newer, "it found \(found) installed, where dpkg's own has \(has)")
+        let counts = newer == nil ? "and no newer version for 1.0.0" : "which counts as newer than 1.0.0"
+        note(
+            "dpkg's own database, with DPKG_ADMINDIR and DPKG_ROOT naming others with 9.9.9: "
+                + "\(version.map { "reqly \($0)" } ?? "no reqly"), \(counts)")
+    }
+
+    /// The databases `DPKG_ADMINDIR` and `DPKG_ROOT`, in `environment`, point dpkg-query at, each
+    /// with its variable and the path it names, where the updates part puts databases of its own.
+    /// Each must be a full path that isn't there yet, as self-check.sh names in its new scratch
+    /// folder, so the part writes over no database: never dpkg's own, which is always there, nor
+    /// the one an empty `DPKG_ROOT`, as dpkg gives its maintainer scripts, puts in the current
+    /// folder.
+    nonisolated static func dpkgVariables(
+        in environment: [String: String]
+    ) throws -> [(name: String, path: String, database: URL)] {
+        try ["DPKG_ADMINDIR", "DPKG_ROOT"].map { name in
+            guard let path = environment[name] else { throw Failure("self-check.sh didn't set \(name)") }
+            guard path.hasPrefix("/"), !FileManager.default.fileExists(atPath: path) else {
+                throw Failure(
+                    "\(name) is “\(path)”, not a new folder, so the part would write over what's there: run it "
+                        + "with self-check.sh, which names new folders in its scratch folder")
+            }
+            let folder = URL(filePath: path)
+            let database = name == "DPKG_ROOT" ? folder.appending(path: "var/lib/dpkg") : folder
+            return (name: name, path: path, database: database)
+        }
+    }
+
+    /// A stand-in for dpkg's database, `database`, whose status file has reqly's paragraph in
+    /// `state`, such as `install ok installed`, as dpkg writes it, or no paragraph, and no journal.
+    nonisolated static func writeRecord(_ state: String?, _ version: String = "", in database: URL) throws {
+        try? FileManager.default.removeItem(at: database.appending(path: "updates"))
+        try Data((state.map { dpkgParagraph($0, version) } ?? "").utf8).write(to: database.appending(path: "status"))
+    }
+
+    /// dpkg's journal in a stand-in for its database, `updates/`, with reqly's paragraph in
+    /// `state`, as an install still under way writes it.
+    nonisolated static func writeJournal(_ state: String, _ version: String, in database: URL) throws {
+        let journal = database.appending(path: "updates")
+        try FileManager.default.createDirectory(at: journal, withIntermediateDirectories: true)
+        try Data(dpkgParagraph(state, version).utf8).write(to: journal.appending(path: "0000"))
+    }
+
+    /// reqly's paragraph as dpkg keeps it, with the fields dpkg-query looks for.
+    nonisolated private static func dpkgParagraph(_ state: String, _ version: String) -> String {
+        """
+        Package: reqly
+        Status: \(state)
+        Architecture: \(UpdatesSetup.arch)
+        Maintainer: Reqly <hello@reqly.net>
+        Version: \(version)
+        Description: see what your apps send and receive
+
+        """
     }
 
     /// A status other than 200, nothing listening, and a server whose certificate the system's

@@ -16,8 +16,3 @@ reqly: copyright-file-contains-full-apache-2-license
 # The copyright file passes on ICU's license as it is, and it has pkg.m4's notice, with the Free
 # Software Foundation's old address.
 reqly: old-fsf-address-in-copyright-file
-
-# The update check reads dpkg's record, /var/lib/dpkg/status, to say which version apt installed
-# under the copy that's running, once that copy's program has been replaced. It only reads it, as
-# dpkg-query would, and never writes there.
-reqly: uses-dpkg-database-directly [usr/lib/reqly/reqly]

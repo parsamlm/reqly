@@ -23,16 +23,16 @@ public enum AptPackages {
     }
 }
 
-/// The paragraphs of a file in Debian's control format, deb822, as apt's lists, dpkg's record
-/// and apt's `.sources` files are: `Name: value` fields, a line that starts with a space or a tab
-/// going on with the one before it, and a blank line between paragraphs. Each field is by its name
-/// in lowercase, as names count in any case, with the lines of a field that goes on joined by a
+/// The paragraphs of a file in Debian's control format, deb822, as apt's lists and its
+/// `.sources` files are: `Name: value` fields, a line that starts with a space or a tab going on
+/// with the one before it, and a blank line between paragraphs. Each field is by its name in
+/// lowercase, as names count in any case, with the lines of a field that goes on joined by a
 /// newline. Lines that start with `#` are comments, which `.sources` files have. It reads bytes,
-/// not characters, as dpkg's record has a few MB.
+/// not characters, which is quicker.
 enum Deb822 {
     /// The file at `path` as text, or nil when it can't be read. Bytes that aren't UTF-8, such as
-    /// a Latin-1 name in another package's paragraph or in a comment, read as U+FFFD, as apt and
-    /// dpkg read past them, rather than losing the whole file.
+    /// a Latin-1 name in a comment, read as U+FFFD, as apt reads past them, rather than losing the
+    /// whole file.
     static func read(_ path: String) -> String? {
         FileManager.default.contents(atPath: path).map { String(decoding: $0, as: UTF8.self) }
     }

@@ -86,10 +86,10 @@ public struct Options: Sendable, Equatable {
     /// one makes the run a test run.
     public var updatesTrust: String?
     /// A folder that stands in for `/etc/apt`, whose sources say whether apt has Reqly's
-    /// repository, and a file for dpkg's record, `/var/lib/dpkg/status`, which says which version
-    /// is installed. Giving either makes the run a test run.
+    /// repository, and one for dpkg's database, which dpkg-query reads with `--admindir` to say
+    /// which version is installed. Giving either makes the run a test run.
     public var aptSourcesStandIn: String?
-    public var dpkgStatusStandIn: String?
+    public var dpkgDatabaseStandIn: String?
     /// Whether Welcome to Reqly counts as seen, in place of your settings: yes keeps it from
     /// showing by itself, and no shows it as the live window first shows, whatever they say.
     public var hasSeenWelcome: Bool?
@@ -200,7 +200,7 @@ public struct Options: Sendable, Equatable {
                 updatesFeed = feed
             case "--updates-trust": updatesTrust = try value()
             case "--apt-sources-stand-in": aptSourcesStandIn = try value()
-            case "--dpkg-status-stand-in": dpkgStatusStandIn = try value()
+            case "--dpkg-database-stand-in": dpkgDatabaseStandIn = try value()
             case "--has-seen-welcome": hasSeenWelcome = try yesOrNo()
             case "--adb-stand-in":
                 // A bare name would be looked up in PATH, which may have a real adb.
@@ -284,7 +284,7 @@ public struct Options: Sendable, Equatable {
     public var isTestRun: Bool {
         proxySettingsStandIn != nil || rootStandIn != nil || secretsStandIn != nil || settingsFile != nil
             || smokeReport != nil || appID != nil || sessionLimit != nil || smokeSession != nil || adbStandIn != nil
-            || updatesTrust != nil || aptSourcesStandIn != nil || dpkgStatusStandIn != nil || smokeCrash != nil
+            || updatesTrust != nil || aptSourcesStandIn != nil || dpkgDatabaseStandIn != nil || smokeCrash != nil
     }
 
     /// Whether capturing points your desktop's proxy at Reqly, or the stand-in's: as
@@ -337,7 +337,7 @@ public struct Options: Sendable, Equatable {
           --adb-stand-in <full path>        --has-seen-welcome yes|no
           --logind-bus <address>            --checks-for-updates yes|no
           --updates-feed <file or address>  --updates-trust <file>
-          --apt-sources-stand-in <folder>   --dpkg-status-stand-in <file>
+          --apt-sources-stand-in <folder>   --dpkg-database-stand-in <folder>
 
         A run with a stand-in, its own settings file, --app-id, --session-limit, --updates-trust
         or a --smoke option is a test run: it runs beside the Reqly that's open, as the only run

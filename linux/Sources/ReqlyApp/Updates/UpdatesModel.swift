@@ -28,9 +28,11 @@ struct UpdatesSetup: Equatable, Sendable {
     var namesFeed: Bool
     /// `--updates-trust`'s certificates, the only ones trusted for the feed.
     var trust: String?
-    /// Where apt's sources are, and dpkg's record, or their stand-ins.
+    /// Where apt's sources are, or their stand-in.
     var sourcesFolder: String
-    var statusFile: String
+    /// How it asks dpkg which version is installed: dpkg-query, of dpkg's own database, or of the
+    /// stand-in for its folder.
+    var dpkgQuery: DpkgQuery
     /// The link that says whether this copy's program has been replaced, which only the
     /// self-check changes.
     var programLink = "/proc/self/exe"
@@ -53,7 +55,7 @@ struct UpdatesSetup: Equatable, Sendable {
         feed = named ?? Self.feed(suite: version.contains("-") ? "beta" : "stable", arch: Self.arch)
         trust = options.updatesTrust
         sourcesFolder = options.aptSourcesStandIn ?? "/etc/apt"
-        statusFile = options.dpkgStatusStandIn ?? "/var/lib/dpkg/status"
+        dpkgQuery = DpkgQuery(database: options.dpkgDatabaseStandIn)
         self.path = path
     }
 
@@ -138,8 +140,8 @@ extension AppModel: UpdateSettings {}
 /// › General allow it, and whenever you choose Check Now or Check for Updates…, and says whether a
 /// newer version is out, and how it gets installed: by the system's updates while apt has Reqly's
 /// repository, or by hand. Once apt has installed a newer version under this copy, it says so
-/// instead, from dpkg's record. Each new version is said once, by a notification after a check of
-/// its own, or in Settings.
+/// instead, as dpkg-query says, which it asks on a thread of its own. Each new version is said
+/// once, by a notification after a check of its own, or in Settings.
 @MainActor
 final class UpdatesModel {
     /// What the latest check found.
@@ -171,12 +173,21 @@ final class UpdatesModel {
     private var running: Task<Void, Never>?
     /// The time, which the self-check may set.
     var now: () -> Date = Date.init
+    /// Writes a note to the log, which the tests may read.
+    var writeLog: (String) -> Void = AppLog.write
     /// Runs after each change.
     var onChange: (@MainActor () -> Void)?
     /// Runs as an automatic check finds a version that hasn't been said, to say it.
     var onNewVersion: (@MainActor (DebianVersion, AptSource) -> Void)?
     /// How many times it fetched the list, for the self-check.
     private(set) var fetches = 0
+    /// How many times it has asked dpkg-query, or found the program still there, and the latest
+    /// of those whose answer it took: one that comes after a later one's, or after Reqly stopped
+    /// checking, changes nothing.
+    private var asked = 0
+    private var taken = 0
+    /// Why dpkg-query gave no answer, each said once in the log.
+    private(set) var queryFailures: Set<DpkgQuery.Failure> = []
 
     init(setup: UpdatesSetup, store: any UpdateSettings) {
         self.setup = setup
@@ -292,7 +303,7 @@ final class UpdatesModel {
             do {
                 try store.changeSettings { $0.lastCheckedForUpdates = nil }
             } catch {
-                AppLog.write("couldn't forget a check for updates saved in the future: \(error.localizedDescription)")
+                writeLog("couldn't forget a check for updates saved in the future: \(error.localizedDescription)")
             }
         }
         let due = UpdateSchedule.due(
@@ -301,13 +312,14 @@ final class UpdatesModel {
     }
 
     /// Stops checking, as Reqly quits: a check under way then ends with nothing saved or said, as
-    /// Reqly's notifications have gone.
+    /// Reqly's notifications have gone, and an answer dpkg-query gives after this changes nothing.
     func stop() {
         waiting?.cancel()
         waiting = nil
         openedAt = nil
         running?.cancel()
         running = nil
+        taken = asked
     }
 
     /// Points this checker at `setup` from now on, with the time from `now`, as it was before any
@@ -332,13 +344,18 @@ final class UpdatesModel {
         await check(automatic: false)
     }
 
+    /// A check, as one: one that starts while another runs, even while it waits for dpkg-query
+    /// before it fetches, waits for that one.
     private func check(automatic: Bool) async {
         if let running {
             await running.value
             return
         }
-        guard setup.refusal == nil, !showInstalled() else { return }
-        let task = Task { [self] in await fetch(automatic: automatic) }
+        guard setup.refusal == nil else { return }
+        let task = Task { [self] in
+            guard !(await showInstalled()), !Task.isCancelled else { return }
+            await fetch(automatic: automatic)
+        }
         running = task
         await task.value
         if running == task {
@@ -347,9 +364,9 @@ final class UpdatesModel {
     }
 
     /// As Settings opens: whether a newer version has been installed since, and whether apt's
-    /// sources have changed.
-    func refresh() {
-        guard setup.refusal == nil, !showInstalled() else { return }
+    /// sources have changed. Settings shows what it finds once it has, as dpkg-query answers.
+    func refresh() async {
+        guard setup.refusal == nil, !(await showInstalled()) else { return }
         let read = AptSources.reqlys(in: setup.sourcesFolder)
         if read != source {
             source = read
@@ -357,17 +374,44 @@ final class UpdatesModel {
         }
     }
 
-    /// Whether a newer version is installed under this copy, as dpkg's record says now, which
-    /// shows in its place while it is. Read each time, as a removal or a downgrade under the same
-    /// copy takes it away again, and checking by itself comes back with it.
-    private func showInstalled() -> Bool {
-        let newer = InstalledVersion.newer(than: setup.running, statusFile: setup.statusFile, link: setup.programLink)
+    /// Whether a newer version is installed under this copy, as dpkg-query says now, which shows
+    /// in its place while it is. Asked each time, as a removal or a downgrade under the same copy
+    /// takes it away again, and checking by itself comes back with it, but only once the link
+    /// says this copy's program was replaced, as it seldom is. dpkg-query runs on a thread of its
+    /// own, so the window goes on meanwhile, and this waits for it. When two ask at once, as
+    /// Settings opening while a check asks, the answer to the later one stands, whichever comes
+    /// first. When dpkg-query isn't there or fails, which says nothing of what's installed, what
+    /// it said before stands, none at first, and the log says why, once. What it said before
+    /// stands too while dpkg is partway through unpacking or removing Reqly, as when it unpacks
+    /// another upgrade: dpkg-query says Reqly is half-installed then, with the version before.
+    private func showInstalled() async -> Bool {
+        asked += 1
+        let number = asked
+        let thisCopy = setup.running
+        var newest: DebianVersion?
+        if InstalledVersion.programWasReplaced(link: setup.programLink) {
+            switch await onOwnThread({ [query = setup.dpkgQuery] in query.run() }) {
+            case .success(.settled(let version)):
+                newest = version
+            case .success(.unsettled):
+                return installed != nil
+            case .failure(let failure):
+                if queryFailures.insert(failure).inserted {
+                    writeLog(
+                        "couldn't ask dpkg-query which Reqly is installed, so what it said before stands: \(failure)")
+                }
+                return installed != nil
+            }
+        }
+        guard number > taken else { return installed != nil }
+        taken = number
+        let newer = newest.flatMap { thisCopy < $0 ? $0 : nil }
         guard newer != installed else { return newer != nil }
         installed = newer
         if let newer {
-            AppLog.write("Reqly \(newer.appVersion) is installed under this copy, which runs \(setup.version)")
+            writeLog("Reqly \(newer.appVersion) is installed under this copy, which runs \(setup.version)")
         } else {
-            AppLog.write("dpkg's record no longer has a newer Reqly than this copy, which runs \(setup.version)")
+            writeLog("dpkg no longer has a newer Reqly installed than this copy, which runs \(setup.version)")
         }
         reschedule()
         onChange?()
@@ -379,11 +423,10 @@ final class UpdatesModel {
         onChange?()
         fetches += 1
         let fetched = await UpdateFetch.fetch(setup.feed, userAgent: "Reqly/\(setup.version)", trust: setup.trust)
-        guard !Task.isCancelled else {
-            AppLog.write("a check for updates ended once Reqly had stopped checking, so it changes nothing")
-            return
-        }
-        if showInstalled() {
+        guard !stoppedMeanwhile else { return }
+        let isInstalled = await showInstalled()
+        guard !stoppedMeanwhile else { return }
+        if isInstalled {
             status = .notChecked
             onChange?()
             return
@@ -394,7 +437,7 @@ final class UpdatesModel {
             do {
                 try store.changeSettings { $0.lastCheckedForUpdates = now() }
             } catch {
-                AppLog.write("couldn't save when Reqly checked for updates: \(error.localizedDescription)")
+                writeLog("couldn't save when Reqly checked for updates: \(error.localizedDescription)")
             }
             let list = String(decoding: data, as: UTF8.self)
             let newest = AptPackages.newest(in: list, includesPrereleases: setup.isPrerelease)
@@ -402,12 +445,12 @@ final class UpdatesModel {
             if let newest, setup.running < newest {
                 available = newest
                 status = .available(newest)
-                AppLog.write("checked for updates: Reqly \(newest.appVersion) is out, and apt's source is \(source)")
+                writeLog("checked for updates: Reqly \(newest.appVersion) is out, and apt's source is \(source)")
                 say(newest, automatic: automatic)
             } else {
                 available = nil
                 status = .upToDate
-                AppLog.write("checked for updates: this is the newest Reqly")
+                writeLog("checked for updates: this is the newest Reqly")
             }
         case .failure(let failure):
             lastFailed = now()
@@ -416,9 +459,17 @@ final class UpdatesModel {
             } else {
                 status = .unreachable
             }
-            AppLog.write("couldn't check for updates: \(failure)")
+            writeLog("couldn't check for updates: \(failure)")
         }
         onChange?()
+    }
+
+    /// Whether Reqly stopped checking while this check waited, for its answer or dpkg-query's, so
+    /// the check changes nothing.
+    private var stoppedMeanwhile: Bool {
+        guard Task.isCancelled else { return false }
+        writeLog("a check for updates ended once Reqly had stopped checking, so it changes nothing")
+        return true
     }
 
     /// Says a version once: a notification after an automatic check, or Settings itself after
@@ -432,7 +483,7 @@ final class UpdatesModel {
         do {
             try store.changeSettings { $0.notifiedUpdate = version.appVersion }
         } catch {
-            AppLog.write("couldn't save that Reqly said \(version.appVersion) is out: \(error.localizedDescription)")
+            writeLog("couldn't save that Reqly said \(version.appVersion) is out: \(error.localizedDescription)")
         }
         if automatic {
             onNewVersion?(version, source)

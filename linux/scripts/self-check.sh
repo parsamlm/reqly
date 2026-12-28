@@ -38,6 +38,9 @@ chmod 700 "$XDG_RUNTIME_DIR"
 # Nothing of a desktop this may run in: its bus, its screens or its settings.
 unset DBUS_SESSION_BUS_ADDRESS DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
 export GSETTINGS_BACKEND=memory GDK_BACKEND=x11
+# dpkg's variables, which point dpkg-query at another database: the updates part puts databases
+# with a newer Reqly in these folders, which the dpkg-query Reqly runs must never read.
+export DPKG_ADMINDIR=$scratch/dpkg-elsewhere DPKG_ROOT=$scratch/dpkg-root
 
 poison=()
 [[ ${REQLY_POISON_FREED_MEMORY:-} != 1 ]] ||
