@@ -43,6 +43,11 @@ elif [[ $# -gt 0 ]]; then
     sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//' >&2
     exit 2
 fi
+# GitHub sets these in every step, as in CI's jobs that run this, and the scripts read them: with
+# GITHUB_ACTIONS, apt-publish.sh build takes releases only from --github, and each script adds
+# what it says to the step's GITHUB_OUTPUT. So the checks run as they do anywhere else, and those
+# that need them set them for the script they run.
+unset GITHUB_ACTIONS GITHUB_OUTPUT
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source=$(cd "$here/../.." && pwd)
 tools=(jq gpg gpg-agent gpgv git apt-ftparchive xz dpkg-deb perl)
