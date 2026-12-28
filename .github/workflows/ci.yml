@@ -19,6 +19,7 @@ on:
       - .github/workflows/windows*.yml
       - .github/workflows/linux-release.yml
       - .github/workflows/linux-apt.yml
+      - .github/workflows/linux-release-workflows.yml
   pull_request:
     paths-ignore:
       - '*.md'
@@ -33,6 +34,7 @@ on:
       - .github/workflows/windows*.yml
       - .github/workflows/linux-release.yml
       - .github/workflows/linux-apt.yml
+      - .github/workflows/linux-release-workflows.yml
 
 # A newer push to a pull request makes an older run's results moot. On main, a run that has
 # started always finishes.
@@ -743,7 +745,9 @@ jobs:
   # a run by hand; release-draft.sh, with the keyring's time against the release before's and the
   # commit the tag names; apt-publish.sh's steps, with the subkey's end, a release that's a draft or
   # the latest, a suite's newest going back, and the deploy, as one commit with no history; and that
-  # both workflows' actions are pinned to their commits. About 40 seconds, after the packages it uses.
+  # both workflows' actions are pinned to their commits, which linux-release-workflows.yml checks
+  # too when only the workflows change, as this workflow leaves them out of its paths. About 40
+  # seconds, after the packages it uses.
   linux-release-scripts:
     name: Linux release scripts on ${{ matrix.system.name }}
     strategy:

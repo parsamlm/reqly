@@ -28,15 +28,24 @@
 # Run it in a throwaway container of a system Reqly supports, as CI does, with jq, gpg, gpg-agent,
 # gpgv, git, apt-utils and xz-utils installed:
 #   linux/scripts/check-release-scripts.sh
+# --workflows checks the workflows alone, the last item, with nothing but bash and grep, in a
+# second, as .github/workflows/linux-release-workflows.yml does when they change, since CI leaves
+# them out of its paths:
+#   linux/scripts/check-release-scripts.sh --workflows
 set -euo pipefail
 
-if [[ $# -gt 0 ]]; then
+workflowsOnly=false
+if [[ $# -eq 1 && $1 == --workflows ]]; then
+    workflowsOnly=true
+elif [[ $# -gt 0 ]]; then
     sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d; s/^# \{0,1\}//' >&2
     exit 2
 fi
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source=$(cd "$here/../.." && pwd)
-for tool in jq gpg gpg-agent gpgv git apt-ftparchive xz dpkg-deb perl; do
+tools=(jq gpg gpg-agent gpgv git apt-ftparchive xz dpkg-deb perl)
+! $workflowsOnly || tools=(grep)
+for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null || { echo "check-release-scripts.sh: there's no $tool here." >&2; exit 1; }
 done
 work=$(mktemp -d "${TMPDIR:-/tmp}/reqly-release-check.XXXXXX")
@@ -101,6 +110,10 @@ images=$(grep -E '^ +container: swift' "$source/.github/workflows/linux-release.
     bad "linux-release.yml's build image isn't swift:6.4.1-noble pinned to its digest: $images"
 ok "the release workflows' actions are pinned to their commits, the build's image to its digest, and no job's" \
     "or workflow's env gives GitHub's token to every step"
+if $workflowsOnly; then
+    echo "check-release-scripts.sh: the release workflows' check passed."
+    exit 0
+fi
 
 # --- Keys ---------------------------------------------------------------------------------------
 
