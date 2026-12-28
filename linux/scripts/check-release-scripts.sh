@@ -24,13 +24,15 @@
 #   nothing, with no gpg-agent running. Then the whole of a release's run, step after step;
 # - and in both workflows, that each action is pinned to its commit, linux-release.yml's build image
 #   to its digest, and that GitHub's token goes to the steps that use it, never through a whole
-#   job's env, though actions/checkout still gets it as its token input's default.
+#   job's env, though actions/checkout still gets it as its token input's default; and that
+#   linux-release-workflows.yml checks them when either, it or this script changes.
 # Run it in a throwaway container of a system Reqly supports, as CI does, with jq, gpg, gpg-agent,
 # gpgv, git, apt-utils and xz-utils installed:
 #   linux/scripts/check-release-scripts.sh
 # --workflows checks the workflows alone, the last item, with nothing but bash and grep, in a
-# second, as .github/workflows/linux-release-workflows.yml does when they change, since CI leaves
-# them out of its paths:
+# second, as .github/workflows/linux-release-workflows.yml does when they or this script change,
+# since CI leaves them out of its paths and runs this without --workflows. The whole run checks
+# that --workflows makes those checks alone:
 #   linux/scripts/check-release-scripts.sh --workflows
 set -euo pipefail
 
@@ -110,9 +112,54 @@ images=$(grep -E '^ +container: swift' "$source/.github/workflows/linux-release.
     bad "linux-release.yml's build image isn't swift:6.4.1-noble pinned to its digest: $images"
 ok "the release workflows' actions are pinned to their commits, the build's image to its digest, and no job's" \
     "or workflow's env gives GitHub's token to every step"
+# linux-release-workflows.yml makes these checks, on a push to main and on a pull request, whenever
+# either workflow, it or this script changes, as CI leaves the workflows out of its paths and runs
+# this without --workflows: a change here that broke --workflows would fail only the next change to
+# a workflow alone.
+small=$source/.github/workflows/linux-release-workflows.yml
+[[ -f $small ]] || bad "There's no $small."
+watched=" " on=false event= paths=false
+while IFS= read -r line; do
+    case $line in
+        'on:') on=true ;;
+        [^\ ]*) on=false ;;
+        '  push:' | '  pull_request:') event=${line//[ :]/} paths=false ;;
+        '  '[^\ ]*) event= paths=false ;;
+        '    paths:') paths=true ;;
+        '    '[^\ ]*) paths=false ;;
+        '      - '*) ! $on || ! $paths || [[ -z $event ]] || watched+="$event:${line#      - } " ;;
+    esac
+done <"$small"
+for event in push pull_request; do
+    for path in .github/workflows/linux-release.yml .github/workflows/linux-apt.yml \
+        .github/workflows/linux-release-workflows.yml linux/scripts/check-release-scripts.sh; do
+        [[ $watched == *" $event:$path "* ]] ||
+            bad "linux-release-workflows.yml doesn't run on a $event that changes $path."
+    done
+done
+ok "linux-release-workflows.yml makes these checks whenever a push to main or a pull request changes either" \
+    "release workflow, it or this script"
 if $workflowsOnly; then
     echo "check-release-scripts.sh: the release workflows' check passed."
     exit 0
+fi
+# --workflows makes the checks above alone, in a second, as linux-release-workflows.yml needs, and
+# stops there. Other arguments get how to run it. Never from a --workflows that went on past its
+# stop, which would start itself again and again.
+if ! $workflowsOnly; then
+    workflowChecks=$passed
+    said=$(bash "$here/check-release-scripts.sh" --workflows 2>&1) || bad "--workflows failed: $said"
+    [[ $(grep -c '^ok: ' <<<"$said") -eq $workflowChecks &&
+        $said == *$'\ncheck-release-scripts.sh: the release workflows\' check passed.' ]] ||
+        bad "--workflows didn't make the workflows' $workflowChecks checks alone, then stop: $said"
+    for wrong in --workflow '--workflows again'; do
+        read -ra words <<<"$wrong"
+        status=0
+        said=$(bash "$here/check-release-scripts.sh" "${words[@]}" 2>&1) || status=$?
+        [[ $status -eq 2 && $said == *'linux/scripts/check-release-scripts.sh --workflows'* ]] ||
+            bad "check-release-scripts.sh $wrong didn't stop with how to run it: $status, $said"
+    done
+    ok "--workflows makes the workflows' checks alone, and stops, and other arguments get how to run it"
 fi
 
 # --- Keys ---------------------------------------------------------------------------------------

@@ -5,6 +5,8 @@ name: Linux release workflows
 # CI's Linux release scripts jobs do: each action pinned to its commit, with its version beside it,
 # the build's image to its digest, and no job's or workflow's env giving GitHub's token to every
 # step (linux/scripts/check-release-scripts.sh --workflows). In a few seconds, with no container.
+# It runs when that script changes too, as CI's jobs run it without --workflows, so a change that
+# broke this check would otherwise fail only the next change to a workflow alone.
 on:
   push:
     branches: [main]
@@ -12,11 +14,13 @@ on:
       - .github/workflows/linux-release.yml
       - .github/workflows/linux-apt.yml
       - .github/workflows/linux-release-workflows.yml
+      - linux/scripts/check-release-scripts.sh
   pull_request:
     paths:
       - .github/workflows/linux-release.yml
       - .github/workflows/linux-apt.yml
       - .github/workflows/linux-release-workflows.yml
+      - linux/scripts/check-release-scripts.sh
 
 permissions:
   contents: read
