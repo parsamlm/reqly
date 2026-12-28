@@ -57,7 +57,9 @@
 # line, so changing only the suite, as to have betas, counts as a change. The source is written
 # before the line that says so, and a postinst that stopped between the two writes the line the
 # next time, when it finds the source exactly as Reqly writes it. With add_repository=no, the
-# package never writes it. postrm keeps it all on remove, and takes out what Reqly wrote on purge.
+# package never writes it. Where the source or the line can't be written, as in a folder that's
+# read-only, postinst says so and goes without them, as on a system without apt, rather than fail
+# the install. postrm keeps it all on remove, and takes out what Reqly wrote on purge.
 # A source exactly as Reqly writes it, but for an Enabled: no line after it, is switched off: by
 # Ubuntu's release upgrader, which switches off every source that isn't Ubuntu's, or by you, with
 # Software & Updates, which writes the same line. So whenever postinst finds the source on, it
@@ -132,10 +134,14 @@ reqlys() {
     return 1
 }
 
+# Writes the source. Where it can't be, as in a folder that's read-only, postinst says so and
+# stops there, so nothing says it added the source: a failed postinst would leave Reqly
+# half-configured, and every later apt run would fail on it.
 writeSource() {
-    written "$suite" >"$source.new"
-    chmod 0644 "$source.new"
-    mv -f "$source.new" "$source"
+    if ! { written "$suite" >"$source.new" && chmod 0644 "$source.new" && mv -f "$source.new" "$source"; }; then
+        echo "reqly: $source can't be written, so Reqly's apt source is left as it was." >&2
+        exit 0
+    fi
 }
 
 # A setting in /etc/default/reqly, a file of name=value lines, read rather than run: the value the
@@ -163,23 +169,24 @@ added() {
 }
 
 # Says Reqly has added the source, which a later package reads. A file with nothing in it, as one
-# left when writing it failed, is written as Reqly writes its own.
+# left when writing it failed, is written as Reqly writes its own. Where it can't be written,
+# postinst says so and stops, as when it can't write the source: a later package that finds the
+# source as Reqly writes it says it then.
 record() {
     if [ -s "$settings" ]; then
-        if [ -n "$(tail -c 1 "$settings")" ]; then
-            echo >>"$settings"
-        fi
-        echo repository_added=yes >>"$settings"
+        { [ -z "$(tail -c 1 "$settings")" ] || echo; echo repository_added=yes; } >>"$settings"
     else
-        mkdir -p /etc/default
-        cat >"$settings" <<EOF
+        mkdir -p /etc/default && cat >"$settings" <<EOF && chmod 0644 "$settings"
 # Written by Reqly's package. repository_added=yes says it has added Reqly's apt source,
 # /etc/apt/sources.list.d/reqly.sources, so it won't add it again if you delete it. To stop it
 # adding the source at all, write add_repository=no here before you install Reqly.
 repository_added=yes
 EOF
-        chmod 0644 "$settings"
-    fi
+    fi || {
+        echo "reqly: $settings can't be written, so a later package may add Reqly's apt source again if" \
+            "you delete it." >&2
+        exit 0
+    }
 }
 
 # The system's release, by the code name /etc/os-release gives, such as noble, read rather than run.

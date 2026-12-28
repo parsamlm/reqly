@@ -53,6 +53,11 @@
 #   interrupted  over a source exactly as Reqly writes it, with no /etc/default/reqly, or an empty
 #                one, as a postinst that stopped between the two leaves them, the package says it
 #                added the source, so once you delete it, the next version doesn't add it again
+#   read-only    where sources.list.d can't be written, as when it's read-only, the package still
+#                installs, and says so, with the key and its note, but no source, nor the line
+#                that says it added one; where /etc/default/reqly can't be written, new or yours,
+#                it writes the source, and says it can't write the line; and once they can be
+#                written, configuring again writes what's missing
 #   settings     with an /etc/default/reqly of your own, the package adds its line, and purge
 #                takes only that line out, also through a link to a file elsewhere, which stays,
 #                and with a blank and a CR after the line
@@ -102,8 +107,8 @@ fail() {
 [[ $# -ge 3 && $2 == --verifier && ($3 == gpgv || $3 == sqv) ]] || usage
 package=$(cd "$1" && pwd) verifier=$3
 shift 3
-all=(opt-out adds upgrade downgrade key-missing key-changed damaged deleted interrupted settings spellings
-    switched-off by-hand arguments)
+all=(opt-out adds upgrade downgrade key-missing key-changed damaged deleted interrupted read-only settings
+    spellings switched-off by-hand arguments)
 cases=("$@")
 ((${#cases[@]})) || cases=("${all[@]}")
 for name in "${cases[@]}"; do
@@ -186,7 +191,14 @@ restoreRelease() {
     cp -a "$work/os-release" /etc/os-release
     releaseWas=
 }
-trap 'restoreList; restoreRelease
+# The file or folder the read-only case has taken write permission from, with its mode before,
+# which it gets back, even when the case stops.
+taken=
+giveBack() {
+    [[ -z $taken ]] || chmod "${taken%% *}" "${taken#* }"
+    taken=
+}
+trap 'restoreList; restoreRelease; giveBack
     rm -rf "$work" "$guard" "$ours" "$byHand" "$byHandSources" "$elsewhere" "$linked" "$keyrings"' EXIT
 cat >"$guard" <<'EOF'
 // check-package-apt.sh's: nothing for apt.reqly.net leaves this computer while it runs.
@@ -753,6 +765,64 @@ interrupted() {
     done
 }
 
+# Runs a command, with write permission taken from a file or folder, as root without the power to
+# write where permissions say no one may, which root has otherwise: so a folder without write
+# permission stands in for one that's read-only, as a container can't mount one.
+asIfReadOnly() {
+    taken="$(stat -c %a "$1") $1"
+    chmod a-w "$1"
+    shift
+    run setpriv --inh-caps=-dac_override --bounding-set=-dac_override -- "$@"
+    giveBack
+}
+readOnly() {
+    local before
+    fresh
+    asIfReadOnly /etc/apt/sources.list.d dpkg -i "$deb"
+    is "$version install ok installed"
+    grep -qxF "reqly: $source can't be written, so Reqly's apt source is left as it was." "$work/said" ||
+        fail "postinst didn't say the source can't be written: $(cat "$work/said")"
+    gone "$source" "where sources.list.d can't be written"
+    gone "$settings" "where sources.list.d can't be written, as postinst didn't add the source"
+    keyIs "$keyring" "postinst copies the key where sources.list.d can't be written"
+    noteIs "$keyring" "postinst notes the key it copied where sources.list.d can't be written"
+    run "$postinst" configure "$version"
+    written beta | holds "$source" "once sources.list.d can be written"
+    reqlySettings | holds "$settings" "once sources.list.d can be written"
+    # /etc/default/reqly that can't be written: a new one, in /etc/default, or one of yours.
+    for before in 'no settings' 'settings of your own'; do
+        rm -f "$source" "$settings"
+        if [[ $before == 'no settings' ]]; then
+            asIfReadOnly /etc/default "$postinst" configure "$version"
+            gone "$settings" "where /etc/default can't be written"
+        else
+            install -m 0644 /dev/null "$settings"
+            echo '# Mine.' >"$settings"
+            asIfReadOnly "$settings" "$postinst" configure "$version"
+            holds "$settings" "where yours can't be written" <<<'# Mine.'
+        fi
+        grep -qF "reqly: $settings can't be written, so a later package may add Reqly's apt source again" \
+            "$work/said" || fail "postinst didn't say $settings can't be written, with $before: $(cat "$work/said")"
+        written beta | holds "$source" "where $settings can't be written, with $before"
+        is "$version install ok installed"
+        # Once it can be, the source as Reqly writes it is Reqly's, so postinst says it added it.
+        run "$postinst" configure "$version"
+        written beta | holds "$source" "once $settings can be written, with $before"
+        if [[ $before == 'no settings' ]]; then
+            reqlySettings | holds "$settings" "once /etc/default can be written"
+        else
+            printf '# Mine.\nrepository_added=yes\n' | holds "$settings" "once yours can be written"
+        fi
+    done
+    run apt-get purge -y reqly
+    gone "$source" "after purge"
+    gone "$installed" "after purge"
+    gone /var/lib/reqly "after purge"
+    holds "$settings" "purge takes only its line out" <<<'# Mine.'
+    rm "$settings"
+    leftovers
+}
+
 settingsOfYourOwn() {
     fresh
     # Without its last line's newline.
@@ -1125,6 +1195,7 @@ for name in "${cases[@]}"; do
         damaged) damaged ;;
         deleted) deleted ;;
         interrupted) interrupted ;;
+        read-only) readOnly ;;
         settings) settingsOfYourOwn ;;
         spellings) spellings ;;
         switched-off) switchedOff ;;
