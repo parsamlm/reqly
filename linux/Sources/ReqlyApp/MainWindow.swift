@@ -1415,6 +1415,17 @@ final class MainWindow {
             self?.keepFocusAfterDialog()
         }
         adw_dialog_present(cast(about), window)
+        // libadwaita gives each link's row its link as a tooltip, which for this one would show
+        // the name Reqly's own handler knows it by. The row is on the Details page, among About's
+        // widgets once About shows.
+        if let pages = firstWidget(under: about, of: adw_navigation_view_get_type()),
+            let details = adw_navigation_view_find_page(cast(pages), "details"),
+            let row = firstWidget(
+                under: cast(details), of: adw_preferences_row_get_type(),
+                where: { string(adw_preferences_row_get_title(cast($0))) == "Open-Source Licenses" })
+        {
+            gtk_widget_set_tooltip_text(row, nil)
+        }
     }
 
     /// Open-Source Licenses, over About, made anew each time, as About is.

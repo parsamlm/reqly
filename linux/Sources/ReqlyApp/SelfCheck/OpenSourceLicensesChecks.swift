@@ -4,19 +4,19 @@ import GtkBinding
 import LinuxDesktop
 
 extension SelfCheck {
-    /// Open-Source Licenses, over About, which shows: Return on its row in About's Details opens
-    /// it, and About's Legal page links to it and names that row. It reads the list the program
-    /// should, the package's for the installed program and the checkout's for one run from the
-    /// build folder, which is the checkout's copy wherever the self-check has one. It has a row
-    /// for each package of the list, with its version and license, in order, and From your system,
-    /// with a row for each library and its license, each title as it is, not markup. Each package's
-    /// row has an arrow, and opens its page, whose text is its notices in full, each title in bold,
-    /// which you can't change, and which has the keyboard's focus, with the caret at its start. Its
-    /// link's words line up with the line above, and it opens as Reqly's others do. From libadwaita
-    /// 1.9, its search finds a package, which the keyboard opens; before, it has none, and the list
-    /// has the focus as it opens. From the keyboard, Escape goes back to the package's row, then
-    /// closes it, About's row having the focus again, and so does Ctrl+W. Screen readers hear each
-    /// row, and a page's text. Notes how long each page took to show.
+    /// Open-Source Licenses, over About, which shows: Return on its row in About's Details, which
+    /// has no tooltip, opens it, and About's Legal page links to it and names that row. It reads the
+    /// list the program should, the package's for the installed program and the checkout's for one
+    /// run from the build folder, which is the checkout's copy wherever the self-check has one. It
+    /// has a row for each package of the list, with its version and license, in order, and From
+    /// your system, with a row for each library and its license, each title as it is, not markup.
+    /// Each package's row has an arrow, and opens its page, whose text is its notices in full, each
+    /// title in bold, which you can't change, and which has the keyboard's focus, with the caret at
+    /// its start. Its link's words line up with the line above, and it opens as Reqly's others do.
+    /// From libadwaita 1.9, its search finds a package, which the keyboard opens; before, it has
+    /// none, and the list has the focus as it opens. From the keyboard, Escape goes back to the
+    /// package's row, then closes it, About's row having the focus again, and so does Ctrl+W.
+    /// Screen readers hear each row, and a page's text. Notes how long each page took to show.
     func checkOpenSourceLicenses(in window: MainWindow, about: Widget) async throws {
         let program = ProxyGuard.currentExecutable
         let installed = program.hasPrefix(Icons.installedFolder)
@@ -38,16 +38,16 @@ extension SelfCheck {
         }.first { $0.contains("href=\"\(OpenSourceLicenses.link)\"") }
         try require(legal?.contains("in Details") == true, "About's Legal page doesn't say where the licenses are")
 
-        // Return on About's row, in Details.
+        // Return on About's row, in Details, which has no tooltip: libadwaita's would be its link.
         let navigation = try present(
             allWidgets(under: about).first { typeName(raw($0)) == "AdwNavigationView" }, "About has no pages")
         adw_navigation_view_push_by_tag(cast(navigation), "details")
         let row = try present(
             allWidgets(under: about).first { widget in
-                g_type_check_instance_is_a(cast(widget), gtk_list_box_row_get_type()) != 0
-                    && (string(gtk_widget_get_tooltip_text(widget)) == OpenSourceLicenses.link
-                        || linkOf(widget) == OpenSourceLicenses.link)
+                g_type_check_instance_is_a(cast(widget), adw_preferences_row_get_type()) != 0
+                    && string(adw_preferences_row_get_title(cast(widget))) == "Open-Source Licenses"
             }, "About's Details have no Open-Source Licenses")
+        try requireNoTooltip(row)
         try await until("About's Details to show") { gtk_widget_get_mapped(row) != 0 }
         await settle()
         gtk_widget_grab_focus(row)
@@ -199,6 +199,7 @@ extension SelfCheck {
         try require(
             gtk_root_get_focus(cast(window.window)) == row,
             "Ctrl+W closes Open-Source Licenses without the focus on About's row")
+        try requireNoTooltip(row)
         note(
             "Return opens it and a package's page, \(found), Escape goes back to its row, then closes it, as "
                 + "Ctrl+W does, About's row with the focus")
@@ -334,12 +335,13 @@ extension SelfCheck {
         )
     }
 
-    /// The link a row of libadwaita's About opens, if it has one: libadwaita 1.9's link rows have it.
-    private func linkOf(_ widget: Widget) -> String? {
-        let type = UnsafeMutableRawPointer(widget).assumingMemoryBound(to: GTypeInstance.self).pointee.g_class
-        let objectClass = UnsafeMutableRawPointer(type)?.assumingMemoryBound(to: GObjectClass.self)
-        guard g_object_class_find_property(objectClass, "uri") != nil else { return nil }
-        return stringProperty(raw(widget), "uri")
+    /// Fails if About's Open-Source Licenses row has a tooltip, which libadwaita gives a link's row:
+    /// its link, which for this row is the name Reqly's own handler knows it by.
+    private func requireNoTooltip(_ row: Widget) throws {
+        let tooltip = string(gtk_widget_get_tooltip_text(row))
+        try require(
+            tooltip == nil && gtk_widget_get_has_tooltip(row) == 0,
+            "About's Open-Source Licenses has a tooltip, “\(tooltip ?? "")”")
     }
 }
 
