@@ -697,7 +697,8 @@ jobs:
           runuser -u tester -- linux/scripts/self-check.sh /usr/lib/reqly/reqly --smoke-parts updates
 
       # About, with Open-Source Licenses, which must show every entry of the list the package
-      # installed, /usr/share/reqly/acknowledgements.json, and From your system. About 10 seconds.
+      # installed, /usr/share/reqly/acknowledgements.json, and From your system. About 13 seconds,
+      # and 20 on Ubuntu 26.04, whose libadwaita 1.9 gives the licenses their search.
       - name: Run the self-check's about part
         run: runuser -u tester -- linux/scripts/self-check.sh /usr/lib/reqly/reqly --smoke-parts about
 
