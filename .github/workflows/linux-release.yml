@@ -310,8 +310,11 @@ jobs:
 
   # Only for a tag, once every check has passed: linux/scripts/release-draft.sh holds the keyring
   # the packages carry to the last Linux release's, as linux-apt.yml would once it's published,
-  # writes SHA256SUMS, checks the tag still names this run's commit, and drafts the release, with
-  # GitHub's own token, which only its step gets, never as the latest release.
+  # writes SHA256SUMS, checks the tag still names this run's commit, and drafts the release, never
+  # as the latest release. GitHub's token here can write the repository's releases. Only the draft
+  # step's env gives it to a command, gh, but the checkout gets it too, as its token input's
+  # default, though persist-credentials: false leaves none of it in the folder. So what keeps it
+  # from other code is that each action here is pinned to its commit.
   draft:
     name: Draft the release
     needs: [version, build, check]

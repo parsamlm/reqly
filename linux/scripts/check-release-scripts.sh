@@ -23,7 +23,8 @@
 #   deploy key's file and GitHub's host key; that no secret is printed; and that clean leaves
 #   nothing, with no gpg-agent running. Then the whole of a release's run, step after step;
 # - and in both workflows, that each action is pinned to its commit, linux-release.yml's build image
-#   to its digest, and that GitHub's token goes to the steps that use it, never to a whole job.
+#   to its digest, and that GitHub's token goes to the steps that use it, never through a whole
+#   job's env, though actions/checkout still gets it as its token input's default.
 # Run it in a throwaway container of a system Reqly supports, as CI does, with jq, gpg, gpg-agent,
 # gpgv, git, apt-utils and xz-utils installed:
 #   linux/scripts/check-release-scripts.sh
@@ -80,7 +81,8 @@ passes() {
 
 # What linux-release.yml's build makes is what linux-apt.yml signs, once GitHub's attestation says
 # that workflow built it, so neither runs an action by a tag that can be moved, nor the build in an
-# image by its tag, and no action gets GitHub's token through a job's env.
+# image by its tag, and no step gets GitHub's token through a job's or the workflow's env. The
+# checkout gets it anyway, as its token input's default, so the pins are what keep it safe there.
 for workflow in linux-release linux-apt; do
     file=$source/.github/workflows/$workflow.yml
     [[ -f $file ]] || bad "There's no $file."
@@ -97,8 +99,8 @@ done
 images=$(grep -E '^ +container: swift' "$source/.github/workflows/linux-release.yml")
 [[ $images =~ ^\ +container:\ swift:6\.4\.1-noble@sha256:[0-9a-f]{64}$ ]] ||
     bad "linux-release.yml's build image isn't swift:6.4.1-noble pinned to its digest: $images"
-ok "the release workflows' actions are pinned to their commits, the build's image to its digest, and GitHub's" \
-    "token goes only to steps"
+ok "the release workflows' actions are pinned to their commits, the build's image to its digest, and no job's" \
+    "or workflow's env gives GitHub's token to every step"
 
 # --- Keys ---------------------------------------------------------------------------------------
 
