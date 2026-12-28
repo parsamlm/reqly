@@ -71,8 +71,15 @@ extension RulePlan.LocalAnswer {
     /// Works out the answer, and what the rule did, and hands both to `done` on `loop`. Map
     /// Local reads its file away from the event loop, which mustn't wait on the disk.
     func reply(on loop: any EventLoop, _ done: @escaping @Sendable (LocalReply, AppliedRule) -> Void) {
+        if let (rule, status) = ruleStatus, let refused = RuleActions.refusing(status, of: rule) {
+            done(
+                .respond(status: 500, contentType: "text/plain; charset=utf-8", body: Data((refused.note + "\n").utf8)),
+                refused.applied)
+            return
+        }
         switch self {
         case .block(let rule, .status(let code)):
+            // A 205 goes without it, as a 205 Reqly gives has no content.
             let note = "Reqly blocked this request with the rule “\(rule.name)”.\n"
             done(
                 .respond(status: code, contentType: "text/plain; charset=utf-8", body: Data(note.utf8)),
@@ -101,6 +108,15 @@ extension RulePlan.LocalAnswer {
                     }
                 }
             }
+        }
+    }
+
+    /// The rule, and the status it answers with, if it answers with one.
+    private var ruleStatus: (Rule, Int)? {
+        switch self {
+        case .block(let rule, .status(let code)): (rule, code)
+        case .block(_, .closeConnection): nil
+        case .mapLocal(let rule, let local): (rule, local.status)
         }
     }
 }
@@ -186,6 +202,8 @@ enum RuleActions {
         for (rule, rewrite) in rewrites {
             switch rewrite {
             case .setStatus(let code):
+                // The response keeps its own status, as for a change a rule can't make: see `isFinal(_:)`.
+                guard isFinal(code) else { continue }
                 head.status = HTTPResponseStatus(statusCode: code)
                 done.append((rule, "Set the status to \(code)"))
             case .setHeader(.response, let name, let value):
@@ -200,6 +218,27 @@ enum RuleActions {
             }
         }
         return grouped(done)
+    }
+
+    /// Whether `status` can end a response. A 1xx can't: it's an interim response, which the final one follows, so
+    /// an app given one waits for a response that never comes, or, for 101, a switch to another protocol, which only
+    /// the server makes. The rule editors take 200 to 599, but older versions of Reqly took 100 and up, so a saved
+    /// rule may still have a 1xx.
+    static func isFinal(_ status: Int) -> Bool {
+        status >= 200
+    }
+
+    /// What Reqly answers with instead, and what it says the rule did, when a Block or Map Local rule's status
+    /// can't end a response: a 500 with a note that says why, as for a Map Local file Reqly can't read, so the
+    /// server still never sees the request. `nil` when the status can end a response.
+    static func refusing(_ status: Int, of rule: Rule) -> (note: String, applied: AppliedRule)? {
+        guard !isFinal(status) else { return nil }
+        let kind = rule.kind == .block ? "Block" : "Map Local"
+        let note = "Reqly couldn't answer with \(status) for the \(kind) rule “\(rule.name)”"
+        return (
+            note + ", as a status below 200 can't end a response.",
+            AppliedRule(name: rule.name, kind: rule.kind, detail: "Couldn't answer with \(status).")
+        )
     }
 
     /// Replaces text in a body. It works on bytes, so it finds text in any body, as long as the
@@ -243,7 +282,7 @@ enum RuleActions {
 
     /// Reqly sets these from the body as a message goes on, or keeps the server's for a response
     /// to HEAD or a 304, so the paused editors leave them out. Keep this the same as
-    /// `PausedEdit.framingHeaders` and the Mac's `PausedDraft.framingHeaders`.
+    /// `PausedEdit.framingHeaders`, which the paused editors of all three apps use.
     static let framingHeaders: Set<String> = ["content-length", "transfer-encoding"]
 
     /// The headers without Content-Length and Transfer-Encoding.
@@ -275,8 +314,8 @@ enum RuleActions {
     }
 
     /// A held response with no body, such as one to HEAD or a 304, keeps its Content-Encoding, as
-    /// there's nothing to unpack. This holds that Content-Encoding and the body the response was
-    /// held with.
+    /// there's nothing to unpack, and so does one with a body Reqly can't unpack, such as zstd. This
+    /// holds that Content-Encoding and the body the response was held with.
     struct KeptEncoding: Sendable {
         let encoding: [String]
         let body: Data

@@ -188,8 +188,13 @@ final class RuleEditor {
         g_object_unref(raw(list))
     }
 
+    /// The numbers a status row takes. A rule takes 200 to 599, which its problem asks for, but an older
+    /// Reqly took any from 100, so a rule it saved may have a 1xx. From 100, the row shows that status as
+    /// the rule has it, rather than 200, which it would show while the rule kept the 1xx.
+    nonisolated static let statuses = 100.0...599.0
+
     private static func statusRow(_ title: String = "Status") -> Widget {
-        let row = spinRow(100, 599, step: 1)
+        let row = spinRow(statuses.lowerBound, statuses.upperBound, step: 1)
         adw_preferences_row_set_title(cast(row), title)
         adw_spin_row_set_numeric(cast(row), 1)
         nameNumberField(of: row)

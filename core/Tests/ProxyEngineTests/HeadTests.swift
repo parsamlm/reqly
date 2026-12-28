@@ -919,6 +919,42 @@ import Testing
         }
     }
 
+    @Test(arguments: [200, 204, 304, 403])
+    func blocksATunnelWithTheHeadAloneWhenItsStatusHasNoBodyOrOpensTheTunnel(_ code: Int) async throws {
+        try await withHarness { harness in
+            let origin = "127.0.0.1:\(harness.origin.port)"
+            harness.proxy.setRules(
+                rules(Rule(name: "Quiet", match: RequestMatch(host: "127.0.0.1"), action: .block(.status(code)))))
+            let reply = try await withRawConnection(port: harness.proxyPort) { app in
+                try await app.send("CONNECT \(origin) HTTP/1.1\r\nHost: \(origin)\r\n\r\n")
+                return try await app.readToEnd()
+            }
+            let note = "Reqly blocked this connection with the rule “Quiet”.\n"
+            let reason = HTTPResponseStatus(statusCode: code).reasonPhrase
+            let recorded = try await recordedResponses(harness.log, count: 1)
+            switch code {
+            case 200, 204:
+                // A 2xx answer to CONNECT opens the tunnel, so it has no content, and no length either (RFC 9110,
+                // section 9.3.6), and the connection closes after it, as a server's would.
+                #expect(reply == "HTTP/1.1 \(code) \(reason)\r\n\r\n")
+                #expect(recorded.first?.head.headers.isEmpty == true)
+            case 304:
+                #expect(reply.hasPrefix("HTTP/1.1 304 Not Modified\r\n"))
+                #expect(reply.hasSuffix("\r\n\r\n"))
+                #expect(reply.components(separatedBy: "\r\n\r\n").count == 2)
+                #expect(!reply.lowercased().contains("content-length"))
+                #expect(recorded.first?.head.headers["Content-Length"] == nil)
+            default:
+                #expect(reply.hasPrefix("HTTP/1.1 403 Forbidden\r\n"))
+                #expect(reply.contains("Content-Length: \(note.utf8.count)\r\n"))
+                #expect(reply.hasSuffix("\r\n\r\n" + note))
+            }
+            // The exchange shows what the app got.
+            #expect(recorded.map(\.head.status) == [code])
+            #expect(recorded.map(\.body) == [code == 403 ? Data(note.utf8) : Data()])
+        }
+    }
+
     /// The ways Reqly gives an app on HTTP/2 a response without a body, other than a server's to HEAD.
     enum NoBodyOverHTTP2: String, CaseIterable, Sendable {
         /// A 502 to HEAD, for a server Reqly can't reach.
@@ -1203,6 +1239,90 @@ import Testing
             let lengths = ["\(note.utf8.count)", "\(note.utf8.count)", "6", "6"]
             #expect(recorded.map { $0.head.headers["Content-Length"] } == lengths)
             #expect(recorded.map(\.body) == [Data(), Data(note.utf8), Data(), Data("teapot".utf8)])
+        }
+    }
+
+    /// How the response to a request Reqly sends goes on.
+    enum OwnResponse: String, CaseIterable, Sendable {
+        /// As it comes.
+        case passedOn
+        /// Held whole, for a rule that changes its body too.
+        case held
+        /// Held whole at a breakpoint, where it goes on as it was.
+        case paused
+    }
+
+    @Test(arguments: OwnResponse.allCases)
+    func recordsNoBodyAfterAStatusARuleGivesThatHasNoneToARequestReqlySends(_ way: OwnResponse) async throws {
+        // A 304 may say how the body a GET gets is sent (RFC 9112, section 6.1).
+        let chunked = try await CannedOriginServer.start { _, _ in
+            ("HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n\r\n", false)
+        }
+        defer { Task { await chunked.stop() } }
+        try await withHarness { harness in
+            func status(_ code: Int) -> RuleAction {
+                .rewrite([.setStatus(code)] + (way == .held ? [.replaceBody(.response, find: "zz", replace: "z")] : []))
+            }
+            var list = [
+                Rule(name: "Empty", match: RequestMatch(path: "/hello"), action: status(204)),
+                Rule(name: "Same", match: RequestMatch(path: "/version"), action: status(304)),
+                Rule(name: "Fresh", match: RequestMatch(path: "/gzipped"), action: status(200)),
+                Rule(name: "Empty with trailers", match: RequestMatch(path: "/trailers"), action: status(204)),
+                Rule(name: "Fresh and chunked", match: RequestMatch(path: "/chunked-304"), action: status(200)),
+            ]
+            if way == .paused {
+                list.append(Rule(name: "Hold", match: RequestMatch(), action: .breakpoint(.response)))
+            }
+            harness.proxy.setRules(RuleSet(rules: list, kindsOn: Set(list.map(\.kind))))
+            let requests: [(origin: String, path: String, headers: Headers)] = [
+                (harness.originURL, "/hello", [:]), (harness.originURL, "/version", [:]),
+                (harness.originURL, "/gzipped", ["If-None-Match": "\"hello\""]), (harness.originURL, "/trailers", [:]),
+                ("http://127.0.0.1:\(chunked.port)", "/chunked-304", [:]),
+            ]
+            var recorded: [(head: ResponseHead, body: Data)] = []
+            for request in requests {
+                let url = try #require(URL(string: "\(request.origin)\(request.path)"))
+                let ids = harness.proxy.send(OutgoingRequest(method: "GET", url: url, headers: request.headers))
+                if way == .paused {
+                    let events = try await harness.log.wait { $0.contains { $0.paused?.0 == ids.exchange } }
+                    let message = try #require(events.compactMap(\.paused).first { $0.0 == ids.exchange }?.1)
+                    harness.proxy.decide(ids.exchange, .resume(message))
+                }
+                recorded = try await recordedResponses(harness.log, count: recorded.count + 1)
+            }
+            // The server's body doesn't go with a 204 or a 304, as on the way to an app.
+            #expect(recorded.map(\.head.status) == [204, 304, 200, 204, 200])
+            #expect(recorded.map(\.body) == [Data(), Data(), Data(), Data(), Data()])
+            // A 204 never has a length. A 304 keeps the one its body had. A 304 that goes on as a 200 has no
+            // body either, and the server's length and encoding are for the body a GET would get, so it has the
+            // empty body Reqly has.
+            #expect(recorded.map { $0.head.headers["Content-Length"] } == [nil, "8", "0", nil, "0"])
+            #expect(recorded.map { $0.head.headers["Transfer-Encoding"] } == [nil, nil, nil, nil, nil])
+            #expect(recorded[2].head.headers["Content-Encoding"] == nil)
+            // Trailers come after a body, which a 204 doesn't have.
+            #expect(harness.log.events.compactMap(\.responseTrailers).isEmpty)
+            #expect(harness.log.events.compactMap(\.failure).isEmpty)
+        }
+    }
+
+    @Test func endsARequestReqlySendsAtTheHeadOfAResponseARuleGivesAStatusThatHasNoBody() async throws {
+        // The server's body, which the exchange records none of, may be long, or never end, as a download or a
+        // stream of events does. The exchange ends with the head, and Reqly lets go of the server, as on the way
+        // to an app.
+        try await withHarness { harness in
+            harness.proxy.setRules(
+                rules(Rule(name: "Empty", match: RequestMatch(path: "/endless"), action: .rewrite([.setStatus(204)]))))
+            let id = UUID().uuidString
+            let url = try #require(URL(string: "\(harness.originURL)/endless?id=\(id)&every=20&piece=1000"))
+            let ids = harness.proxy.send(OutgoingRequest(method: "GET", url: url))
+            let events = try await harness.log.wait {
+                $0.contains { if case .connectionClosed(ids.connection, _) = $0 { true } else { false } }
+            }
+            #expect(events.compactMap(\.responseHead).map(\.status) == [204])
+            #expect(events.contains { $0.isResponseEnd })
+            #expect(events.compactMap(\.responseData).isEmpty)
+            #expect(events.compactMap(\.failure).isEmpty)
+            try await waitUntil { endlessResponsesClosed.withLock { $0[id] } != nil }
         }
     }
 }

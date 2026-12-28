@@ -298,6 +298,8 @@ struct DecryptingHarness {
     let origin: SecureOriginServer
     let reqlyRoot: RootIdentity
     let log: EventLog
+    /// The proxy's one event loop, when it has one, for a test to hold up.
+    var proxyLoop: (any EventLoop)?
 
     /// What the app speaks inside the tunnel: HTTP/1.1, HTTP/2, or bytes of its own over TLS.
     enum Inside { case http1, http2, bytes }
@@ -349,7 +351,9 @@ struct DecryptingHarness {
         return multiplexer
     }
 
-    private func openTunnel(
+    /// Opens a tunnel as `withSecureConnection` does: the app's connection, and the multiplexer for its streams on
+    /// HTTP/2.
+    func openTunnel(
         inside: Inside,
         trusting root: RootIdentity,
         to target: String?,
@@ -421,8 +425,8 @@ func withDecryptingHarness(
     do {
         try await body(
             DecryptingHarness(
-                proxy: proxy, authority: authority, proxyPort: proxyPort, origin: origin, reqlyRoot: reqlyRoot, log: log
-            ))
+                proxy: proxy, authority: authority, proxyPort: proxyPort, origin: origin, reqlyRoot: reqlyRoot,
+                log: log, proxyLoop: oneLoop?.next()))
     } catch {
         await proxy.stop()
         await origin.stop()

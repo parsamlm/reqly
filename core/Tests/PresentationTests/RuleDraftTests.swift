@@ -54,14 +54,24 @@ import Testing
         var local = RuleDraft(kind: .mapLocal, from: nil)
         #expect(local.problem == "Choose a file to answer with.")
         local.file = "C:\\Responses\\forecast.json"
-        local.status = 99
-        #expect(local.problem == "Enter a status from 100 to 599.")
-        local.status = 200
-        #expect(local.problem == nil)
+        // A 1xx can't end a response, and 600 and up aren't statuses.
+        for status in [99, 100, 101, 199, 600] {
+            local.status = status
+            #expect(local.problem == "Enter a status from 200 to 599.")
+        }
+        for status in [200, 599] {
+            local.status = status
+            #expect(local.problem == nil)
+        }
 
         var block = RuleDraft(kind: .block, from: nil)
-        block.blockStatus = 700
-        #expect(block.problem == "Enter a status from 100 to 599.")
+        for status in [100, 199, 700] {
+            block.blockStatus = status
+            #expect(block.problem == "Enter a status from 200 to 599.")
+        }
+        block.blockStatus = 204
+        #expect(block.problem == nil)
+        block.blockStatus = 101
         block.closesConnection = true
         #expect(block.problem == nil)
 
@@ -88,8 +98,16 @@ import Testing
         rewrite.changes.append(change)
         #expect(rewrite.problem == "Enter the query parameter's name.")
         rewrite.changes[1].change = .setStatus
-        rewrite.changes[1].status = 42
-        #expect(rewrite.problem == "Enter a status from 100 to 599.")
+        for status in [42, 100, 103, 199] {
+            rewrite.changes[1].status = status
+            #expect(rewrite.problem == "Enter a status from 200 to 599.")
+        }
+        rewrite.changes[1].status = 200
+        #expect(rewrite.problem == nil)
+        // A rule an older Reqly saved with a 1xx opens as it was, with the problem to fix before it's saved again.
+        let older = Rule(name: "Early", match: RequestMatch(), action: .rewrite([.setStatus(103)]))
+        #expect(RuleDraft(rule: older).problem == "Enter a status from 200 to 599.")
+        #expect(RuleDraft(rule: older).rule == nil)
 
         var script = RuleDraft(kind: .script, from: nil)
         script.code = "// Nothing to run yet."

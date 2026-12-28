@@ -122,7 +122,9 @@ final class SentExchange {
     /// The request as it went to the server, kept for scripts' `onResponse`.
     private var scriptRequest: ScriptRequest?
     /// The request went to the server as HEAD, so its response has no body.
-    private var askedForHead = false
+    private(set) var askedForHead = false
+    /// The status the server's response came with, before the rules had their say. None for an answer Reqly makes.
+    var serverStatus: UInt?
 
     init(
         exchange: ExchangeID, connection: ConnectionID, engine: EngineContext, loop: any EventLoop, plan: RulePlan,
@@ -332,13 +334,17 @@ final class SentExchange {
         var body = body
         // The server may compress the body anyway. Unpacked, its text can be changed, and its length
         // is the unpacked one. A response with no body, to HEAD or a 304, has nothing to unpack, so
-        // it keeps the encoding its length is for.
+        // it keeps the encoding its length is for, and so does a body Reqly can't unpack, such as zstd.
         let code = head.status.code
-        let hasNoBody = askedForHead || (100..<200).contains(code) || code == 204 || code == 304
-        let kept = hasNoBody ? RuleActions.KeptEncoding(head, body: body) : nil
-        if !hasNoBody, let encoding = head.headers.first(name: "Content-Encoding"),
-            encoding.lowercased() != "identity", let unpacked = BodyDecoder.decode(body, contentEncoding: encoding)
-        {
+        let hasNoBody =
+            askedForHead || (100..<200).contains(code) || code == 204 || code == 304
+            || ClientConnectionHandler.resetsContent(code, serverStatus: serverStatus)
+        let encoding = head.headers.first(name: "Content-Encoding").flatMap {
+            hasNoBody || $0.lowercased() == "identity" ? nil : $0
+        }
+        let unpacked = encoding.flatMap { BodyDecoder.decode(body, contentEncoding: $0) }
+        let kept = hasNoBody || (encoding != nil && unpacked == nil) ? RuleActions.KeptEncoding(head, body: body) : nil
+        if let unpacked {
             body = unpacked
             head.headers.remove(name: "Content-Encoding")
             if head.headers.contains(name: "Content-Length") {
@@ -405,13 +411,15 @@ final class SentExchange {
 
     /// Records a whole response, framed for its body as it is now. A response to HEAD or a 304 has
     /// no body, so it keeps the server's Content-Length, and the Content-Encoding `kept` names until
-    /// it goes on with a body.
+    /// it goes on with a body. A body Reqly couldn't unpack keeps the encoding `kept` names while it's
+    /// the server's. A 205 Reqly gives has a length of 0, and no body, nor an encoding `kept` names.
     private func deliver(_ head: HTTPResponseHead, body: Data, kept: RuleActions.KeptEncoding? = nil) {
         guard !isFinished else { return }
         var head = head
         let code = head.status.code
         let hasNoLength = (100..<200).contains(code) || code == 204
-        let hasBody = !askedForHead && !hasNoLength && code != 304
+        let resets = ClientConnectionHandler.resetsContent(code, serverStatus: serverStatus)
+        let hasBody = !askedForHead && !hasNoLength && code != 304 && !resets
         head.headers.remove(name: "Transfer-Encoding")
         if hasBody {
             kept?.remove(from: &head.headers, goingWith: body)
@@ -419,12 +427,20 @@ final class SentExchange {
         if hasNoLength {
             // A 1xx or a 204 never has a length.
             head.headers.remove(name: "Content-Length")
+        } else if resets {
+            // A 205 Reqly gives has no content, to HEAD too, whatever body it was given, as on the way to an app.
+            head.headers.replaceOrAdd(name: "Content-Length", value: "0")
+            kept?.remove(from: &head.headers, goingWith: Data())
         } else if hasBody {
             head.headers.replaceOrAdd(name: "Content-Length", value: String(body.count))
         }
         engine.emit(.responseHead(exchange, ResponseHead(head), at: Date()))
         if hasBody, !body.isEmpty {
             engine.emit(.responseBody(exchange, body))
+        }
+        if !hasBody {
+            // Trailers come after a body, which the response doesn't have.
+            trailers = nil
         }
         finish()
     }
@@ -503,13 +519,52 @@ final class SentRequestHandler: ChannelInboundHandler {
         case .head(var head):
             // An interim response such as 100 Continue: the real one comes next.
             guard head.status.code >= 200 || head.status == .switchingProtocols else { return }
+            let serverSendsBody = !sent.askedForHead && ClientConnectionHandler.statusHasBody(head.status.code)
+            sent.serverStatus = head.status.code
+            let serverEncoding = RuleActions.KeptEncoding(head, body: Data())
             for applied in RuleActions.rewrite(&head, with: sent.plan.responseRewrites) {
                 sent.engine.emit(.ruleApplied(sent.exchange, applied))
             }
             if sent.plan.holdsResponse, head.status != .switchingProtocols {
                 held = (head, Data())
-            } else {
-                sent.engine.emit(.responseHead(sent.exchange, ResponseHead(head), at: Date()))
+                return
+            }
+            let code = head.status.code
+            // The response has a body: the request didn't go as HEAD, and the status the rules leave it with allows
+            // one.
+            var hasBody = true
+            if head.status != .switchingProtocols {
+                // As on the way to an app: a rule may give the response a status that has no body, such as 204
+                // or 304, or a 205, which has none when Reqly gives it, or give a 304 or a 204 a status that has one.
+                let resets = ClientConnectionHandler.resetsContent(code, serverStatus: sent.serverStatus)
+                hasBody = !sent.askedForHead && ClientConnectionHandler.statusHasBody(code) && !resets
+                if code == 204 {
+                    // A 204 never has a length, whether the server gave it or a rule did. A 1xx never gets here:
+                    // a server's interim response is left out, above, as a rule's 1xx is, and a 101 switches
+                    // protocols.
+                    head.headers.remove(name: "Content-Length")
+                    head.headers.remove(name: "Transfer-Encoding")
+                } else if resets {
+                    head.headers.remove(name: "Transfer-Encoding")
+                    head.headers.replaceOrAdd(name: "Content-Length", value: "0")
+                    serverEncoding?.remove(from: &head.headers, goingWith: Data())
+                } else if hasBody, !serverSendsBody {
+                    // The server's length and encoding are for a body that doesn't come, so the exchange has the
+                    // empty one Reqly has.
+                    head.headers.remove(name: "Transfer-Encoding")
+                    head.headers.replaceOrAdd(name: "Content-Length", value: "0")
+                    serverEncoding?.remove(from: &head.headers, goingWith: Data())
+                }
+            }
+            sent.engine.emit(.responseHead(sent.exchange, ResponseHead(head), at: Date()))
+            if !hasBody, serverSendsBody {
+                // The exchange records none of the server's body, which may be long, or never end, so it ends
+                // with the head, and Reqly lets go of the server, as on the way to an app. Ending here is what keeps
+                // the body and its trailers out of the exchange, as what comes after the end is left out. When the
+                // server sends no body, as to HEAD or with its own 204 or 304, NIO gives neither.
+                hasEnded = true
+                sent.finish()
+                context.close(promise: nil)
             }
         case .body(let buffer):
             if held != nil {

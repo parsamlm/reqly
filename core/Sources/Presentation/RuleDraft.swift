@@ -91,14 +91,19 @@ public struct RuleDraft: Identifiable, Sendable {
             host: host.isEmpty ? "*" : host, path: path.isEmpty ? "*" : path, method: method.isEmpty ? nil : method)
     }
 
+    /// The statuses a rule can answer with, or give a response, and a breakpoint can give one. A 1xx can't end a
+    /// response: it's an interim one, which the final one follows, or, for 101, a switch to another protocol.
+    static let statuses = 200...599
+    static let statusProblem = "Enter a status from 200 to 599."
+
     /// What to fix before the rule can be saved, if anything.
     public var problem: String? {
         switch kind {
         case .mapLocal where file.trimmingCharacters(in: .whitespaces).isEmpty:
             "Choose a file to answer with."
-        case .mapLocal where !(100...599).contains(status),
-            .block where !closesConnection && !(100...599).contains(blockStatus):
-            "Enter a status from 100 to 599."
+        case .mapLocal where !Self.statuses.contains(status),
+            .block where !closesConnection && !Self.statuses.contains(blockStatus):
+            Self.statusProblem
         case .mapRemote where !Self.isWebURL(destination):
             "Enter a URL that starts with http:// or https://."
         case .rewrite where changes.isEmpty:
@@ -261,7 +266,7 @@ public struct RewriteDraft: Identifiable, Hashable, Sendable {
 
     public var problem: String? {
         switch change {
-        case .setStatus: (100...599).contains(status) ? nil : "Enter a status from 100 to 599."
+        case .setStatus: RuleDraft.statuses.contains(status) ? nil : RuleDraft.statusProblem
         case .replaceBody: name.isEmpty ? "Enter the body text to replace." : nil
         case .setHeader, .removeHeader:
             name.trimmingCharacters(in: .whitespaces).isEmpty ? "Enter the header's name." : nil

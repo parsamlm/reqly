@@ -83,6 +83,141 @@ import Testing
         }
     }
 
+    @Test func answersPipelinedRequestsInOrderWhenOneComesAsAResponseEnds() async throws {
+        // The app sends two requests at once, and a third that Reqly reads in the same turn of its event loop as the
+        // end of the first response. Reqly takes the second request once it's done with that read, and the third
+        // after it, so the app gets the responses in the order it asked. On one loop, which the test holds up until
+        // both are there, the end sent first, Reqly reads both in one turn.
+        //
+        // What it checks is what Reqly does with the third request when it reads the end first, as macOS' and Linux's
+        // event loops do, which go through their sockets in the order they had something to read. Windows' goes
+        // through them in the order they came, so it reads the app's first, which came before Reqly's connection to
+        // the server, and the third request then waits behind the second, as it was read while a response went on.
+        // The app gets the same either way, so the check can't tell from it which Reqly read first, and on Windows it
+        // says what it couldn't check.
+        #if os(Windows)
+            print("Not checked: Windows' event loop reads the app's connection first, not the end of the response")
+        #endif
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        do {
+            try await withHarness(group: group) { harness in
+                let id = UUID().uuidString
+                let got = try await withCollectingConnection(port: harness.proxyPort) { app in
+                    try await app.send(
+                        proxyRequest("GET", harness.originURL, "/held?id=\(id)")
+                            + proxyRequest("GET", harness.originURL, "/hello"))
+                    try await waitUntil { heldResponseCount(id) == 1 }
+                    let held = try await HeldLoop.holding(group.next())
+                    do {
+                        releaseHeldResponses(1, of: id)
+                        try await waitUntil { heldResponsesSent(id) == 1 }
+                        try await app.send(proxyRequest("GET", harness.originURL, "/chunked"))
+                        // The system takes a moment to bring what was sent to Reqly's side of each connection.
+                        try await Task.sleep(for: .milliseconds(200))
+                    } catch {
+                        held.letGo()
+                        throw error
+                    }
+                    held.letGo()
+                    return await app.received.wait {
+                        $0.text.contains("\r\n\r\nhello") && $0.text.contains("\r\n0\r\n\r\n")
+                    }.text
+                }
+                let held = try #require(got.range(of: "\r\n\r\nheld")).lowerBound
+                let hello = try #require(got.range(of: "\r\n\r\nhello")).lowerBound
+                let chunked = try #require(got.range(of: "\r\n0\r\n\r\n")).lowerBound
+                #expect(held < hello)
+                #expect(hello < chunked)
+            }
+        } catch {
+            try await group.shutdownGracefully()
+            throw error
+        }
+        try await group.shutdownGracefully()
+    }
+
+    @Test func closesWithoutAnsweringWhatItCantReadBehindRequestsThatWait() async throws {
+        // As above, but what the app sends in the same turn as the end of the first response is something Reqly
+        // can't read. An answer to it would go ahead of the second request's, and the app would take it for that
+        // one's, so the connection closes after the first response, as it does while a response goes on. Nothing
+        // says which of the two connections Reqly reads first in that turn: Windows' event loop goes through its
+        // sockets in the order they came, so it reads the app's first, and the app then gets nothing before the
+        // close, as the response is still going. So the check goes again, a few times, and says what it couldn't
+        // check if no try had the end read first.
+        for _ in 0..<3 {
+            let window = try await sendWhatItCantRead()
+            switch window.order {
+            case .endFirst:
+                #expect(window.got.hasPrefix("HTTP/1.1 200 OK\r\n"))
+                #expect(window.got.hasSuffix("\r\n\r\nheld"))
+                #expect(!window.got.contains("400 Bad Request"))
+                return
+            case .appFirst:
+                #expect(window.got.isEmpty)
+            case .appLater:
+                // What the app sent didn't come in that turn, so Reqly took the second request and answered it, and
+                // then rightly answered what it couldn't read: the try missed its window.
+                continue
+            }
+        }
+        print("Not checked: in no try did Reqly read the end of the response first in the turn the app's bytes came in")
+    }
+
+    /// Which Reqly read first in the turn of its event loop the test holds up: the end of the response from the server,
+    /// or what the app sent. Or what the app sent came only in a later turn, once Reqly had taken the next request.
+    enum WindowOrder: Sendable { case endFirst, appFirst, appLater }
+
+    /// One try of the check above, on an event loop of its own: what the app got, and the order the turn had.
+    private func sendWhatItCantRead() async throws -> (got: String, order: WindowOrder) {
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        var window = (got: "", order: WindowOrder.appLater)
+        do {
+            try await withHarness(group: group) { harness in
+                let id = UUID().uuidString
+                let got = try await withCollectingConnection(port: harness.proxyPort) { app in
+                    try await app.send(
+                        proxyRequest("GET", harness.originURL, "/held?id=\(id)")
+                            + proxyRequest("GET", harness.originURL, "/hello"))
+                    try await waitUntil { heldResponseCount(id) == 1 }
+                    // Held until both are there, the end of the response sent first.
+                    let held = try await HeldLoop.holding(group.next())
+                    do {
+                        releaseHeldResponses(1, of: id)
+                        try await waitUntil { heldResponsesSent(id) == 1 }
+                        try await app.send("\u{01}\u{02}BAD /x HTTP/1.1\r\n\r\n")
+                        // The system takes a moment to bring what was sent to Reqly's side of each connection.
+                        try await Task.sleep(for: .milliseconds(200))
+                    } catch {
+                        held.letGo()
+                        throw error
+                    }
+                    held.letGo()
+                    try await waitUntil { !app.channel.isActive }
+                    return app.received.all.text
+                }
+                let events = try await harness.log.wait { $0.contains { $0.isResponseEnd || $0.failure != nil } }
+                window = (got, ForwardingTests.order(of: events, first: "/held?id=\(id)", next: "/hello"))
+            }
+        } catch {
+            try await group.shutdownGracefully()
+            throw error
+        }
+        try await group.shutdownGracefully()
+        return window
+    }
+
+    /// The order a try had, from its events: the first exchange, to `first`, ended, or failed as the app's connection
+    /// closed, and the next, to `next`, went to the server, or didn't.
+    static func order(of events: [ProxyEvent], first: String, next: String) -> WindowOrder {
+        let exchange = { (target: String) in events.first { $0.requestHead?.target == target }?.exchange }
+        guard let ended = exchange(first), events.contains(where: { $0.isResponseEnd && $0.exchange == ended }) else {
+            return .appFirst
+        }
+        guard let taken = exchange(next) else { return .endFirst }
+        let wentOn = events.contains { $0.exchange == taken && ($0.isServerConnecting || $0.reusedAddress != nil) }
+        return wentOn ? .appLater : .endFirst
+    }
+
     @Test func relaysChunkedResponses() async throws {
         try await withHarness { harness in
             let response = try await withProxyConnection(port: harness.proxyPort) { app in

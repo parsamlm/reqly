@@ -621,6 +621,153 @@ import Testing
         }
     }
 
+    // MARK: - Statuses that can't end a response
+
+    /// How a rule an older Reqly saved, which took any status from 100, or a script, gives a response a 1xx, which
+    /// can't end it.
+    enum StatusBelow200: String, CaseIterable, Sendable {
+        /// A Block rule answers with it.
+        case blocked
+        /// A Map Local rule answers with it.
+        case mapped
+        /// A Rewrite rule gives the server's response it, as the response goes on as it comes.
+        case rewritten
+        /// The same, with the response held whole for a change to its body too.
+        case rewrittenHeld
+        /// A response script gives the server's response it.
+        case scripted
+        /// A request script answers with it.
+        case answeredByScript
+
+        func rule(answeringWith file: URL) -> Rule {
+            let match = RequestMatch(path: "/hello")
+            return switch self {
+            case .blocked: Rule(name: "Early", match: match, action: .block(.status(100)))
+            case .mapped:
+                Rule(
+                    name: "Early", match: match,
+                    action: .mapLocal(MapLocal(path: file.path(percentEncoded: false), status: 101)))
+            case .rewritten: Rule(name: "Early", match: match, action: .rewrite([.setStatus(103)]))
+            case .rewrittenHeld:
+                Rule(
+                    name: "Early", match: match,
+                    action: .rewrite([.setStatus(103), .replaceBody(.response, find: "hello", replace: "howdy")]))
+            case .scripted:
+                Rule(
+                    name: "Early", match: match,
+                    action: .script(Script(code: "function onResponse(r) { r.status = 100 }")))
+            case .answeredByScript:
+                Rule(
+                    name: "Early", match: match,
+                    action: .script(Script(code: "function onRequest(r) { return respond(103, 'early') }")))
+            }
+        }
+
+        /// What the app gets instead, and what the rule says it did.
+        var expected: (status: Int, body: String, applied: [String]) {
+            switch self {
+            case .blocked: (500, Self.note(100, of: "Block"), ["Couldn't answer with 100."])
+            case .mapped: (500, Self.note(101, of: "Map Local"), ["Couldn't answer with 101."])
+            case .rewritten: (200, "hello", [])
+            case .rewrittenHeld: (200, "howdy", ["Replaced “hello” in the response body once."])
+            case .scripted: (200, "hello", ["Ran, and changed nothing."])
+            case .answeredByScript: (200, "early", ["Answered with 200."])
+            }
+        }
+
+        /// Reqly's note for a rule of `kind` named Early that would answer with `status`.
+        static func note(_ status: Int, of kind: String) -> String {
+            "Reqly couldn't answer with \(status) for the \(kind) rule “Early”, as a status below 200 can't end a "
+                + "response.\n"
+        }
+    }
+
+    /// Where the request comes from.
+    enum Sender: String, CaseIterable, Sendable {
+        /// An app on HTTP/1.1, through the proxy.
+        case appOnHTTP1
+        /// An app on HTTP/2, inside a decrypted tunnel.
+        case appOnHTTP2
+        /// Reqly itself, as for New Request.
+        case reqly
+    }
+
+    @Test(arguments: StatusBelow200.allCases, Sender.allCases)
+    func neverEndsAResponseWithAStatusBelow200(_ way: StatusBelow200, from sender: Sender) async throws {
+        // A 1xx is an interim response, which the final one follows: an app on HTTP/1 given one as the response waits
+        // for one that never comes, and HTTP/2 resets the stream.
+        let file = URL.temporaryDirectory.appending(path: "ReqlyTests-\(UUID().uuidString).txt")
+        try Data("from a file".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let rule = way.rule(answeringWith: file)
+        let expected = way.expected
+        // The app gets what the exchange records, and the request after it, if any, gets its own.
+        func check(_ response: TestResponse?, _ log: EventLog) async throws {
+            if let response {
+                #expect(response.status == expected.status)
+                #expect(response.body == expected.body)
+            }
+            let recorded = try await recordedResponses(log, count: response == nil ? 1 : 2)
+            #expect(recorded.first?.head.status == expected.status)
+            #expect(recorded.first?.body == Data(expected.body.utf8))
+            #expect(log.events.compactMap(\.appliedRule).map(\.detail) == expected.applied)
+            #expect(log.events.compactMap(\.failure).isEmpty)
+        }
+        switch sender {
+        case .appOnHTTP1:
+            try await withHarness { harness in
+                harness.proxy.setRules(rules(rule))
+                let (first, next) = try await withRawConnection(port: harness.proxyPort) { app in
+                    try await app.send(proxyRequest("GET", harness.originURL, "/hello"))
+                    let head = try await app.read(through: "\r\n\r\n")
+                    try #require(head.hasPrefix("HTTP/1.1 \(expected.status) "))
+                    let body = try await app.read(through: expected.body)
+                    let first = TestResponse(status: expected.status, headers: [:], data: Data(body.utf8))
+                    // The connection goes on to the next request.
+                    try await app.send(proxyRequest("GET", harness.originURL, "/chunked"))
+                    return (first, try await app.read(through: "\r\n0\r\n\r\n"))
+                }
+                #expect(next.hasPrefix("HTTP/1.1 200 OK\r\n"))
+                try await check(first, harness.log)
+            }
+        case .appOnHTTP2:
+            try await withDecryptingHarness { harness in
+                harness.proxy.setRules(rules(rule))
+                let multiplexer = try await harness.openSecureConnection(inside: .http2)
+                let host = harness.origin.authority
+                let response = try await sendOverStream(multiplexer, .GET, "/hello", authority: host)
+                // The stream ended as it should, so the next one on the connection works.
+                #expect(try await sendOverStream(multiplexer, .GET, "/chunked", authority: host).body == "abc")
+                try await check(response, harness.log)
+            }
+        case .reqly:
+            try await withHarness { harness in
+                harness.proxy.setRules(rules(rule))
+                let url = try #require(URL(string: "\(harness.originURL)/hello"))
+                _ = harness.proxy.send(OutgoingRequest(method: "GET", url: url))
+                try await check(nil, harness.log)
+            }
+        }
+    }
+
+    @Test func blocksATunnelWithA500WhenTheRulesStatusCantEndAResponse() async throws {
+        try await withHarness { harness in
+            let origin = "127.0.0.1:\(harness.origin.port)"
+            harness.proxy.setRules(
+                rules(Rule(name: "Early", match: RequestMatch(host: "127.0.0.1"), action: .block(.status(100)))))
+            let reply = try await withRawConnection(port: harness.proxyPort) { app in
+                try await app.send("CONNECT \(origin) HTTP/1.1\r\nHost: \(origin)\r\n\r\n")
+                return try await app.readToEnd()
+            }
+            #expect(reply.hasPrefix("HTTP/1.1 500 Internal Server Error\r\n"))
+            #expect(reply.hasSuffix("\r\n\r\n" + StatusBelow200.note(100, of: "Block")))
+            let events = try await harness.log.wait { $0.contains(where: \.isResponseEnd) }
+            #expect(events.compactMap(\.responseHead).map(\.status) == [500])
+            #expect(events.compactMap(\.appliedRule).map(\.detail) == ["Couldn't answer with 100."])
+            #expect(!events.contains { $0.isServerConnecting })
+        }
+    }
+
     @Test func leavesTrafficAloneWhenTheKindIsOff() async throws {
         try await withHarness { harness in
             harness.proxy.setRules(
