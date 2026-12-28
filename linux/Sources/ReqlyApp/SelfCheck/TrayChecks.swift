@@ -44,6 +44,13 @@ extension SelfCheck {
     /// icons, light on dark and dark on light. Everything is as it was once it ends, but for the
     /// icon, which shows until the stand-in goes.
     func checkTray() async throws {
+        // An earlier part that failed may leave a dialog over the live window, as the frame part
+        // leaves About when F1 over it fails. Closing the live window would close only that:
+        // libadwaita closes the dialog over a window that's asked to close, and Reqly never hears.
+        if let left = visibleDialog(over: window.window) {
+            note("an earlier part left \(typeName(raw(left))) over the live window, so it was closed first")
+        }
+        try await closeLeftovers()
         let tray = try present(app.tray, "Reqly has no notification area icon")
         _ = try await session()
         let wasCapturing = model.isCapturing
