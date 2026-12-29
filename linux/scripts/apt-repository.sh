@@ -538,11 +538,14 @@ checkAttested() {
 
 # That gh attestation verify has the flags checkAttested gives it. Ubuntu's and Debian's own gh has
 # no gh attestation at all, and would fail on every .deb as though its release had no attestation.
+# Its help writes a flag's name, then a space, or for a flag that's true or false, as gh 2.106 on
+# GitHub's runners and 2.108 do, [=true|false]: so the name must end with one of those or =, and a
+# longer flag that starts with it isn't it.
 checkGh() {
     local help flag version
     help=$(gh attestation verify --help 2>&1) || true
     for flag in --signer-workflow --source-ref --source-digest --deny-self-hosted-runners; do
-        grep -qE -- "(^|[[:space:]])$flag([[:space:]]|\$)" <<<"$help" && continue
+        grep -qE -- "(^|[[:space:]])$flag([[:space:]=]|\[|\$)" <<<"$help" && continue
         version=$(gh --version 2>/dev/null | head -n 1) || true
         [[ -n $version ]] || version="a gh that won't say its version"
         fail "build --github needs gh attestation verify with --signer-workflow, --source-ref, --source-digest" \

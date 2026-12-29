@@ -267,7 +267,7 @@ USAGE
   gh attestation verify [<file-path> | oci://<image-uri>] [--owner | --repo] [flags]
 
 FLAGS
-      --deny-self-hosted-runners          Fail verification for attestations generated on self-hosted runners
+      --deny-self-hosted-runners[=true|false]   Fail verification for attestations generated on self-hosted runners
   -R, --repo string                       Repository name in the format <owner>/<repo>
       --signer-workflow string            Enforce that the workflow that signed the attestation matches
       --source-digest string              Enforce that the digest associated with the source repository matches
@@ -327,7 +327,8 @@ attest() {
 }
 fromGitHub() {
     : >"$work/gh.log"
-    env PATH="$work/bin:$PATH" PAGES="$2" ASSETS="$1" ATTESTED="$3" GH_LOG="$work/gh.log" GNUPGHOME="$work/gnupg" \
+    env PATH="${GH_FOLDER:-$work/bin}:$work/bin:$PATH" PAGES="$2" ASSETS="$1" ATTESTED="$3" GH_LOG="$work/gh.log" \
+        GNUPGHOME="$work/gnupg" \
         MOVED="${MOVED:-}" bash "$script" build --github owner/reqly --keyring "$work/keyring.pgp" \
         --signing-key "$subkey" "$4"
 }
@@ -345,6 +346,17 @@ grep -qx 'api repos/owner/reqly/commits/refs/tags/linux-v1.1.0 --jq .sha' "$work
     bad "build didn't ask gh for the commit linux-v1.1.0 names: $(cat "$work/gh.log")"
 ok "build --github has gh check each .deb's attestation from linux-release.yml, for its own tag and the commit it" \
     "names"
+# gh 2.106 and 2.108 write a flag that's true or false as the stand-in does, and older gh wrote it
+# without [=true|false]: build takes both.
+mkdir -p "$work/plain-gh"
+sed 's/^      --deny-self-hosted-runners\[=true|false\]   /      --deny-self-hosted-runners          /' \
+    "$work/bin/gh" >"$work/plain-gh/gh"
+! cmp -s "$work/bin/gh" "$work/plain-gh/gh" || bad "The stand-in gh with older help still has [=true|false]."
+chmod 0755 "$work/plain-gh/gh"
+GH_FOLDER=$work/plain-gh fromGitHub "$A" "$work/pages-https" "$work/attested" "$work/tree-plain" >"$work/said" 2>&1 ||
+    bad "build --github with an older gh's help failed: $(cat "$work/said")"
+ok "build --github reads gh attestation verify's help as gh 2.106 and 2.108 write it, with" \
+    "--deny-self-hosted-runners[=true|false], and as older gh wrote it, without"
 # A release published by something else, which no attestation covers, and a .deb attested for
 # another tag.
 copyOf "$A" "$work/assets-extra"
@@ -367,7 +379,7 @@ MOVED=$work/moved refuses "a release whose tag has moved since it was built" "$t
 # gh as Ubuntu 24.04, Ubuntu 26.04 and Debian 13 have it, 2.45 or 2.46, with no gh attestation, and
 # a gh whose gh attestation verify lacks one of build's flags: build says what gh it found, and
 # what to install, before it downloads anything.
-mkdir -p "$work/debian-gh" "$work/older-gh" "$work/no-digest-gh"
+mkdir -p "$work/debian-gh" "$work/older-gh" "$work/no-digest-gh" "$work/no-hosted-gh" "$work/longer-gh"
 cat >"$work/debian-gh/gh" <<'EOF'
 #!/bin/bash
 if [[ $1 == --version ]]; then
@@ -381,7 +393,14 @@ sed '/^      --source-ref string /d' "$work/bin/gh" >"$work/older-gh/gh"
 ! cmp -s "$work/bin/gh" "$work/older-gh/gh" || bad "The stand-in gh without --source-ref still has it."
 sed '/^      --source-digest string /d' "$work/bin/gh" >"$work/no-digest-gh/gh"
 ! cmp -s "$work/bin/gh" "$work/no-digest-gh/gh" || bad "The stand-in gh without --source-digest still has it."
-chmod 0755 "$work/debian-gh/gh" "$work/older-gh/gh" "$work/no-digest-gh/gh"
+sed '/^      --deny-self-hosted-runners\[/d' "$work/bin/gh" >"$work/no-hosted-gh/gh"
+! cmp -s "$work/bin/gh" "$work/no-hosted-gh/gh" ||
+    bad "The stand-in gh without --deny-self-hosted-runners still has it."
+sed 's/^      --deny-self-hosted-runners\[=true|false\]/      --deny-self-hosted-runners-only[=true|false]/' \
+    "$work/bin/gh" >"$work/longer-gh/gh"
+! cmp -s "$work/bin/gh" "$work/longer-gh/gh" || bad "The stand-in gh with a longer flag still has the short one."
+chmod 0755 "$work/debian-gh/gh" "$work/older-gh/gh" "$work/no-digest-gh/gh" "$work/no-hosted-gh/gh" \
+    "$work/longer-gh/gh"
 tooOld() {
     local what=$1 folder=$2 version=$3 text
     text="this is $version, which hasn't them. Ubuntu's and Debian's own gh is too old: install GitHub's own"
@@ -396,6 +415,10 @@ tooOld "build --github with Ubuntu's and Debian's own gh, which has no gh attest
 tooOld "build --github with a gh whose gh attestation verify has no --source-ref" "$work/older-gh" \
     "gh version 0.0.0 (check-apt-repository.sh's stand-in)"
 tooOld "build --github with a gh whose gh attestation verify has no --source-digest" "$work/no-digest-gh" \
+    "gh version 0.0.0 (check-apt-repository.sh's stand-in)"
+tooOld "build --github with a gh whose gh attestation verify has no --deny-self-hosted-runners" "$work/no-hosted-gh" \
+    "gh version 0.0.0 (check-apt-repository.sh's stand-in)"
+tooOld "build --github with a gh whose only flag like --deny-self-hosted-runners is a longer one" "$work/longer-gh" \
     "gh version 0.0.0 (check-apt-repository.sh's stand-in)"
 
 # --- What it builds -------------------------------------------------------------------------------
