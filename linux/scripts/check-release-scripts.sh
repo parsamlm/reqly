@@ -239,14 +239,15 @@ gpg --homedir "$work/keys/encrypt" --batch --pinentry-mode loopback --passphrase
     cv25519 encr never 2>/dev/null
 gpg --homedir "$work/keys/encrypt" --batch --export >"$work/keys/encrypt.pgp" 2>/dev/null
 mapfile -t encrypt < <(fingerprints "$work/keys/encrypt.pgp")
-# Made as if in 2020, its subkey ended that year.
+# Made as if in 2020, on a clock that stands still there, its subkey ended that year.
 install -d -m 0700 "$work/keys/expired"
 gpg --homedir "$work/keys/expired" --batch --pinentry-mode loopback --passphrase '' \
-    --faked-system-time 20200101T000000 --quick-gen-key 'Expired <expired@reqly.invalid>' ed25519 cert never 2>/dev/null
+    --faked-system-time '20200101T000000!' --quick-gen-key 'Expired <expired@reqly.invalid>' ed25519 cert never \
+    2>/dev/null
 mapfile -t expired < <(gpg --homedir "$work/keys/expired" --batch --with-colons --list-keys 2>/dev/null |
     awk -F: '$1 == "fpr" { print $10 }')
 gpg --homedir "$work/keys/expired" --batch --pinentry-mode loopback --passphrase '' \
-    --faked-system-time 20200101T000000 --quick-add-key "${expired[0]}" ed25519 sign 2020-12-31 2>/dev/null
+    --faked-system-time '20200101T000000!' --quick-add-key "${expired[0]}" ed25519 sign 2020-12-31 2>/dev/null
 gpg --homedir "$work/keys/expired" --batch --export >"$work/keys/expired.pgp" 2>/dev/null
 mapfile -t expired < <(fingerprints "$work/keys/expired.pgp")
 # A main key revoked.

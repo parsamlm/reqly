@@ -860,7 +860,7 @@ signer=$(oddKey "$work/signs" 'Main key signs <signs@reqly.invalid>' sign,cert n
 refuses "a keyring whose main key can sign" "main key can sign" env GNUPGHOME="$work/signs" bash "$script" build \
     --folder "$A" --keyring "$work/signs.pgp" --signing-key "$signer" "$work/out"
 signer=$(oddKey "$work/gone" 'Expired main key <gone@reqly.invalid>' cert 2020-06-01 \
-    --faked-system-time 20200101T000000)
+    --faked-system-time '20200101T000000!')
 refuses "a keyring whose main key has expired" "main key has expired" env GNUPGHOME="$work/gone" bash "$script" \
     build --folder "$A" --keyring "$work/gone.pgp" --signing-key "$signer" "$work/out"
 refuses "the main key as the signing key" "is the subkey's fingerprint, not the main key's" env \

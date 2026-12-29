@@ -343,16 +343,18 @@ jobs:
       # from which Debian 13's sqv still takes a list that says it was signed before the revocation.
       # The keys are made here, in a folder of the step's own, starting with one shaped like Reqly's,
       # the expired ones as if it were 2020, and the future one's second user ID as if it were 2099.
-      # Ubuntu 24.04's gpg 2.4.4 now and then makes an ed448 key it then can't sign with, about 2 in
-      # 100, and stops with "signing failed: No secret key", having added nothing to the keyring: so
-      # the version 5 key and its subkey are each made again, up to five times.
+      # The 2020 clock stands still, as throwaway-keyring.sh's does: one that ran would date a main
+      # key made across a second's end after the subkey the next gpg adds, which gpg refuses.
+      # Ubuntu 24.04's gpg 2.4.4 now and then makes an ed448 key it then can't sign with, about 1 or
+      # 2 in 100, and stops with "signing failed: No secret key", having added nothing to the public
+      # keyring: so the version 5 key and its subkey are each made again, up to five times.
       - name: Check that it refuses other keyrings
         shell: bash
         run: |
           export GNUPGHOME=$RUNNER_TEMP/refused-gnupg
           install -d -m 0700 "$GNUPGHOME"
           gpg=(gpg --batch --pinentry-mode loopback --passphrase '')
-          then=(--faked-system-time 20200101T000000)
+          then=(--faked-system-time '20200101T000000!')
           fpr() { gpg --batch --with-colons --list-keys "$1" | awk -F: '$1 == "fpr" { print $10; exit }'; }
           again() {
             local try
