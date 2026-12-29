@@ -220,6 +220,7 @@ jobs:
       ARCH: ${{ matrix.arch }}
       FONTS: ${{ matrix.system.fonts }}
       FONT: ${{ matrix.system.font }}
+      KEYRING: ${{ needs.version.outputs.keyring }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -231,6 +232,9 @@ jobs:
           name: reqly-linux-${{ needs.version.outputs.name }}-${{ matrix.arch }}
           path: package
 
+      # postinst puts the key where apt reads it even with add_repository=no, so the key apt now
+      # trusts must be the keyring the package carries, and once Reqly's is committed, that one, as
+      # the version job found it: a throwaway key, made in the build job, only it can check.
       - name: Install it with apt
         run: |
           mkdir -p /etc/default
@@ -239,6 +243,8 @@ jobs:
           apt-get install -y --no-install-recommends "./package/reqly-$NAME-$ARCH.deb" \
             gsettings-desktop-schemas tzdata
           [[ $(dpkg-query -W -f='${Version}' reqly) == "$DEBIAN" ]]
+          cmp /usr/share/keyrings/reqly-archive-keyring.pgp /usr/share/reqly/reqly-archive-keyring.pgp
+          [[ -z $KEYRING ]] || cmp /usr/share/keyrings/reqly-archive-keyring.pgp "$KEYRING"
 
       - name: Start it
         run: |

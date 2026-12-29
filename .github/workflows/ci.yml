@@ -343,14 +343,27 @@ jobs:
       # from which Debian 13's sqv still takes a list that says it was signed before the revocation.
       # The keys are made here, in a folder of the step's own, starting with one shaped like Reqly's,
       # the expired ones as if it were 2020, and the future one's second user ID as if it were 2099.
+      # The 2020 clock stands still, as throwaway-keyring.sh's does: one that ran would date a main
+      # key made across a second's end after the subkey the next gpg adds, which gpg refuses.
+      # Ubuntu 24.04's gpg 2.4.4 now and then makes an ed448 key it then can't sign with, about 1 or
+      # 2 in 100, and stops with "signing failed: No secret key", having added nothing to the public
+      # keyring: so the version 5 key and its subkey are each made again, up to five times.
       - name: Check that it refuses other keyrings
         shell: bash
         run: |
           export GNUPGHOME=$RUNNER_TEMP/refused-gnupg
           install -d -m 0700 "$GNUPGHOME"
           gpg=(gpg --batch --pinentry-mode loopback --passphrase '')
-          then=(--faked-system-time 20200101T000000)
+          then=(--faked-system-time '20200101T000000!')
           fpr() { gpg --batch --with-colons --list-keys "$1" | awk -F: '$1 == "fpr" { print $10; exit }'; }
+          again() {
+            local try
+            for try in 1 2 3 4 5; do
+              "$@" && return
+              echo "gpg didn't make the key, try $try of 5."
+            done
+            return 1
+          }
           refused=$RUNNER_TEMP/refused
           install -d -o ubuntu -g ubuntu "$refused"
           "${gpg[@]}" --quick-gen-key 'Shaped like Reqly <shaped@reqly.invalid>' ed25519 cert never
@@ -371,8 +384,8 @@ jobs:
           "${gpg[@]}" --quick-gen-key 'Main key signs <signs@reqly.invalid>' ed25519 sign,cert never
           "${gpg[@]}" --quick-add-key "$(fpr signs@reqly.invalid)" ed25519 sign never
           gpg --batch --export signs@reqly.invalid > "$refused/main-signs.pgp"
-          "${gpg[@]}" --quick-gen-key 'Version 5 <five@reqly.invalid>' ed448 cert never
-          "${gpg[@]}" --quick-add-key "$(fpr five@reqly.invalid)" ed448 sign never
+          again "${gpg[@]}" --quick-gen-key 'Version 5 <five@reqly.invalid>' ed448 cert never
+          again "${gpg[@]}" --quick-add-key "$(fpr five@reqly.invalid)" ed448 sign never
           gpg --batch --export five@reqly.invalid > "$refused/version-5.pgp"
           "${gpg[@]}" --quick-gen-key 'Future <future@reqly.invalid>' ed25519 cert never
           "${gpg[@]}" --quick-add-key "$(fpr future@reqly.invalid)" ed25519 sign never
