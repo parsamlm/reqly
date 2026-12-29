@@ -22,19 +22,25 @@ const canonical = new URL(Astro.url.pathname, Astro.site);
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<script is:inline>
 			// Which download the page offers, decided before it draws, so nothing moves: data-os is
-			// mac, windows or other, and site.css shows what's for it. iPads ask for desktop pages as
-			// Macs do, so a "Mac" with a touch screen is an iPad. Anything else, or no script at all,
-			// gets both downloads. astro.config.mjs tells the systems apart the same way for the docs.
+			// mac, windows, linux or other, and site.css shows what's for it. iPads ask for desktop
+			// pages as Macs do, so a "Mac" with a touch screen is an iPad. Android phones and tablets
+			// can ask for them as Linux does, so a "Linux" with a touch screen counts as one of those,
+			// though a few Linux laptops have one too. Android's and ChromeOS's browsers can say Linux
+			// as well, so they're left out by name, as the Xbox is. Anything else, or no script at
+			// all, gets the Mac's and Windows' downloads and the way to Linux's. astro.config.mjs
+			// tells the systems apart the same way for the docs.
 			(function () {
 				var os = 'other';
 				try {
 					var n = navigator;
 					var ua = n.userAgent || '';
 					var platform = (n.userAgentData && n.userAgentData.platform) || n.platform || '';
-					if (/Xbox/.test(ua)) os = 'other';
+					if (/Xbox|Android|CrOS/.test(ua)) os = 'other';
 					else if (/^Win/i.test(platform) || (!platform && /Windows NT/.test(ua))) os = 'windows';
 					else if ((/^Mac/i.test(platform) || (!platform && /Macintosh/.test(ua))) && !(n.maxTouchPoints > 1))
 						os = 'mac';
+					else if ((/^Linux/i.test(platform) || (!platform && /Linux/.test(ua))) && !(n.maxTouchPoints > 1))
+						os = 'linux';
 				} catch (e) {}
 				document.documentElement.setAttribute('data-os', os);
 			})();
@@ -66,12 +72,17 @@ const canonical = new URL(Astro.url.pathname, Astro.site);
 				<nav aria-label="Main">
 					<a href={links.docs}>Docs</a>
 					<a class="nav-github" href={links.github}>GitHub</a>
-					{/* One download for the visitor's system, and for everyone else the way to both. */}
+					{/* One download for the visitor's system, and for everyone else the way to all of them.
+					    Linux has two packages, and Chrome says x86_64 on Arm computers too, so Linux's goes
+					    to Get Reqly, which offers both. */}
 					<a class="button small primary" href={links.mac} data-for="mac">
 						<span>Download<span class="more"> for Mac</span></span>
 					</a>
 					<a class="button small primary" href={links.windowsSetup} data-for="windows">
 						<span>Download<span class="more"> the Windows beta</span></span>
+					</a>
+					<a class="button small primary" href="/#get-reqly" data-for="linux">
+						<span>Download<span class="more"> the Linux beta</span></span>
 					</a>
 					<a class="button small primary" href="/#get-reqly" data-for="other">Download</a>
 				</nav>

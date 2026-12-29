@@ -20,6 +20,11 @@ Choose **Capture › Devices…** (⇧⌘D), select **Android Emulators**, or **
 Choose **Capture › Devices…** (Ctrl+Shift+D), select **Android emulators**, or **Phones and tablets** once **Allow devices on this network** is on, and click **Your Android app…**.
 
 </TabItem>
+<TabItem label="Linux">
+
+Open the main menu, the ☰ button at the top of the sidebar, and choose **Devices** (Ctrl+Shift+D). Select **Android Emulators**, or **Phones and Tablets** once **Allow Devices on This Network** is on, and click **Your Android App…**.
+
+</TabItem>
 </Tabs>
 
 :::note
@@ -137,8 +142,8 @@ class ReqlyOverrides extends HttpOverrides {
 ```
 
 - Use the server and port the Devices window shows. In an emulator, Reqly's address is `10.0.2.2`. When the client can't reach Reqly, as while Reqly isn't capturing, `DIRECT` sends its requests straight to their servers, so they don't show up in Reqly.
-- Save Reqly's certificate in your project as `assets/reqly-ca.pem`, and list it under `assets` in `pubspec.yaml`. It has to be PEM, as `setTrustedCertificatesBytes` takes. On the Mac, click **Show in Keychain Access** in **Settings › HTTPS**, select the certificate under **Certificates** whose name starts with **Reqly CA**, choose **File › Export Items…**, and pick **Privacy Enhanced Mail (.pem)**. On Windows, click **Open certificate manager** in **Settings › HTTPS**, right-click the certificate under **Trusted Root Certification Authorities › Certificates** whose name starts with **Reqly CA**, choose **All Tasks › Export…**, and pick **Base-64 encoded X.509 (.CER)**, which is PEM. If there's more than one, the button's tooltip names Reqly's current certificate.
-- After you make a new certificate, export it again, replace the asset, and build your app again.
+- Save Reqly's certificate in your project as `assets/reqly-ca.pem`, and list it under `assets` in `pubspec.yaml`. It has to be PEM, as `setTrustedCertificatesBytes` takes. On the Mac, click **Show in Keychain Access** in **Settings › HTTPS**, select the certificate under **Certificates** whose name starts with **Reqly CA**, choose **File › Export Items…**, and pick **Privacy Enhanced Mail (.pem)**. On Windows, click **Open certificate manager** in **Settings › HTTPS**, right-click the certificate under **Trusted Root Certification Authorities › Certificates** whose name starts with **Reqly CA**, choose **All Tasks › Export…**, and pick **Base-64 encoded X.509 (.CER)**, which is PEM. If there's more than one, the button's tooltip names Reqly's current certificate. On Linux, there's nothing to export: Reqly keeps its certificate as PEM, in `~/.local/share/reqly/Reqly CA.pem`. Copy it into your project, such as with `cp ~/.local/share/reqly/"Reqly CA.pem" assets/reqly-ca.pem`.
+- After you make a new certificate, export or copy it again, replace the asset, and build your app again.
 - Don't make `badCertificateCallback` return `true` instead: the client would then accept any certificate, from anyone.
 - `HttpOverrides` changes only `dart:io`'s `HttpClient`. Clients that don't use it, such as `cronet_http`, aren't changed by it.
 
@@ -153,6 +158,6 @@ Pins in the config's own `<pin-set>` don't get in the way of debug builds: Andro
 ## Where Reqly's certificate comes from
 
 - **A phone or tablet** downloads it from Reqly's setup page: see [Phones and tablets](/docs/phones/#set-up-the-device).
-- **An emulator** gets it from the Devices window's **Copy Certificate** on the Mac, or **Copy certificate** on Windows: see [Simulators and emulators](/docs/simulators/#android-emulators).
+- **An emulator** gets it from the Devices window's **Copy Certificate** on the Mac and Linux, or **Copy certificate** on Windows: see [Simulators and emulators](/docs/simulators/#android-emulators).
 
 Either way, [set up HTTPS](/docs/https/) on your computer first. After you make a new certificate, install it on the device again.

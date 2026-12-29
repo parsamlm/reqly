@@ -5,11 +5,11 @@ description: Capture Android emulators and, on the Mac, iOS Simulators, HTTPS in
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Reqly captures Android emulators on the Mac and on Windows, and iOS Simulators on the Mac.
+Reqly captures Android emulators on the Mac, on Windows and on Linux, and iOS Simulators on the Mac.
 
 ## Android emulators
 
-Reqly points emulators at itself with adb, which comes with Android Studio or the Android SDK Platform Tools.
+Reqly points emulators at itself with adb, which comes with Android Studio or the Android SDK Platform Tools. On Linux, the `adb` package has it too.
 
 <Tabs syncKey="os">
 <TabItem label="Mac">
@@ -40,6 +40,22 @@ To see its HTTPS traffic:
 When you're done, click **Stop using Reqly**.
 
 </TabItem>
+<TabItem label="Linux">
+
+1. Start the emulator, from Android Studio's Device Manager.
+2. Start capturing.
+3. Open the main menu, the ☰ button at the top of the sidebar, and choose **Devices** (Ctrl+Shift+D). Select **Android Emulators**, and click **Use Reqly** next to the emulator. If it isn't listed yet, click **Refresh**.
+
+To see its HTTPS traffic:
+
+1. Click **Copy Certificate**. Reqly copies **Reqly CA.crt** to the emulator's Downloads, and opens its security settings.
+2. There, choose **Encryption & credentials › Install a certificate › CA certificate**, then pick **Reqly CA**. On recent versions of Android, that page is called **Security & privacy**, and **Encryption & credentials** is under **More security & privacy**.
+
+When you're done, click **Stop Using Reqly**.
+
+Android Studio's emulator runs on Intel and AMD (x86-64) Linux.
+
+</TabItem>
 </Tabs>
 
 :::caution[Android apps and certificates]
@@ -57,7 +73,7 @@ Reqly sends requests for `10.0.2.2` to your computer whenever they come to it fr
 Requests you send from Reqly always reach your computer for `10.0.2.2`, so resending an emulator's request sends it where it went. A reverse proxy whose server is at `10.0.2.2` always reaches your computer too.
 
 :::note
-Reqly 1.0.1 for Mac and Reqly for Windows 1.0.0-beta.2 send requests for `10.0.2.2` to that address on your network instead, where they usually fail. Their next versions send them to your computer, as Reqly for Linux will.
+Reqly 1.0.1 for Mac and Reqly for Windows 1.0.0-beta.2 send requests for `10.0.2.2` to that address on your network instead, where they usually fail. Their next versions send them to your computer, as Reqly for Linux does.
 :::
 
 ### If Reqly can't find adb
@@ -71,6 +87,17 @@ Reqly looks for adb in your Android SDK, at `$ANDROID_HOME`, `$ANDROID_SDK_ROOT`
 <TabItem label="Windows">
 
 Reqly looks for adb in your Android SDK, at `%ANDROID_HOME%`, `%ANDROID_SDK_ROOT%` or `%LOCALAPPDATA%\Android\Sdk`, where Android Studio puts it. Install Android Studio, or the Android SDK Platform Tools. While the **Android emulators** page is open, Reqly looks again every 10 seconds. If you set `%ANDROID_HOME%` or `%ANDROID_SDK_ROOT%` yourself, quit Reqly with **File › Quit Reqly** and open it again.
+
+</TabItem>
+<TabItem label="Linux">
+
+Reqly looks for adb in your Android SDK, at `$ANDROID_HOME`, `$ANDROID_SDK_ROOT` or `~/Android/Sdk`, where Android Studio puts it. Then it looks where the `adb` package puts it, then in `/usr/local/bin`, and last in your `PATH`. Install Android Studio, or the `adb` package:
+
+```bash
+sudo apt install adb
+```
+
+Until Reqly finds adb, the **Android Emulators** page shows this command, with a button that copies it. While the page is open, Reqly looks again every 10 seconds. If you set `$ANDROID_HOME` or `$ANDROID_SDK_ROOT` yourself, quit Reqly with **Main Menu › Quit** and open it again.
 
 </TabItem>
 </Tabs>

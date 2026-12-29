@@ -11,10 +11,10 @@ Reqly's main window has three parts: the sidebar on the left, the request list i
 
 - **All Traffic** shows every request.
 - **Pinned** appears once you pin a request. See [Mark what matters](#mark-what-matters).
-- **Apps** lists each app or tool that sent requests, with its icon. Once other devices send traffic too, such as phones and emulators, **Devices** takes its place. It lists your computer, as **This Mac** or **This PC**, and each device, with their apps under them, and the hosts of requests Reqly couldn't credit to an app.
+- **Apps** lists each app or tool that sent requests, with its icon. Once other devices send traffic too, such as phones and emulators, **Devices** takes its place. It lists your computer, as **This Mac**, **This PC** or **This Computer**, and each device, with their apps under them, and the hosts of requests Reqly couldn't credit to an app.
 - **Hosts** lists every host your apps talked to.
 
-Select a row to see only its requests. To fold a device away, use its arrow. On the Mac, ← and → fold it too, and each section folds away with the arrow next to its name.
+Select a row to see only its requests. To fold a device away, use its arrow. On the Mac and Linux, ← and → fold it too, and each section folds away with the arrow next to its name.
 
 ## The request list
 
@@ -44,7 +44,7 @@ An encrypted connection shows a lock, and **Encrypted connection** in place of i
 
 ## Search
 
-Type in **Search requests**, at the top of the window, or press ⌘F on the Mac, Ctrl+F on Windows. Search looks through URLs, methods, apps, devices and your comments as you type. From three characters on, it looks through headers and bodies too, compressed ones included. It works together with the sidebar and the filters.
+Type in **Search requests**, at the top of the window, or press ⌘F on the Mac, Ctrl+F on Windows. On Linux, the field shows when you press Ctrl+F, click the magnifier above the list (**Search**), or start typing in the list. Closing it, with Escape or the magnifier, clears the search. Search looks through URLs, methods, apps, devices and your comments as you type. From three characters on, it looks through headers and bodies too, compressed ones included. It works together with the sidebar and the filters.
 
 A body is searchable once its request finishes, up to its first megabyte. Images, media, fonts, archives and other binary bodies aren't searched.
 
@@ -52,7 +52,7 @@ A body is searchable once its request finishes, up to its first megabyte. Images
 
 The bar above the list filters by status: **2xx**, **3xx**, **4xx**, **5xx** and **Failed**. Click several to combine them, or **All** to show every status.
 
-Click **Filters** to filter by **App**, **Device**, **Host**, **Method** and the response's **Content type**: JSON, XML, HTML, JavaScript, CSS, Images, Media or Other. Each filter you set shows above the list. Click its × to remove it. To remove them all, click **Clear All** on the Mac, or **Clear all** on Windows.
+Click **Filters** to filter by **App**, **Device**, **Host**, **Method** and the response's **Content type**: JSON, XML, HTML, JavaScript, CSS, Images, Media or Other. Each filter you set shows above the list. Click its × to remove it. To remove them all, click **Clear All** on the Mac and Linux, or **Clear all** on Windows.
 
 ## A request's details
 
@@ -93,6 +93,13 @@ The copy button above the body copies it.
 - **Comment** on a request with **Request › Add comment…**, from its right-click menu, or with the comment button in its details.
 
 </TabItem>
+<TabItem label="Linux">
+
+- **Pin** a request with the pin button in its details, with **More › Pin Request**, or from its right-click menu. **More** is the ⋮ button at the top of the details.
+- **Color** a request from its right-click menu, with the color button in its details, or with **More › Color**.
+- **Comment** on a request with **More › Add Comment…**, from its right-click menu, or with the comment button in its details.
+
+</TabItem>
 </Tabs>
 
 Pinned requests stay when you clear the list, and **Pinned** in the sidebar shows them all. A colored request's row gets a stripe in that color. Search finds comments too.
@@ -101,4 +108,4 @@ Session files keep pins, colors and comments. HAR files keep only comments.
 
 ## Clear the list
 
-Click the trash button in the toolbar. Or choose **Capture › Clear Traffic** (⌘K) on the Mac, or **Capture › Clear traffic** (Ctrl+K) on Windows. Pinned requests stay.
+Click the trash button in the toolbar, or above the list on Linux. Or choose **Capture › Clear Traffic** (⌘K) on the Mac, or **Capture › Clear traffic** (Ctrl+K) on Windows, or press Ctrl+K on Linux. Pinned requests stay.

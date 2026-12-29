@@ -22,6 +22,12 @@ A phone or tablet on the same Wi-Fi as your computer can send its traffic throug
 2. Turn on **Allow devices on this network**.
 
 </TabItem>
+<TabItem label="Linux">
+
+1. Open the main menu, the ☰ button at the top of the sidebar, and choose **Devices** (Ctrl+Shift+D). Or, where your desktop [shows Reqly's icon](/docs/first-capture/#linux-desktops) in the notification area, choose **Devices…** in its menu. In the Devices window, select **Phones and Tablets**.
+2. Turn on **Allow Devices on This Network**.
+
+</TabItem>
 </Tabs>
 
 Then start capturing, if Reqly isn't already. Devices can connect only while Reqly captures.
@@ -34,6 +40,14 @@ The first time devices connect, macOS or Windows may ask whether Reqly can accep
 
 On Windows, the firewall remembers your answer. If it blocks Reqly, the Devices window says **Windows Firewall is blocking Reqly**, and on which kinds of network. Click **Open firewall settings**, and in the list of allowed apps, allow Reqly for private networks, such as your home Wi-Fi.
 
+On Linux, nothing asks. If you turned on ufw, the Devices window shows the command that lets devices in, for Reqly's port, such as:
+
+```bash
+sudo ufw allow 9090/tcp
+```
+
+Copy it with the button next to it, and run it in a terminal. Reqly can't see ufw's rules, so the command stays in the Devices window after you've run it. With another firewall, allow incoming TCP connections on Reqly's port.
+
 ## Set up the device
 
 <Tabs syncKey="os">
@@ -45,6 +59,13 @@ Under **Set Up a Device**, Reqly shows a QR code and an address, such as `http:/
 <TabItem label="Windows">
 
 Under **Set up a device**, Reqly shows a QR code and an address, such as `http://192.168.1.125:9090/`. The button next to the address copies it. Under **Proxy settings**, it shows the server and port to enter on the device.
+
+</TabItem>
+<TabItem label="Linux">
+
+Under **Set Up a Device**, Reqly shows a QR code and an address, such as `http://192.168.1.125:9090/`. The button next to the address copies it. Under **Proxy Settings**, it shows the server and port to enter on the device, each with a button that copies it.
+
+Until HTTPS is set up, **Set Up a Device** also has **Set Up HTTPS…**, which is in the main menu too.
 
 </TabItem>
 </Tabs>
@@ -89,13 +110,20 @@ If the device isn't yours, choose **Don't allow**.
 While a device waits, Reqly's taskbar button flashes, and the Devices window lists it under **Waiting for you**. If you closed Reqly's window, it comes back, behind the window you're in.
 
 </TabItem>
+<TabItem label="Linux">
+
+If the device isn't yours, choose **Don't Allow**.
+
+Reqly doesn't put the question up on its own. While a device waits, a bar above the list says **A device wants to use Reqly**, and **Review…** there opens the question, **Let This Device Use Reqly?**, over the window. In another Reqly window, a message with **Review…** says so, and while you're in another app, a notification does: click it to see the question. The Devices window lists the device under **Waiting for You**, with **Allow** and **Don't Allow**. Reqly's window doesn't come back by itself.
+
+</TabItem>
 </Tabs>
 
-Reqly remembers the devices you let in, and lets them in again on their own, even when their address changes. They're listed under **Devices You Let In** on the Mac, and **Devices you let in** on Windows. **Forget** stops letting a device in: Reqly asks again the next time it connects. A device you don't allow is asked about again after Reqly restarts.
+Reqly remembers the devices you let in, and lets them in again on their own, even when their address changes. They're listed under **Devices You Let In** on the Mac and Linux, and **Devices you let in** on Windows. **Forget** stops letting a device in: Reqly asks again the next time it connects. A device you don't allow is asked about again after Reqly restarts.
 
 ## See a device's traffic
 
-- In the sidebar, **Devices** lists your computer, as **This Mac** or **This PC**, and each device, with its apps and hosts under it. To rename a device, right-click it and choose **Rename…**.
+- In the sidebar, **Devices** lists your computer, as **This Mac**, **This PC** or **This Computer**, and each device, with its apps and hosts under it. To rename a device, right-click it and choose **Rename…**.
 - In the request list, the **App** column shows the device when Reqly can't tell the app.
 - In **Filters**, choose a device under **Device**.
 - A request's **Overview** has a **Device** row.

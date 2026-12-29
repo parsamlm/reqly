@@ -180,27 +180,30 @@ h3 {
 	gap: 12px;
 }
 
-/* Downloads for the visitor's system. Site.astro's head script sets data-os to mac, windows or
-   other before the page draws. Each [data-for] names the systems it's for, and the rest is hidden,
-   for screen readers and the Tab key too. Without the script, the page is as for "other", with
-   both downloads. */
+/* Downloads for the visitor's system. Site.astro's head script sets data-os to mac, windows, linux
+   or other before the page draws. Each [data-for] names the systems it's for, and the rest is
+   hidden, for screen readers and the Tab key too. Without the script, the page is as for "other",
+   with the Mac's and Windows' downloads and the way to Linux's. */
 html:not([data-os]) [data-for]:not([data-for~='other']),
 html[data-os='mac'] [data-for]:not([data-for~='mac']),
 html[data-os='windows'] [data-for]:not([data-for~='windows']),
+html[data-os='linux'] [data-for]:not([data-for~='linux']),
 html[data-os='other'] [data-for]:not([data-for~='other']) {
 	display: none;
 }
 
-/* In Get Reqly, the other system's button is a quiet one, as a secondary button looks. */
+/* In Get Reqly, the other systems' buttons are quiet ones, as a secondary button looks. */
 html[data-os='mac'] .button[data-quiet-on~='mac'],
-html[data-os='windows'] .button[data-quiet-on~='windows'] {
+html[data-os='windows'] .button[data-quiet-on~='windows'],
+html[data-os='linux'] .button[data-quiet-on~='linux'] {
 	background: var(--surface);
 	color: var(--text);
 	box-shadow: inset 0 0 0 1px var(--border);
 }
 
 html[data-os='mac'] .button[data-quiet-on~='mac']:hover,
-html[data-os='windows'] .button[data-quiet-on~='windows']:hover {
+html[data-os='windows'] .button[data-quiet-on~='windows']:hover,
+html[data-os='linux'] .button[data-quiet-on~='linux']:hover {
 	background: var(--surface-2);
 }
 
@@ -428,7 +431,8 @@ section {
 	font-size: 15px;
 }
 
-/* One card for each system, side by side, in the features' style. */
+/* One card for each system, two side by side, in the features' style. A card left on its own,
+   Linux's, sits in the middle of the row below, as wide as the others. */
 .get-cards {
 	display: grid;
 	grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -447,6 +451,12 @@ section {
 	background: var(--surface);
 }
 
+.get-card:last-child:nth-child(odd) {
+	grid-column: 1 / -1;
+	justify-self: center;
+	width: calc((100% - 16px) / 2);
+}
+
 .get-card h3 {
 	display: flex;
 	align-items: center;
@@ -458,6 +468,11 @@ section {
 .get-card .command {
 	max-width: 100%;
 	overflow-wrap: anywhere;
+}
+
+/* A short command in a sentence, such as dpkg's, kept on one line. */
+code.nowrap {
+	white-space: nowrap;
 }
 
 .tag {
@@ -562,6 +577,11 @@ section {
 
 	.get-card {
 		padding: 28px 20px;
+	}
+
+	.get-card:last-child:nth-child(odd) {
+		justify-self: stretch;
+		width: auto;
 	}
 
 	.panel {

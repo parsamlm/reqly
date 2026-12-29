@@ -20,13 +20,18 @@ Choose **File › Save Session…** (⌘S).
 Choose **File › Save session…** (Ctrl+S), click **Save…**, and choose where to save the file.
 
 </TabItem>
+<TabItem label="Linux">
+
+Choose **Main Menu › Save Session…** (Ctrl+S), click **Save…**, and choose where to save the file. The main menu is the ☰ button at the top of the sidebar.
+
+</TabItem>
 </Tabs>
 
 Reqly saves everything in the window, not only what the filters show, into one `.reqly` file, with every body and your pins, colors and comments. Capturing goes on while it saves.
 
-A session saved on a Mac opens in Reqly for Windows, and one saved on a PC opens in Reqly for Mac.
+A session saved in Reqly for Mac, Windows or Linux opens in the other two.
 
-Before you share a session, turn on **Hide authorization headers and cookies**. Their values are then saved as "(hidden)". Bodies aren't changed, so they can still hold personal data.
+Before you share a session, turn on **Hide authorization headers and cookies**, or **Hide Authorization Headers and Cookies** on Linux. Their values are then saved as "(hidden)". Bodies aren't changed, so they can still hold personal data.
 
 ## Open a session or a HAR file
 
@@ -43,6 +48,13 @@ Choose **File › Open…** (Ctrl+O), or double-click a `.reqly` file in File Ex
 If Reqly isn't running when you open a file from File Explorer, it shows only the file's window. To get the main window and capture, open Reqly from the Start menu.
 
 </TabItem>
+<TabItem label="Linux">
+
+Choose **Main Menu › Open…** (Ctrl+O), or open a `.reqly` file in your file manager. A `.har` file may open in another app, so open it from Reqly with **Open…**.
+
+If Reqly isn't running when you open a file from your file manager, it shows only the file's window. To get the main window and capture, open Reqly from your apps, or choose **Main Menu › Show Live Traffic**.
+
+</TabItem>
 </Tabs>
 
 Each file opens in a window of its own, with the same tools as the main window, apart from capturing and rules. Reqly works on a copy, so the file itself doesn't change.
@@ -51,16 +63,16 @@ Each file opens in a window of its own, with the same tools as the main window, 
 
 HAR files open in browsers' developer tools, and in many other tools.
 
-1. Select a request if you want only that one, and choose **File › Export as HAR…** (⇧⌘E on the Mac, Ctrl+Shift+E on Windows). On the Mac, you can also right-click the request and choose **Export as HAR…**.
+1. Select a request if you want only that one, and choose **File › Export as HAR…** (⇧⌘E on the Mac, Ctrl+Shift+E on Windows), or **Main Menu › Export as HAR…** (Ctrl+Shift+E) on Linux. On the Mac and Linux, you can also right-click the request and choose **Export as HAR…**.
 2. Choose **Selected request**, or **All requests in this list**, as filtered and searched.
-3. Choose whether to **Include response bodies**, and whether to **Hide authorization headers and cookies**. Hiding them is on to begin with.
+3. Choose whether to **Include response bodies**, and whether to **Hide authorization headers and cookies**. Hiding them is on to begin with. On Linux, these switches read **Include Response Bodies** and **Hide Authorization Headers and Cookies**.
 4. Click **Export…**.
 
 Encrypted connections are left out, since their requests can't be read. WebSocket messages are included.
 
 ## Copy a request
 
-From the **Request** menu, or a request's right-click menu:
+Use the **Request** menu, or a request's right-click menu. On Linux, use the right-click menu, or **More** (⋮) at the top of the request's details:
 
 <Tabs syncKey="os">
 <TabItem label="Mac">
@@ -75,6 +87,13 @@ From the **Request** menu, or a request's right-click menu:
 - **Copy URL** (Ctrl+Shift+C).
 - **Copy as cURL** (Ctrl+Alt+C): a `curl` command that sends the same request. It includes authorization headers and cookies as they are, so check it before you share it. It's written for bash and shells like it, so run it in Git Bash or WSL rather than PowerShell or Command Prompt.
 - **Copy response body**, unpacked. Images copy as images.
+
+</TabItem>
+<TabItem label="Linux">
+
+- **Copy URL** (Ctrl+Shift+C).
+- **Copy as cURL** (Ctrl+Alt+C): a `curl` command that sends the same request. It includes authorization headers and cookies as they are, so check it before you share it. It's written for bash and zsh.
+- **Copy Response Body**, unpacked. Images copy as images.
 
 </TabItem>
 </Tabs>

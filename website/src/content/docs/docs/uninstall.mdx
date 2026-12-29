@@ -1,6 +1,6 @@
 ---
 title: Uninstall Reqly
-description: Remove Reqly, its certificate and its data from your Mac or PC, and from your devices.
+description: Remove Reqly, its certificate and its data from your computer, and from your devices.
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
@@ -31,6 +31,26 @@ brew uninstall --zap --cask reqly
 Uninstalling also puts your proxy settings back if they still point at Reqly, and removes Reqly from File Explorer's choices for `.reqly` and `.har` files. There's no helper to remove.
 
 To remove only the certificate, and keep Reqly: in **Settings › HTTPS**, click **Remove…**, then **Remove certificate**, and confirm when Windows asks.
+
+</TabItem>
+<TabItem label="Linux">
+
+1. Stop capturing: turn off **Capture**.
+2. Remove the certificate: in **Settings › HTTPS**, click **Remove Certificate…**, then **Remove Certificate**, and enter an administrator's password. To open Settings, choose **Main Menu › Settings** (Ctrl+,): the main menu is the ☰ button at the top of the sidebar.
+3. Quit Reqly: choose **Main Menu › Quit** (Ctrl+Q), or **Quit Reqly** in its menu in the notification area. Closing its window can leave it running there.
+4. In a terminal, run:
+
+   ```bash
+   sudo apt purge reqly
+   ```
+
+Purging also takes out the apt source, the key and `/etc/default/reqly` that Reqly's package wrote. `sudo apt remove reqly` leaves them, so `sudo apt install reqly` brings Reqly back. But only an installed Reqly brings the repository's next key, so once the repository signs with a newer one, `apt update` fails on the source a removed Reqly left. To uninstall for good, purge.
+
+Purging leaves a source you [added by hand](/docs/install/#add-it-by-hand) working, with its key, and `/var/lib/reqly/keyring`, Reqly's note of that key, so an older Reqly package you install later leaves a newer key in place. An `/etc/default/reqly` you wrote yourself, such as one with `add_repository=no`, stays too: purging takes out only a `repository_added` line Reqly's package added to it.
+
+Uninstalling takes Reqly's certificate out of your computer's list, for every account on it. But it can't reach your home folder, so remove the certificate first, or your browsers go on trusting it. Nor does it put your proxy settings back, so stop capturing first. There's no helper to remove. If your account can't use `sudo`, see [Debian accounts without sudo](/docs/install/#debian-accounts-without-sudo).
+
+To remove only the certificate, and keep Reqly, do step 2 alone. Or quit Reqly, and run `reqly --remove-certificate` in a terminal.
 
 </TabItem>
 </Tabs>
@@ -64,10 +84,63 @@ To delete them all, type `%LOCALAPPDATA%\Reqly` in File Explorer's address bar, 
 If you kept the certificate, it's still among the ones Windows trusts for you. To remove it, open the certificate manager, `certmgr.msc`, and look for **Reqly CA** under **Trusted Root Certification Authorities**, then **Certificates**.
 
 </TabItem>
+<TabItem label="Linux">
+
+These stay in your home folder until you delete them:
+
+- `~/.config/reqly`: `Settings.json`, `Rules.json`, `Connections.json`, `Devices.json` and `Protobuf.json`, your settings, rules, connections, devices and the list of `.proto` files.
+- `~/.local/state/reqly`: the `Crashes` folder, with your newest crash reports, and what a crash or a power cut left: a live session's traffic, in `Sessions`, and a copy of your proxy settings, in `ProxyRestore.json`.
+- `~/.local/share/reqly`: Reqly's certificate without its key, your computer's list of certificates with Reqly's added, for Reqly's terminal, and a record of where the certificate went. If Reqly couldn't use your keyring, it keeps the certificate and its key there too, in `Certificate.dat`, and the upstream proxy's password and the client certificates' keys, in `Secrets.json`.
+- In your keyring, if you used them: **Reqly Certificate Authority**, the certificate and its key, and **Reqly Secrets**, the upstream proxy's password and the client certificates' keys. Delete them in your desktop's passwords app.
+
+To delete the folders:
+
+```bash
+rm -r ~/.config/reqly ~/.local/state/reqly ~/.local/share/reqly
+```
+
+If you've set `XDG_CONFIG_HOME`, `XDG_STATE_HOME` or `XDG_DATA_HOME`, the folders are in those instead.
+
+If you kept the certificate, uninstalling took it out of your computer's list, but your browsers trust it until it expires, two years after Reqly made it. To remove it, use `certutil`, from the `libnss3-tools` package that came with Reqly. If it's gone, `sudo apt install libnss3-tools` brings it back. List Reqly's certificates, then delete each by its name, such as `Reqly CA 2026-10-31 12.00`:
+
+```bash
+certutil -d sql:$HOME/.pki/nssdb -L | grep 'Reqly CA'
+certutil -d sql:$HOME/.pki/nssdb -D -n 'Reqly CA 2026-10-31 12.00'
+```
+
+Do the same in each of these folders you have, with its path in place of `$HOME/.pki/nssdb`:
+
+- `$HOME/.pki/nssdb` and `$HOME/.local/share/pki/nssdb`, for Chrome, Chromium, Edge, Brave and Electron apps;
+- `$HOME/snap/chromium/current/.local/share/pki/nssdb`, or `$HOME/snap/chromium/current/.pki/nssdb`, for Chromium's snap;
+- each profile's folder in `$HOME/.mozilla/firefox`, `$HOME/.config/mozilla/firefox`, `$HOME/.local/share/mozilla/firefox`, `$HOME/snap/firefox/common/.mozilla/firefox` or `$HOME/.var/app/org.mozilla.firefox/.mozilla/firefox`, for Firefox. Close Firefox first.
+
+If you imported it in Chrome's or Chromium's own settings, delete it there, in **Settings › Privacy and security › Security › Manage certificates › Local certificates › Installed by you**, under **Trusted Certificates**.
+
+</TabItem>
 </Tabs>
+
+### Put your proxy settings back by hand
+
+On Linux, uninstalling doesn't change your proxy settings. Reqly puts them back itself when it stops capturing. But if you uninstall Reqly while it's capturing, and your computer loses power before it stops, they may still point at Reqly's port, where nothing answers, so your apps can't connect. Then put them back yourself.
+
+On GNOME, Cinnamon and other desktops with GNOME's proxy settings, if you had no proxy before:
+
+```bash
+gsettings set org.gnome.system.proxy mode 'none'
+```
+
+On KDE Plasma, run that too, since Reqly sets GNOME's settings there as well, where they're installed. Then, on Plasma 6:
+
+```bash
+kwriteconfig6 --file kioslaverc --group 'Proxy Settings' --key ProxyType 0
+```
+
+On Plasma 5, it's `kwriteconfig5`. Then restart your apps, or log out and back in. If you had a proxy of your own, set it again in your desktop's settings instead.
+
+That power cut also leaves `~/.config/autostart/net.reqly.Reqly-restore-proxy.desktop`, which would have put your settings back as you logged in. Without Reqly it does nothing, so delete it.
 
 ## On your devices
 
 - **iPhone and iPad:** remove Reqly's profile in **Settings › General › VPN & Device Management**, and set the Wi-Fi network's proxy back to **Off**.
 - **Android:** remove Reqly's certificate in its security settings, and set the Wi-Fi network's proxy back to **None**.
-- **Android emulators:** in the Devices window, click **Stop Using Reqly** on the Mac, or **Stop using Reqly** on Windows, before you remove Reqly.
+- **Android emulators:** in the Devices window, click **Stop Using Reqly** on the Mac or Linux, or **Stop using Reqly** on Windows, before you remove Reqly.

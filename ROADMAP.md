@@ -40,7 +40,7 @@ Everything from Phase 1 on Windows 11, built on the same core. A session saved o
 
 ## Phase 3 — Reqly for Linux
 
-Everything from Phase 1 on Debian, Ubuntu and the systems based on them, such as Linux Mint, built on the same core. A session saved on a Mac or a Windows PC opens on Linux, and the other way around.
+Everything from Phase 1 on Ubuntu 24.04 and 26.04, and Debian 13, built on the same core. A session saved on a Mac or a Windows PC opens on Linux, and the other way around.
 
 - [x] Capture Linux apps' traffic on GNOME and KDE with one switch. Reqly sets your desktop's proxy and always puts it back.
 - [x] HTTPS decryption, set up for your browsers and command-line tools, and removable at any time.

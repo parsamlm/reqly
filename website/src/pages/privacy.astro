@@ -10,16 +10,20 @@ import { links } from '../links';
 	<article class="prose">
 		<h1>Privacy</h1>
 		<p class="lead">
-			Reqly keeps your traffic on your computer, on the Mac and on Windows. It has no account, no
-			analytics and no tracking.
+			Reqly keeps your traffic on your computer, on the Mac, on Windows and on Linux. It has no
+			account, no analytics and no tracking.
 		</p>
 
 		<h2>What the app sends</h2>
 		<ul>
 			<li>
-				<strong>A check for updates,</strong> to GitHub, once a day, and on Windows also half a minute
-				after Reqly opens. A newer version downloads from GitHub too. Like any web request, it shows
-				GitHub your IP address. You can turn it off in Settings.
+				<strong>A check for updates,</strong> to GitHub, once a day, and on Windows and Linux also half
+				a minute after Reqly opens. A newer version downloads from GitHub too. Like any web request,
+				it shows GitHub your IP address. You can turn it off in Settings. On Linux, the check reads
+				apt.reqly.net, which GitHub Pages serves, and apt does too, as with your other updates.
+				Turning the check off doesn't stop apt: it reads apt.reqly.net for as long as Reqly's apt
+				source is there, and <a href="/docs/install/#stop-reqly-adding-it">Install Reqly</a> says how
+				to take that out.
 			</li>
 			<li><strong>Requests you send yourself,</strong> to the servers you choose.</li>
 			<li>
@@ -36,6 +40,7 @@ import { links } from '../links';
 		<p>
 			On the Mac, the key to Reqly's certificate and the passwords and keys for your connections
 			stay in your keychain. On Windows, they stay in files that Windows encrypts for your account.
+			On Linux, they stay in your keyring, or in files only you can read if Reqly can't use one.
 		</p>
 
 		<h2>This website</h2>
@@ -44,8 +49,8 @@ import { links } from '../links';
 			addresses for security, as GitHub's privacy statement describes.
 		</p>
 		<p>
-			The docs remember whether to show you the Mac or the Windows steps, and your choice of light or
-			dark, if you make one. Your browser keeps that, and it isn't sent anywhere.
+			The docs remember whether to show you the Mac, the Windows or the Linux steps, and your choice
+			of light or dark, if you make one. Your browser keeps that, and it isn't sent anywhere.
 		</p>
 
 		<h2>Questions</h2>

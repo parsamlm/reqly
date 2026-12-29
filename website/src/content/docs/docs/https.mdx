@@ -5,7 +5,7 @@ description: Install Reqly's certificate, and choose the hosts Reqly decrypts.
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-Most traffic is HTTPS, which is encrypted. To show what's inside, Reqly creates its own certificate on your computer, and macOS or Windows trusts it for your user account. Reqly then decrypts only the hosts you choose. Everything else passes through untouched.
+Most traffic is HTTPS, which is encrypted. To show what's inside, Reqly creates its own certificate on your computer, and macOS or Windows trusts it for your user account. On Linux, Reqly adds it to your browsers and to your computer's list of certificates. Reqly then decrypts only the hosts you choose. Everything else passes through untouched.
 
 ## Install the certificate
 
@@ -28,13 +28,23 @@ If you cancel the password prompt, the certificate is made but not trusted, and 
 There's no password to enter. If you say no, the certificate is made but not trusted, and Reqly decrypts nothing: Settings says **Windows doesn't trust the Reqly certificate**. Click **Trust certificate…** to try again.
 
 </TabItem>
+<TabItem label="Linux">
+
+1. Open the main menu, the ☰ button at the top of the sidebar, and choose **Set Up HTTPS…**.
+2. Under **Add It To**, each place that can trust the certificate is on. Turn off any you don't want, and click **Continue**.
+3. Enter the passwords Linux asks for: your keyring's, if it asks, to keep Reqly's key in it, and an administrator's, to add the certificate to your computer's list.
+4. Click **Done**, and restart your browsers and the other apps that are open, so they read the certificate.
+
+Only your computer's list, **Command-Line Tools and Most Other Apps**, needs an administrator's password, since it's for every account on your computer. **Chrome and Other Browsers Built on It** and **Firefox** need none. If you close the password dialog, the certificate is made, but your computer's list doesn't trust it: click **Trust…** beside it in **Settings › HTTPS** to try again. If you close the keyring's question, Reqly keeps its key in a file only you can read.
+
+</TabItem>
 </Tabs>
 
-Once it's trusted, Settings says **The Reqly certificate is installed and trusted**. Its name is **Reqly CA**, followed by the date and time it was made, and it never leaves your computer. To find it on the Mac, click **Show in Keychain Access**. On Windows, click **Open certificate manager**, and look under **Trusted Root Certification Authorities**, then **Certificates**.
+Once it's trusted, Settings says **The Reqly certificate is installed and trusted**. On Linux, **Reqly's Certificate** says **Decrypting**, and **Where It's Trusted** shows each place, with its status, such as **Trusted**. Its name is **Reqly CA**, followed by the date and time it was made, and it never leaves your computer. To find it on the Mac, click **Show in Keychain Access**. On Windows, click **Open certificate manager**, and look under **Trusted Root Certification Authorities**, then **Certificates**.
 
 ## Choose the hosts to decrypt
 
-In **Settings › HTTPS**, under **Decrypt HTTPS for these hosts**:
+In **Settings › HTTPS**, under **Decrypt HTTPS for these hosts**, or **Decrypt HTTPS for These Hosts** on Linux:
 
 <Tabs syncKey="os">
 <TabItem label="Mac">
@@ -50,11 +60,17 @@ In **Settings › HTTPS**, under **Decrypt HTTPS for these hosts**:
 2. Click **Add host**, or press Enter.
 
 </TabItem>
+<TabItem label="Linux">
+
+1. Type a host in **Add Host**, such as `api.example.com`, or `*.example.com` for its subdomains.
+2. Press Enter.
+
+</TabItem>
 </Tabs>
 
-Each host has a switch of its own, so you can stop decrypting it without removing it. To remove a host on the Mac, select it and press Delete, or click **−**. On Windows, click the trash button beside it.
+Each host has a switch of its own, so you can stop decrypting it without removing it. To remove a host on the Mac, select it and press Delete, or click **−**. On Windows and Linux, click the trash button beside it.
 
-You can also decide from the request list. Right-click an encrypted request, and choose **Decrypt** followed by its host. Its next requests show up decrypted. To undo it, choose **Stop Decrypting** on the Mac, or **Stop decrypting** on Windows.
+You can also decide from the request list. Right-click an encrypted request, and choose **Decrypt** followed by its host. Its next requests show up decrypted. To undo it, choose **Stop Decrypting** on the Mac and Linux, or **Stop decrypting** on Windows.
 
 ### How hosts match
 
@@ -63,11 +79,13 @@ You can also decide from the request list. Right-click an encrypted request, and
 
 ## Decrypt all hosts
 
-**Decrypt all hosts** decrypts every host except the ones you switch off in the list. It isn't recommended: some apps stop working when their traffic is decrypted.
+**Decrypt all hosts**, or **Decrypt All Hosts** on Linux, decrypts every host except the ones you switch off in the list. It isn't recommended: some apps stop working when their traffic is decrypted.
 
 ## Apps that accept only their own certificate
 
 Some apps accept only their own certificate, and their requests fail when Reqly decrypts them. Such a request shows as **Failed**, and its details say the app didn't accept Reqly's certificate. Stop decrypting the host, and its traffic passes through encrypted again.
+
+On Linux, some apps keep a list of certificates of their own, which Reqly's places don't reach, such as Node from nodejs.org or nvm, Python in a virtual environment, and Docker containers. **Settings › HTTPS** lists them under **Not Covered**, each with a fix you can copy. A terminal from **Main Menu › Open Terminal** covers most command-line tools, Node's and Python's included.
 
 ## Remove the certificate
 
@@ -80,6 +98,13 @@ In **Settings › HTTPS**, click **Remove Certificate…**, then **Remove Certif
 <TabItem label="Windows">
 
 In **Settings › HTTPS**, under **Remove certificate**, click **Remove…**, then **Remove certificate**, and confirm when Windows asks. Reqly stops decrypting, and removes its certificate and key from your PC.
+
+</TabItem>
+<TabItem label="Linux">
+
+In **Settings › HTTPS**, click **Remove Certificate…**, then **Remove Certificate**, and enter an administrator's password when Linux asks. Reqly stops decrypting, and removes its certificate from your browsers and your computer's list, and its key.
+
+Remove it before you uninstall Reqly: uninstalling takes it out of your computer's list, but not out of your browsers, and leaves its key. With Reqly quit, `reqly --remove-certificate` does the same in a terminal.
 
 </TabItem>
 </Tabs>
