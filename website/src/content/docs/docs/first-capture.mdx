@@ -26,9 +26,16 @@ Do any of these:
 - In the notification area, at the end of the taskbar, click Reqly's icon, and turn on the switch at the top of its panel. At first, the icon may be under **Show hidden icons**.
 
 </TabItem>
+<TabItem label="Linux">
+
+- Turn on the **Capture** switch at the top of the window, above the list of requests.
+- Press Ctrl+R.
+- In the notification area, open the menu of Reqly's icon, and choose **Start Capturing**. Not every desktop shows the icon: see [Linux desktops](#linux-desktops).
+
+</TabItem>
 </Tabs>
 
-While Reqly captures, the button reads **Capturing**, with a teal dot, and the status bar at the bottom says **Capturing on port 9090**.
+While Reqly captures, the button reads **Capturing**, with a teal dot, and the status bar at the bottom says **Capturing on port 9090**. On Linux, the **Capture** switch is on, and the status line under the list starts with a teal dot. It says **Capturing on port 9090**, then whose proxy setting Reqly set, such as **Proxy set for GNOME**.
 
 ## Allow the helper, once
 
@@ -39,7 +46,7 @@ On the Mac only: the first time you start capturing, Reqly asks you to allow its
 
 Capturing starts as soon as you allow it.
 
-On Windows, there's no helper to allow. Reqly changes your proxy settings itself, without administrator rights, and capturing starts at once.
+On Windows and Linux, there's no helper to allow. Reqly changes your proxy settings itself, without administrator rights, and capturing starts at once.
 
 :::note[Your settings always come back]
 <Tabs syncKey="os">
@@ -53,6 +60,11 @@ The helper changes only the HTTP and HTTPS proxy of your Mac's network services.
 Reqly changes only the HTTP and HTTPS proxy in your Windows account's proxy settings. It puts them back when you stop capturing, when you quit Reqly, and even if Reqly quits unexpectedly. If your PC shuts down while Reqly captures, Reqly puts them back the next time it opens.
 
 </TabItem>
+<TabItem label="Linux">
+
+Reqly points your desktop's proxy setting at itself: GNOME's, KDE's or both, as [Linux desktops](#linux-desktops) shows. It puts yours back when you stop capturing, when you quit Reqly, and even if Reqly quits unexpectedly. If your computer shuts down while Reqly captures, Reqly puts it back when you next log in.
+
+</TabItem>
 </Tabs>
 :::
 
@@ -64,15 +76,17 @@ Select a request to see its headers, body and timing. See [The request list and 
 
 ## Stop capturing
 
-Click **Capturing**, or press the shortcut again: ⌘R on the Mac, Ctrl+R on Windows. Reqly puts your proxy settings back.
+Click **Capturing**, or press the shortcut again: ⌘R on the Mac, Ctrl+R on Windows. On Linux, turn off the **Capture** switch, or press Ctrl+R. Reqly puts your proxy settings back.
 
-The requests stay in the list until you clear them or quit Reqly. To clear them, choose **Capture › Clear Traffic** (⌘K) on the Mac, or **Capture › Clear traffic** (Ctrl+K) on Windows. Quitting deletes them, unless you [save them as a session](/docs/sessions/).
+The requests stay in the list until you clear them or quit Reqly. To clear them, choose **Capture › Clear Traffic** (⌘K) on the Mac, or **Capture › Clear traffic** (Ctrl+K) on Windows. On Linux, click the trash button above the list, **Clear Traffic**, or press Ctrl+K. Quitting deletes them, unless you [save them as a session](/docs/sessions/).
 
 On Windows, closing Reqly's window doesn't quit it: while **Show Reqly in the notification area** is on in **Settings › General**, Reqly keeps running there, and keeps capturing if it was. To quit, choose **File › Quit Reqly** (Ctrl+Q), or click Reqly's icon in the notification area and choose **Quit Reqly**.
 
+On Linux, it's the same where your desktop shows Reqly's icon: while **Show Reqly in the Notification Area** is on in **Settings › General**, closing the window leaves Reqly running there, capturing if it was. Without the icon, closing the window stops capturing, and Reqly quits. To quit, open the main menu, the ☰ button at the top of the sidebar, and choose **Quit** (Ctrl+Q), or choose **Quit Reqly** in the icon's menu.
+
 ## Start capturing when Reqly opens
 
-Open Settings, with **Reqly › Settings…** on the Mac, or the gear button at the right end of the title bar on Windows. In **General**, turn on **Start capturing when Reqly opens**.
+Open Settings, with **Reqly › Settings…** on the Mac, the gear button at the right end of the title bar on Windows, or **Main Menu › Settings** (Ctrl+,) on Linux. In **General**, turn on **Start capturing when Reqly opens**, or **Start Capturing When Reqly Opens** on Linux.
 
 ## Apps that don't use your proxy settings
 
@@ -95,6 +109,45 @@ curl.exe -x 127.0.0.1:9090 http://example.com
 In PowerShell, type `curl.exe`: there, `curl` alone can stand for PowerShell's own `Invoke-WebRequest`.
 
 </TabItem>
+<TabItem label="Linux">
+
+```bash
+curl -x 127.0.0.1:9090 http://example.com
+```
+
+Command-line tools go by the proxy variables of the terminal they run in, not by your desktop's setting. Choose **Main Menu › Open Terminal**, and in the terminal it opens, curl, wget, git, Python and most other tools go through Reqly. For a terminal that's already open, choose **Copy Terminal Setup**, and paste what it copies.
+
+</TabItem>
 </Tabs>
 
 For an app that can't use a proxy at all, use a [reverse proxy](/docs/connections/#reverse-proxies).
+
+## Linux desktops
+
+On Linux, the proxy setting Reqly changes, and whether its icon shows in the notification area, depend on your desktop:
+
+| Desktop | Proxy set while capturing | Icon in the notification area |
+|---|---|---|
+| GNOME, on Ubuntu | GNOME's | Yes |
+| GNOME, on Debian | GNOME's | With the AppIndicator extension, below |
+| KDE Plasma | KDE's, and GNOME's where its settings are installed | Yes |
+| Cinnamon | GNOME's | Yes |
+| Other desktops, such as Xfce | Not tried yet. Use **Open Terminal**, or point apps at `127.0.0.1` and Reqly's port | Not tried yet |
+
+The status line says whose setting Reqly set: **Proxy set for GNOME**, **Proxy set for KDE** or **Proxy set for GNOME and KDE**. **Desktop proxy not set** means no setting points at Reqly, so it captures only the apps you point at it, and what you start from **Open Terminal**.
+
+On Debian's GNOME, the icon needs the AppIndicator extension:
+
+```bash
+sudo apt install gnome-shell-extension-appindicator
+```
+
+Then log out and back in, and turn the extension on in GNOME's Extensions app, if it's off. Without the icon, closing Reqly's window stops capturing, and Reqly quits.
+
+Which apps follow the setting:
+
+- **Browsers,** such as Firefox and Chromium, follow it. Apps keep connections they already had open, so restart Firefox, and the other apps you opened before you started capturing, to capture all of their traffic.
+- **Command-line tools** don't. Start them from **Open Terminal**: see [Apps that don't use your proxy settings](#apps-that-dont-use-your-proxy-settings).
+- **On other desktops,** browsers may not follow it either. Then the status line says **Restart apps you opened earlier, or start them from Open Terminal**.
+
+When you stop capturing, terminals you opened while capturing may still point at Reqly. The status line says so, such as **GNOME Terminal tabs opened while capturing still point at Reqly, so open a new window**.

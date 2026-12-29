@@ -1,6 +1,6 @@
 # Reqly for Linux
 
-[Phase 3](../ROADMAP.md#phase-3--reqly-for-linux) of the roadmap: everything from the Mac app on Debian, Ubuntu and the systems based on them, sharing the Swift core with the Mac and Windows apps. Its code goes in this folder.
+[Phase 3](../ROADMAP.md#phase-3--reqly-for-linux) of the roadmap: everything from the Mac app on Ubuntu 24.04 and 26.04, and Debian 13, sharing the Swift core with the Mac and Windows apps. Its code goes in this folder. It's in beta, on [GitHub Releases](https://github.com/parsamlm/reqly/releases), as Reqly for Linux, and apt keeps it up to date from [apt.reqly.net](https://apt.reqly.net), as [Installing](#installing) says.
 
 The app is Swift, with GTK 4 and libadwaita, and links the core and the [core interface](../core-interface) directly, in one process. `libReqlyCore.so`, built from [windows/ReqlyCore](../windows/ReqlyCore), stays a check that the core interface builds and runs on Linux.
 
@@ -10,6 +10,28 @@ The app is Swift, with GTK 4 and libadwaita, and links the core and the [core in
 | `packaging/` | The package's files, which `scripts/package.sh` packs: `control.in`, its control file, with what it depends on; `reqly`, the launcher, `/usr/bin/reqly`, which runs the program with Swift's backtracer told to write a crash's report in Reqly's Crashes folder; `reqly-trust`, the helper that adds Reqly's root to the computer's list as root, and its polkit action, `net.reqly.trust.policy`; `postinst.in`, which copies the apt repository's key where apt reads it, when it's at least as new as the one it copied before, and adds Reqly's apt source, unless `/etc/default/reqly` says `add_repository=no`; `postrm`, which takes every account's root out of the computer's list as the package is removed, and on purge what `postinst` wrote, as its header says; `net.reqly.Reqly.metainfo.xml`, what Software and App Center say of Reqly; `reqly.1`, the manual page; `acknowledgements.json`, the licenses list Open-Source Licenses shows, and `copyright`, the package's, both written by `tools/acknowledgements.py --app linux`; `lintian-overrides`, what lintian says of the package that's on purpose, with why; `apport-report-ignore`, which leaves Reqly's crashes to Reqly on Ubuntu; `net.reqly.Reqly.desktop`, the app's desktop file, and `net.reqly.Reqly.xml`, its file types, Reqly's sessions and HAR files; `net.reqly.Reqly.Devel.desktop`, a development build's desktop file, which the package leaves out; and `icons/`, the app's icon at the sizes GNOME shows, from 16 to 512 pixels, in the hicolor theme's folders, with a development build's striped `net.reqly.Reqly.Devel` beside it, which `tools/linux_icon.py` renders from `design/logo/Reqly.icon` on a Mac, the striped one with `--devel`, and the notification area's glyph, `symbolic/apps/net.reqly.Reqly-symbolic.svg`, the Mac's menu-bar mark in Windows' 16-pixel layout, with a pixel's gap between the line across and the line inside the disc, which panels paint in their text's color. A run from the build folder finds them in the checkout it was built from, and writes the glyph to its run-time folder for panels. |
 | `docker/` | The image the package is built and tested in, `reqly-linux-dev:noble`: Ubuntu 24.04 with Swift 6.4.1 and the development packages. |
 | `scripts/` | `app.sh` builds and tests the package, and runs the app's self-check through `self-check.sh`, whose parts read the window's accessibility tree with `accessibility-tree.py`. `core.sh` builds and tests the core, the core interface, or `libReqlyCore.so`. `stage-core.sh` gathers a release build of `libReqlyCore.so` with the parts of Swift's runtime it needs, and `check-core.sh` checks that they start on a system without Swift, with `smoke.c`, a small program that loads the library and sends a request through it. `package.sh` makes the package, a `.deb`, from the release program, and `check-package-apt.sh` checks what it does to apt as it's installed, upgraded, removed and purged. `apt-repository.sh` builds and checks apt.reqly.net's tree from the Linux releases, which `check-apt-repository.sh` checks. `release-version.sh`, `release-draft.sh` and `apt-publish.sh` are the release workflows' steps, and `throwaway-keyring.sh` makes a throwaway key's keyring, for CI's package and for runs by hand until Reqly's key is set up; `check-release-scripts.sh` checks them all. `check-debian-versions.sh` checks dpkg's order of versions against `DebianVersion`'s tests. `symbolicate.sh` gives the function and the line of each of Reqly's frames in a crash's report, from that build's debug information, which `check-symbolicate.sh` checks. |
+
+## Installing
+
+Reqly for Linux runs on Ubuntu 24.04 or 26.04, or Debian 13, on amd64 (Intel and AMD computers) or arm64 (Arm computers); `dpkg --print-architecture` says which yours is. Each release is tagged `linux-v<version>` and named for its version, as Reqly for Linux 1.0.0-beta.1 is, with a package for each architecture, such as `reqly-1.0.0-beta.1-amd64.deb` and `reqly-1.0.0-beta.1-arm64.deb`, and their sums in `SHA256SUMS`. It's never GitHub's latest release, which is the Mac's, so take the newest Reqly for Linux from the [releases](https://github.com/parsamlm/reqly/releases), or from [Install Reqly](https://reqly.net/docs/install/) on reqly.net. A `.deb` installs for the whole computer, so it takes an administrator's password. From the folder you downloaded it to:
+
+```bash
+sudo apt install ./reqly-1.0.0-beta.1-amd64.deb   # the file you downloaded
+```
+
+apt brings what Reqly needs from your system's own archives, such as GTK 4, libadwaita, GtkSourceView 5 and NSS's `certutil`. Install the newest release's package rather than an older one's, since each carries Reqly's apt key as it was when it was released, as the Installing note under [On a desktop](#on-a-desktop) explains.
+
+As it installs, the package adds Reqly's apt repository, `https://apt.reqly.net`, as `/etc/apt/sources.list.d/reqly.sources`, with its key in `/usr/share/keyrings/reqly-archive-keyring.pgp`, so your system's updates install Reqly's, through apt, and `sudo apt update && sudo apt upgrade` gets them at once. A release's package adds the `stable` suite, which has Reqly's releases, and a beta's the `beta` suite, which has its betas and releases. A release installed over a beta's source you haven't changed moves it to `stable`; to keep the betas, change `stable` to `beta` in the file, as Reqly's package leaves a file you've changed as you left it. To install Reqly without the source, write `add_repository=no` in `/etc/default/reqly` first. Deleting the source once it's added works too: Reqly's package won't add it again. [Install Reqly](https://reqly.net/docs/install/) says how to add it by hand.
+
+Reqly's apt key, whose subkey signs apt.reqly.net, has this fingerprint:
+
+```text
+D3FD 82DA 7824 53FC 1CCE 349E 0C8B CFC4 E62A BF5E
+```
+
+apt.reqly.net's own page gives it too. If you have gpg, `gpg --show-keys /usr/share/keyrings/reqly-archive-keyring.pgp` shows the key apt reads.
+
+`sudo apt remove reqly` keeps Reqly's apt source and its key, so `sudo apt install reqly` brings Reqly back, and `sudo apt purge reqly` takes them out too. Remove Reqly's certificate before either, as the Uninstalling note under [On a desktop](#on-a-desktop) explains.
 
 ## Building the package
 

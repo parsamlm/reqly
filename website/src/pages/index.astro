@@ -38,10 +38,10 @@ const features = [
 	},
 	{
 		title: 'Save and share.',
-		text: 'Save a session and open it on a Mac or a PC. Export HAR files with secrets hidden, and copy any request as cURL.',
+		text: 'Save a session and open it on the Mac, Windows or Linux. Export HAR files with secrets hidden, and copy any request as cURL.',
 	},
 	{
-		title: 'Made for the Mac and Windows.',
+		title: 'Made for the Mac, Windows and Linux.',
 		text: "Each app uses its system's own controls, follows light and dark mode, and has keyboard shortcuts. On the Mac, VoiceOver works throughout.",
 	},
 ];
@@ -52,8 +52,8 @@ const next = [
 		text: "Out of beta, with a signed installer, and in winget, Windows' package manager.",
 	},
 	{
-		title: 'Linux',
-		text: 'The same app for Debian, Ubuntu and the systems based on them, kept up to date with apt.',
+		title: 'Linux 1.0',
+		text: 'Out of beta, and the beta updates to it through apt, with your other updates.',
 	},
 	{
 		title: 'iPhone and iPad',
@@ -68,18 +68,20 @@ const next = [
 
 <Site
 	title="Reqly: see what your apps send and receive"
-	description="Reqly is a free, open-source traffic inspector for the Mac and Windows. Every request your apps make, clearly laid out, in a native app."
+	description="Reqly is a free, open-source traffic inspector for the Mac, Windows and Linux. Every request your apps make, clearly laid out, in a native app."
 >
 	<section class="hero">
 		<div class="container">
 			<img class="hero-icon" src={icon} alt="" width="112" height="112" />
 			<h1>See what your apps send and receive.</h1>
 			<p class="lead">
-				Reqly is a free, open-source traffic inspector for the Mac and Windows. Every request your
-				apps make, clearly laid out, in a native app.
+				Reqly is a free, open-source traffic inspector for the Mac, Windows and Linux. Every request
+				your apps make, clearly laid out, in a native app.
 			</p>
-			{/* The download for the visitor's system, as Site.astro's head script works it out, and
-			    both for anyone else. site.css hides what isn't for the visitor. */}
+			{/* The download for the visitor's system, as Site.astro's head script works it out. On
+			    Linux that's both packages, for Intel or AMD and for Arm, since the browser can't say
+			    which fits. Anyone else gets the Mac's and Windows' downloads, and the way to Linux's in
+			    Get Reqly. site.css hides what isn't for the visitor. */}
 			<div class="buttons">
 				<a class="button primary" href={links.mac} data-for="mac other">Download for Mac</a>
 				<a
@@ -88,20 +90,46 @@ const next = [
 					data-for="windows other"
 					aria-describedby="hero-windows-note">Download the Windows beta</a
 				>
+				<a
+					class="button primary"
+					href={links.linuxDebAmd64}
+					data-for="linux"
+					aria-describedby="hero-linux-note"
+				>
+					<span>Download for Intel or AMD<span class="visually-hidden"> (the Linux beta, amd64)</span></span>
+				</a>
+				<a
+					class="button primary"
+					href={links.linuxDebArm64}
+					data-for="linux"
+					aria-describedby="hero-linux-note"
+				>
+					<span>Download for Arm<span class="visually-hidden"> (the Linux beta, arm64)</span></span>
+				</a>
+				<a class="button primary" href="#get-reqly" data-for="other">Get the Linux beta</a>
 				<a class="button secondary" href={links.github}>View on GitHub</a>
 			</div>
 			<p class="fine-print" data-for="mac">Free and open source&nbsp;· macOS&nbsp;26 or later&nbsp;· Signed and notarized</p>
 			<p class="fine-print" data-for="windows">
 				Free and open source&nbsp;· Windows&nbsp;11&nbsp;· <a href={links.windows}>What's in the beta</a>
 			</p>
-			<p class="fine-print" data-for="other">Free and open source&nbsp;· macOS&nbsp;26 or later&nbsp;· Windows&nbsp;11, in beta</p>
+			<p class="fine-print" data-for="linux">
+				Free and open source&nbsp;· Ubuntu&nbsp;24.04 or 26.04, or Debian&nbsp;13&nbsp;· <a href={links.linux}>What's in the beta</a>
+			</p>
+			<p class="fine-print" data-for="other">
+				Free and open source&nbsp;· macOS&nbsp;26 or later&nbsp;· Windows&nbsp;11 and Linux, in beta
+			</p>
 			<p class="fine-print" id="hero-windows-note" data-for="windows">
 				The installer isn't signed yet, so Windows may warn you about it: click More info, then Run anyway.
 			</p>
+			<p class="fine-print" id="hero-linux-note" data-for="linux">
+				Not sure which? In a terminal, <code>dpkg --print-architecture</code> says amd64 for Intel or AMD, or arm64 for Arm.
+			</p>
 			<p class="fine-print" data-for="mac">On Windows 11? <a href="#get-reqly">Try the beta</a>.</p>
 			<p class="fine-print" data-for="windows">On a Mac? <a href="#get-reqly">Get Reqly for Mac</a>.</p>
+			<p class="fine-print" data-for="linux">On a Mac or a Windows PC? <a href="#get-reqly">Get Reqly for it</a>.</p>
 			<p class="fine-print" data-for="other">
-				Reqly runs on a Mac or a Windows PC, and Linux comes next. Phones and tablets connect to it over Wi-Fi.
+				Reqly runs on a Mac, a Windows PC or a Linux computer. Phones and tablets connect to it over Wi-Fi.
 			</p>
 			<div class="reel">
 				<video
@@ -186,15 +214,16 @@ const next = [
 		</div>
 	</section>
 
-	{/* Both systems for everyone. Only the buttons' emphasis follows the visitor's system: the
-	    other one's button is a quiet one (site.css, data-quiet-on). */}
+	{/* Every system for everyone. Only the buttons' emphasis follows the visitor's system: the
+	    other systems' buttons are quiet ones (site.css, data-quiet-on). Linux has a button for
+	    each package, since the site can't tell an Arm computer from an Intel or AMD one. */}
 	<section class="get center" aria-labelledby="get-reqly">
 		<div class="container">
 			<h2 id="get-reqly" class="section-title">Get Reqly</h2>
 			<div class="get-cards">
 				<article class="get-card" aria-labelledby="get-mac">
 					<h3 id="get-mac">Mac</h3>
-					<a class="button primary" href={links.mac} data-quiet-on="windows">Download for Mac</a>
+					<a class="button primary" href={links.mac} data-quiet-on="windows linux">Download for Mac</a>
 					<p class="or">or, with Homebrew:</p>
 					<code class="command">{links.homebrew}</code>
 					<p class="fine-print">macOS 26 or later. Signed and notarized. Reqly keeps itself up to date.</p>
@@ -204,7 +233,7 @@ const next = [
 					<a
 						class="button primary"
 						href={links.windowsSetup}
-						data-quiet-on="mac"
+						data-quiet-on="mac linux"
 						aria-describedby="get-windows-note">Download the Windows beta</a
 					>
 					<p class="fine-print">
@@ -216,6 +245,39 @@ const next = [
 						Run anyway.
 					</p>
 					<p class="fine-print"><a href={links.windows}>What's in the beta</a></p>
+				</article>
+				<article class="get-card" aria-labelledby="get-linux">
+					<h3 id="get-linux">Linux <span class="tag">Beta</span></h3>
+					<div class="buttons">
+						<a
+							class="button primary"
+							href={links.linuxDebAmd64}
+							data-quiet-on="mac windows"
+							aria-describedby="get-linux-note"
+						>
+							<span>Download for Intel or AMD<span class="visually-hidden"> (the Linux beta, amd64)</span></span>
+						</a>
+						<a
+							class="button primary"
+							href={links.linuxDebArm64}
+							data-quiet-on="mac windows"
+							aria-describedby="get-linux-note"
+						>
+							<span>Download for Arm<span class="visually-hidden"> (the Linux beta, arm64)</span></span>
+						</a>
+					</div>
+					<p class="fine-print">
+						Ubuntu 24.04 or 26.04, or Debian 13. Installs for every account, with an administrator's
+						password. It adds Reqly's apt repository, so apt keeps Reqly up to date with the rest of
+						your system.
+					</p>
+					<p class="fine-print" id="get-linux-note">
+						Not sure which? In a terminal, <code class="nowrap">dpkg --print-architecture</code> says
+						amd64 for Intel or AMD, or arm64 for Arm.
+					</p>
+					<p class="fine-print">
+						<a href="/docs/install/">How to install it</a>&nbsp;· <a href={links.linux}>What's in the beta</a>
+					</p>
 				</article>
 			</div>
 		</div>

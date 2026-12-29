@@ -35,6 +35,14 @@ When capturing can't start, the status bar says **Reqly couldn't start capturing
 Another app listens on Reqly's port. In **Settings › General**, choose another **Proxy port**, then start capturing again.
 
 </TabItem>
+<TabItem label="Linux">
+
+When capturing can't start, the status line under the list says **Reqly couldn't start capturing**, and why. There's no helper to allow on Linux, and no password to enter: Reqly sets your desktop's proxy itself.
+
+**"Another app already uses port 9090."**
+Another app listens on Reqly's port. In **Settings › General**, choose another **Port**, then start capturing again.
+
+</TabItem>
 </Tabs>
 
 ## An app's requests don't show up
@@ -43,19 +51,27 @@ Another app listens on Reqly's port. In **Settings › General**, choose another
 - Some apps, such as command-line tools, don't use your computer's proxy settings. Point them at Reqly yourself, at `127.0.0.1` and Reqly's port, or use a [reverse proxy](/docs/connections/#reverse-proxies).
 - A request that shows as **Encrypted connection** passes through without Reqly reading it. [Decrypt its host](/docs/https/) to see inside.
 
+On Linux, also:
+
+- Check that the status line says whose proxy setting Reqly set, such as **Proxy set for GNOME**. **Desktop proxy not set** means no setting points at Reqly: see [Linux desktops](/docs/first-capture/#linux-desktops).
+- Restart apps you opened before you started capturing, Firefox included.
+- Start command-line tools from a terminal set up for Reqly: open the main menu, the ☰ button at the top of the sidebar, and choose **Open Terminal**. For a terminal that's already open, choose **Copy Terminal Setup**, and paste what it copies.
+- If you opened Reqly with a session or HAR file, it captures nothing until you choose **Show Live Traffic** in that window's main menu.
+
 ## HTTPS requests fail
 
 While Reqly decrypts a host, a request can fail because the app didn't accept Reqly's certificate:
 
 - **Your computer, phone, simulator or emulator doesn't trust Reqly's current certificate,** for example after you made a new one. Install it again: see [Decrypt HTTPS](/docs/https/), [Phones and tablets](/docs/phones/#after-you-make-a-new-certificate) and [Simulators and emulators](/docs/simulators/).
-- **The app accepts only its own certificate.** Stop decrypting its host: right-click the request, and choose **Stop Decrypting** followed by the host on the Mac, or **Stop decrypting** on Windows. Its traffic then passes through encrypted.
+- **The app accepts only its own certificate.** Stop decrypting its host: right-click the request, and choose **Stop Decrypting** followed by the host on the Mac and Linux, or **Stop decrypting** on Windows. Its traffic then passes through encrypted.
 - **On Android 7 and later,** apps trust a certificate you installed only if they opt in. Debug builds of your own apps can: see [Your Android app](/docs/android-apps/).
+- **On Linux, the app keeps a list of certificates of its own,** or was open when you set up HTTPS. See [An app on Linux doesn't trust the certificate](#an-app-on-linux-doesnt-trust-the-certificate).
 
 **"The server's certificate isn't valid, so Reqly didn't send the request."**
-Reqly says why after that. If it says your computer doesn't trust the certificate the server sent, and it's your own server, with a certificate of its own, make your computer trust that certificate: on the Mac, in Keychain Access; on Windows, in its certificate manager, `certmgr.msc`, under **Trusted Root Certification Authorities**. If Reqly says the certificate isn't for this host, and it's a server on your computer that an emulator calls at `10.0.2.2`, the certificate has to be for `127.0.0.1`, where Reqly sends the request. One only for `10.0.2.2` or `localhost` isn't enough. Reqly 1.0.1 for Mac and Reqly for Windows 1.0.0-beta.2 send `10.0.2.2` to your network instead: see [Simulators and emulators](/docs/simulators/#android-emulators).
+Reqly says why after that. If it says your computer doesn't trust the certificate the server sent, and it's your own server, with a certificate of its own, make your computer trust that certificate: on the Mac, in Keychain Access; on Windows, in its certificate manager, `certmgr.msc`, under **Trusted Root Certification Authorities**; on Linux, in your computer's list of certificates. If Reqly says the certificate isn't for this host, and it's a server on your computer that an emulator calls at `10.0.2.2`, the certificate has to be for `127.0.0.1`, where Reqly sends the request. One only for `10.0.2.2` or `localhost` isn't enough. Reqly 1.0.1 for Mac and Reqly for Windows 1.0.0-beta.2 send `10.0.2.2` to your network instead: see [Simulators and emulators](/docs/simulators/#android-emulators).
 
 **"The server asked for a client certificate, and Reqly has none for this host."**
-Add the certificate in **Settings › Client Certificates** on the Mac, or **Settings › Client certificates** on Windows. See [Connections](/docs/connections/#client-certificates).
+Add the certificate in **Settings › Client Certificates** on the Mac, **Settings › Client certificates** on Windows, or under **Client Certificates** in **Settings › Connections** on Linux. See [Connections](/docs/connections/#client-certificates).
 
 ## Windows asks about Reqly's certificate
 
@@ -64,6 +80,27 @@ When you install Reqly's certificate, Windows shows a warning of its own and ask
 If you turned it down, **Settings › HTTPS** says **Windows doesn't trust the Reqly certificate**, and Reqly decrypts nothing. Click **Trust certificate…**, and confirm this time.
 
 Windows asks you to confirm again when you remove the certificate, or uninstall Reqly.
+
+## Linux asks for a password
+
+When you set up HTTPS, Linux may ask for two passwords. That's expected:
+
+- **An administrator's password,** to add Reqly's certificate to your computer's list, which is for every account on your computer. Removing the certificate asks for it again. Your browsers need no password.
+- **Your keyring's password,** to keep Reqly's key in it, or a new password, for a new keyring. If you close this question, Reqly keeps its key in a file only you can read.
+
+If you closed the password dialog, your computer's list doesn't trust the certificate: in **Settings › HTTPS**, **Command-Line Tools and Most Other Apps** says **Not Trusted**. Click **Trust…** beside it, and enter the password this time.
+
+**"No password dialog is available, so Reqly can't ask for an administrator's password."**
+Some setups, such as a tiling window manager on its own, have no password dialog. Then **Trust…** opens **Run These in a Terminal**, with the commands that add the certificate. Click **Copy Commands**, and run them in a terminal.
+
+## An app on Linux doesn't trust the certificate
+
+Apps read the certificates they trust as they start, so restart an app after you set up HTTPS, or after you click **Trust…**. If it still fails:
+
+- **A browser you haven't opened yet** has no list for Reqly to add to: Firefox, and Chrome and the browsers built on it, make theirs the first time they open. Until then, **Settings › HTTPS** says **Open Firefox once, then come back**, or **Open Chrome, or another browser built on it, once, then come back**. Open the browser, then open **Settings › HTTPS** again, and click **Trust…** beside it.
+- **Some apps keep a list Reqly doesn't reach,** such as Node from nodejs.org or nvm, Python in a virtual environment, Java you installed yourself, and Docker containers. **Settings › HTTPS** lists them under **Not Covered**, each with a fix you can copy.
+- **Command-line tools** mostly trust what your computer's list trusts. A terminal from **Main Menu › Open Terminal** covers most of the rest, Node's and Python's included.
+- **Chromium from the Snap Store** can't read what Reqly adds on some systems, such as Ubuntu 26.04. Then **Not Covered** lists **Chromium From the Snap Store**: import Reqly's certificate in Chromium's own settings, as its row says.
 
 ## Devices can't connect
 
@@ -81,10 +118,17 @@ Windows asks you to confirm again when you remove the certificate, or uninstall 
 - If the **Phones and tablets** page says **Windows Firewall is blocking Reqly**, click **Open firewall settings**. In the list of allowed apps, allow Reqly for private networks, such as your home Wi-Fi.
 
 </TabItem>
+<TabItem label="Linux">
+
+- In the Devices window (Ctrl+Shift+D), on **Phones and Tablets**, check that **Allow Devices on This Network** is on, and that Reqly is capturing.
+- Linux doesn't ask whether Reqly can accept connections from your network.
+- If you turned on ufw, the **Phones and Tablets** page shows the command that lets devices in, such as `sudo ufw allow 9090/tcp`. Run it in a terminal. With another firewall, allow incoming TCP connections on Reqly's port.
+
+</TabItem>
 </Tabs>
 
 - The device has to be on the same network as your computer.
-- **"Another app uses port 9090 on the network, so devices can't connect."** Choose another **Proxy port** in **Settings › General**.
+- **"Another app uses port 9090 on the network, so devices can't connect."** Choose another **Proxy port** in **Settings › General**, or another **Port** on Linux.
 
 ## Your proxy settings stayed on
 
@@ -101,10 +145,43 @@ Reqly puts your proxy settings back when it stops capturing or quits. If it quit
 If they still point at Reqly, open Reqly again: as it opens, it puts them back. Uninstalling Reqly puts them back too. Settings you changed yourself in the meantime stay as they are.
 
 </TabItem>
+<TabItem label="Linux">
+
+Reqly puts your desktop's proxy setting back when it stops capturing or quits. If it quits unexpectedly, a small watcher that starts with capturing puts it back. If your computer shuts down while Reqly captures, Reqly puts it back when you next log in.
+
+If it still points at Reqly, open Reqly again: as it opens, it puts it back. Or, with Reqly quit, run this in a terminal:
+
+```bash
+reqly --restore-proxy ~/.local/state/reqly/ProxyRestore.json
+```
+
+Settings you changed yourself in the meantime stay as they are. Uninstalling Reqly doesn't put your proxy setting back, so if it still points at Reqly, put it back before you uninstall.
+
+</TabItem>
 </Tabs>
+
+## Reqly's icon doesn't show on Linux
+
+Reqly's icon shows in the notification area where your desktop has one, while **Show Reqly in the Notification Area** is on in **Settings › General**. GNOME on Debian has none until you add the AppIndicator extension: see [Linux desktops](/docs/first-capture/#linux-desktops). Without one, closing Reqly's window stops capturing, and Reqly quits. The switch says so: "Your desktop shows no notification area, so closing Reqly's window quits Reqly. On GNOME, the AppIndicator extension adds one."
+
+If Reqly's window came back by itself, its icon had been gone from the notification area for 10 seconds, for example because the extension was turned off.
+
+If a notification says **Reqly is still running**, you closed Reqly's window while its icon showed. Reqly goes on in the notification area: choose **Open Reqly** or **Quit Reqly** in the icon's menu.
 
 ## Report a problem
 
-Choose **Help › Report a Problem…** on the Mac, or **Help › Report a problem…** on Windows, to open an issue on GitHub, with your versions of Reqly and of macOS or Windows filled in.
+Choose **Help › Report a Problem…** on the Mac, **Help › Report a problem…** on Windows, or **Main Menu › Report a Problem…** on Linux, to open an issue on GitHub, with your versions of Reqly and of macOS, Windows or Linux filled in. On Linux, it adds your desktop and GTK's version.
 
 If Reqly quits unexpectedly, it offers to report it the next time it opens. Reqly opens the issue in your browser for you to read, change and submit. Nothing is sent until you do.
+
+On Linux, the offer is **Reqly Quit Unexpectedly**, over Reqly's window. **Show in Files** shows the full report, to attach to the issue. Reqly keeps the reports of the 5 newest crashes in `~/.local/state/reqly/Crashes`.
+
+### Reqly's log on Linux
+
+Reqly for Linux notes what goes wrong, and GTK's warnings, in a log. Opened from your app grid or dock, Reqly writes it to a file in `~/.local/state/reqly/Crashes`, whose name starts with `Reqly-` and the time Reqly started. Only you can read it, and Reqly deletes it when it quits, unless it quits unexpectedly.
+
+To keep a log, quit Reqly, then start it from a terminal with `reqly`: the log shows there. Or have it go to a file of your own:
+
+```bash
+reqly --log-file ~/reqly.log
+```

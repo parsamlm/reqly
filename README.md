@@ -5,10 +5,10 @@
   </picture>
 </p>
 
-Reqly is an open-source network traffic inspector. It shows what your apps send and receive, clearly laid out, in a native app. It's on the Mac, and in beta on Windows. Linux comes next. Companion apps for iPhone, iPad and Android will send a phone's traffic to it.
+Reqly is an open-source network traffic inspector. It shows what your apps send and receive, clearly laid out, in a native app. It's on the Mac, and in beta on Windows and Linux. Companion apps for iPhone, iPad and Android will send a phone's traffic to it.
 
 > [!NOTE]
-> Reqly 1.0 for Mac is out, and Phase 1 is done. Reqly for Windows is in beta, on [GitHub Releases](https://github.com/parsamlm/reqly/releases). See the [roadmap](ROADMAP.md) for what comes next.
+> Reqly 1.0 for Mac is out, and Phase 1 is done. Reqly for Windows and Reqly for Linux are in beta, on [GitHub Releases](https://github.com/parsamlm/reqly/releases), and apt keeps Reqly for Linux up to date from [apt.reqly.net](https://apt.reqly.net). See the [roadmap](ROADMAP.md) for what comes next.
 
 ## Features
 
@@ -68,7 +68,7 @@ Each platform has a folder of its own, and the code they share sits beside them:
 | [core-interface](core-interface) | CoreInterface, the Swift package above the core with the request list, rules, connections, devices and HTTPS, as a Swift API, which the Linux app calls directly, with JSON messages over it for the Windows app. |
 | [mac](mac) | Reqly for Mac: the Xcode project, the app, its helper, ReqlyMacKit with the modules that reach the Mac's own services, and the Homebrew cask. |
 | [windows](windows) | Reqly for Windows, in beta, from Phase 2. |
-| [linux](linux) | Reqly for Linux, from Phase 3, not released yet: the app, in Swift on GTK 4 and libadwaita, with capture and HTTPS so far. |
+| [linux](linux) | Reqly for Linux, in beta, from Phase 3: the app, in Swift on GTK 4 and libadwaita, its `.deb` package, and the scripts that build apt.reqly.net. |
 | [ios](ios) | The companion app for iPhone and iPad, which comes in Phase 4. |
 | [android](android) | The companion app for Android, which comes in Phase 5. |
 | [design](design) | The logo and the design guidelines, for every platform. |
@@ -82,7 +82,7 @@ Each platform has a folder of its own, and the code they share sits beside them:
 - [Design guidelines](design/GUIDELINES.md): its logo, colors, type and icons.
 - [Contributing](CONTRIBUTING.md): reporting problems, suggesting features and sending changes, under the [code of conduct](CODE_OF_CONDUCT.md).
 - [Security](SECURITY.md): reporting a security problem privately.
-- [Accessibility](ACCESSIBILITY.md): how Reqly works with VoiceOver, Narrator and the keyboard, and reporting a barrier.
+- [Accessibility](ACCESSIBILITY.md): how Reqly works with VoiceOver, Narrator, Orca and the keyboard, and reporting a barrier.
 
 ## License
 

@@ -1,12 +1,12 @@
 ---
 title: Install Reqly
-description: Download Reqly for Mac or Windows, or install it with Homebrew on the Mac, and open it for the first time.
+description: Download Reqly for Mac, Windows or Linux, or install it with Homebrew on the Mac, open it for the first time, and keep it up to date.
 ---
 
-import { Tabs, TabItem } from '@astrojs/starlight/components';
+import { Tabs, TabItem, Code } from '@astrojs/starlight/components';
 import { links } from '../../../links';
 
-Reqly runs on macOS 26 or later, and on Windows 11. Reqly for Windows is in beta.
+Reqly runs on macOS 26 or later, on Windows 11, and on Linux: Ubuntu 24.04 or 26.04, or Debian 13. Reqly for Windows and Reqly for Linux are in beta.
 
 ## Download it
 
@@ -27,6 +27,25 @@ Reqly is signed and notarized, so macOS opens it like any other app.
 3. Setup installs Reqly and adds it to the Start menu. Open Reqly from there, if it hasn't opened already.
 
 Reqly is installed for your account only, so Setup doesn't ask for administrator rights. Everything Reqly needs comes with it, so there's nothing else to install. It's built for PCs with an Intel or AMD processor, and hasn't been tried on Arm PCs yet.
+
+</TabItem>
+<TabItem label="Linux">
+
+1. Download the package for your computer from [reqly.net](https://reqly.net), or from <a href={links.linux}>its release on GitHub</a>: <strong>{links.linuxDebFiles.amd64}</strong> for most computers, with an Intel or AMD processor, or <strong>{links.linuxDebFiles.arm64}</strong> for Arm computers. If you're not sure, `dpkg --print-architecture` in a terminal says `amd64` or `arm64`.
+2. Open a terminal in the folder you downloaded it to, and install it with apt. Keep the `./`, which tells apt to install the file. On an Intel or AMD computer:
+
+   <Code code={`sudo apt install ./${links.linuxDebFiles.amd64}`} lang="bash" />
+
+   On an Arm computer:
+
+   <Code code={`sudo apt install ./${links.linuxDebFiles.arm64}`} lang="bash" />
+
+   Enter your password when it asks. apt may print a note that it's installing the file as root. That's harmless.
+
+   Or open the file in your software app, such as App Center on Ubuntu or Software on Debian, and enter your password when it asks.
+3. Open Reqly from your desktop's app grid or menu, or run `reqly` in a terminal.
+
+A `.deb` installs Reqly for every account on your computer, so it needs an administrator's password. apt brings what Reqly needs from your system's own archive, so you need to be online. The package also adds [Reqly's apt repository](#reqlys-apt-repository), so Reqly's updates come with your system's. Install [the newest release](#install-the-newest-release), as an older one brings an older key. What Reqly does on each desktop is in [Linux desktops](/docs/first-capture/#linux-desktops). If your account can't use `sudo`, see [Debian accounts without sudo](#debian-accounts-without-sudo).
 
 </TabItem>
 </Tabs>
@@ -66,9 +85,20 @@ Then the **Welcome to Reqly** guide walks you through three steps:
 Click **Skip for now** to do the rest later.
 
 </TabItem>
+<TabItem label="Linux">
+
+The **Welcome to Reqly** guide walks you through three steps:
+
+1. **Capture your computer's traffic.** Click **Start Capturing**. See [Capture your first request](/docs/first-capture/).
+2. **Set up HTTPS.** Click **Set Up HTTPS…**, so Reqly can read HTTPS traffic. See [Decrypt HTTPS](/docs/https/).
+3. **Choose hosts to decrypt.** Click **Choose Hosts…** to pick the hosts Reqly decrypts.
+
+Click **Skip for Now** to do the rest later. Once all three are done, the button says **Get Started**.
+
+</TabItem>
 </Tabs>
 
-You can do the first two in either order. Choosing hosts waits until the certificate is installed. Each step shows a check mark once it's done. To open the guide again, choose **Help › Welcome to Reqly**.
+You can do the first two in either order. Choosing hosts waits until the certificate is installed. Each step shows a check mark once it's done. To open the guide again, choose **Help › Welcome to Reqly** on the Mac or Windows. On Linux, it's **Main Menu › Welcome to Reqly**: the main menu is the ☰ button at the top of the sidebar.
 
 ## Updates
 
@@ -87,6 +117,130 @@ To install a downloaded update right away, choose **Help › Check for updates�
 While Reqly for Windows is in beta, it updates to newer betas as well as to releases.
 
 </TabItem>
+<TabItem label="Linux">
+
+Reqly looks for a newer version at apt.reqly.net half a minute after it opens, then once a day. When it finds one, it tells you with a notification, and in **Settings › General**. Reqly never installs anything itself: your system's software updater installs it with your other updates, or run this to get it now:
+
+```bash
+sudo apt update && sudo apt upgrade
+```
+
+To check yourself, choose **Main Menu › Check for Updates…**, or click **Check Now** in **Settings › General**.
+
+Once apt has updated Reqly while it's open, quit Reqly and open it again to use the new version. Quitting clears the traffic you've captured, so [save it as a session](/docs/sessions/) first if you want to keep it.
+
+While Reqly for Linux is in beta, apt updates it to newer betas as well as to releases. Once you install a release, its package moves Reqly's source to releases only, unless you've changed the file. To go on getting betas, change `stable` to `beta` in `/etc/apt/sources.list.d/reqly.sources`. apt then installs them, though Reqly's own check tells you only about releases.
+
+</TabItem>
 </Tabs>
 
-To stop checking for updates, open Settings, with **Reqly › Settings…** (⌘,) on the Mac, or the gear button at the right end of the title bar (Ctrl+,) on Windows. In **General**, turn off **Check for updates automatically**.
+To stop checking for updates, open Settings, with **Reqly › Settings…** (⌘,) on the Mac, the gear button at the right end of the title bar (Ctrl+,) on Windows, or **Main Menu › Settings** (Ctrl+,) on Linux. In **General**, turn off **Check for updates automatically**, or **Check for Updates Automatically** on Linux.
+
+## Turn on Reqly's updates through apt
+
+On Linux, when there's a newer version but Reqly's apt source is switched off or missing, **Settings › General** says **Reqly's updates through apt are off on this computer.** Under it, **How to Turn Them On** opens this page.
+
+A source can be switched off in Software & Updates, and upgrading Ubuntu to a new release can switch off sources that aren't Ubuntu's own, such as Reqly's. To turn it back on, do one of these:
+
+- On Ubuntu, in **Software & Updates**, if you have it, tick Reqly's entry in **Other Software**.
+- Or open `/etc/apt/sources.list.d/reqly.sources` as an administrator, and delete its `Enabled: no` line, and any comment added with it.
+- If Reqly's source is a line in a `.list` file instead, take the `#` off the start of that line.
+
+Then run:
+
+```bash
+sudo apt update
+```
+
+Installing Reqly's package again may not turn the source on, so turn it on yourself. If it's missing, because you deleted it or stopped Reqly adding it, [add it by hand](#add-it-by-hand).
+
+Or click **Download Reqly**, followed by the version, which opens its release on GitHub, and install its package as in [Download it](#download-it). That updates Reqly this once, but may leave its source off.
+
+## Reqly's apt repository
+
+On Linux, Reqly's package adds Reqly's apt repository, <a href={links.apt}>apt.reqly.net</a>, so apt keeps Reqly up to date with the rest of your system. As it installs, it writes:
+
+- `/etc/apt/sources.list.d/reqly.sources`, the source. A release's package adds the `stable` suite, which has Reqly's releases, and a beta's adds `beta`, which has betas and releases.
+- `/usr/share/keyrings/reqly-archive-keyring.pgp`, the key apt checks the repository with.
+- `/etc/default/reqly`, which says the package has added the source.
+- `/var/lib/reqly`, with its notes of the key it put there, and of your system's release.
+
+Reqly's key has this fingerprint, which apt.reqly.net shows too:
+
+```text
+D3FD 82DA 7824 53FC 1CCE 349E 0C8B CFC4 E62A BF5E
+```
+
+Reqly's package adds the source only once. If you delete it, it stays deleted. If you change it, the package leaves it as you left it. If you switch it off, it stays off until you upgrade your system to a new release. Then Reqly's next package may switch it back on.
+
+### Install the newest release
+
+Each package brings Reqly's key as it was when that version came out. So install the newest release, from [reqly.net](https://reqly.net) or <a href={links.linux}>its release on GitHub</a>, where Linux releases are titled **Reqly for Linux** and the version. On a computer without Reqly, an older release's package brings an older key, and once the repository signs with a newer one, `apt update` fails on Reqly's source until you install a newer package.
+
+An older package installed over a newer one leaves the newer key in place. Each package says how new its key is, in `/usr/share/reqly/reqly-archive-keyring.time`, and copies its key only when it's at least as new as the one noted in `/var/lib/reqly/keyring`.
+
+### Stop Reqly adding it
+
+To install Reqly without its apt repository, write `add_repository=no` in `/etc/default/reqly` before you install it:
+
+```bash
+echo add_repository=no | sudo tee /etc/default/reqly
+```
+
+The package still puts its key in `/usr/share/keyrings`, but adds no source. Reqly still tells you when there's a newer version, and you install its package yourself.
+
+If Reqly is installed already, delete its source instead, and Reqly's package won't add it again:
+
+```bash
+sudo rm /etc/apt/sources.list.d/reqly.sources
+sudo apt update
+```
+
+Delete it rather than switch it off: after an upgrade to a new release, Reqly's next package may switch it back on.
+
+### Add it by hand
+
+If you stopped Reqly adding its repository, or deleted it, you can add it yourself. Use these file names, which are the ones Reqly's package uses: with two different key files for one repository, apt can't read any of your sources.
+
+1. Put Reqly's key where apt reads it. If Reqly is installed, its package has put it there already, so skip this step.
+
+   <Code code={`wget -qO- ${links.aptKey} | sudo tee /usr/share/keyrings/reqly-archive-keyring.pgp >/dev/null`} lang="bash" />
+
+   If you have gpg, `gpg --show-keys /usr/share/keyrings/reqly-archive-keyring.pgp` shows the main key's fingerprint. Check it's [the one above](#reqlys-apt-repository).
+2. Add the source. For betas as well as releases, write `beta` in place of `stable`:
+
+   ```bash
+   sudo tee /etc/apt/sources.list.d/reqly.sources >/dev/null <<EOF
+   Types: deb
+   URIs: https://apt.reqly.net
+   Suites: stable
+   Components: main
+   Architectures: $(dpkg --print-architecture)
+   Signed-By: /usr/share/keyrings/reqly-archive-keyring.pgp
+   EOF
+   ```
+3. Install Reqly, or update it:
+
+   ```bash
+   sudo apt update && sudo apt install reqly
+   ```
+
+Reqly's package leaves a source you wrote as you wrote it, and purging Reqly leaves it working, with its key. But the package can't tell how new a key you put there is, so a newer package replaces it with its own. Once Reqly is installed, get a newer key by installing the newest release's package, not by fetching the key again.
+
+### Unattended upgrades
+
+If your system installs updates by itself with unattended-upgrades, it installs only your system's own by default, not Reqly's. To have it install Reqly's too, add this line to the `Unattended-Upgrade::Origins-Pattern` list in its settings:
+
+```text
+"origin=Reqly,label=Reqly";
+```
+
+It covers both of Reqly's suites, so with a `beta` source, it installs betas too.
+
+## Debian accounts without sudo
+
+On Debian, if you gave root a password when you installed it, your account may not be able to use `sudo`. Then run Reqly's `sudo` commands as root instead: run `su -`, enter root's password, and run the command without `sudo`. `su -` starts in root's home folder, so give the package's whole path, with your user name in place of `you`, and `arm64` in place of `amd64` on an Arm computer:
+
+<Code code={`apt install /home/you/Downloads/${links.linuxDebFiles.amd64}`} lang="bash" />
+
+When Software or Reqly asks for a password, give an administrator's password, or root's.

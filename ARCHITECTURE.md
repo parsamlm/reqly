@@ -1,6 +1,6 @@
 # Reqly architecture
 
-This document explains how Reqly is built: the Mac and Windows apps today, the core they share, which the Linux app, in progress, shares too, and the phone companion apps that send traffic to them. It covers:
+This document explains how Reqly is built: the Mac app and the Windows and Linux apps, which are in beta, the core the three share, and the phone companion apps that send traffic to them. It covers:
 
 - the stack
 - the processes
@@ -19,7 +19,7 @@ To change one of these choices, open a pull request that explains why.
 |---|---|
 | Language | Swift 6, with complete data-race checking |
 | Interface | SwiftUI, with AppKit for the request list and the code and hex viewers |
-| Platform | macOS 26 and later. Windows in Phase 2; Linux in Phase 3; companion apps for iPhone, iPad and Android in Phases 4 and 5 |
+| Platform | macOS 26 and later. In beta: Windows 11, from Phase 2, and Linux (Ubuntu 24.04 and 26.04, and Debian 13), from Phase 3. Companion apps for iPhone, iPad and Android in Phases 4 and 5 |
 | Proxy engine | SwiftNIO: NIOHTTP1, NIOHTTP2 and NIOSSL |
 | Certificates | swift-certificates and swift-crypto; the root key lives in the Keychain |
 | Storage | SQLite, through GRDB |

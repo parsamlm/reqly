@@ -13,11 +13,11 @@ body:
     id: technology
     attributes:
       label: How you use your computer
-      description: The assistive technology or setting you use, such as VoiceOver, Narrator, the keyboard alone, zoom or high contrast.
+      description: The assistive technology or setting you use, such as VoiceOver, Narrator, Orca, the keyboard alone, zoom or high contrast.
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: Reqly's version and system
-      placeholder: Reqly 1.0 on macOS 26.1
+      placeholder: Reqly 1.0 on macOS 26.1, Windows 11 25H2, or Ubuntu 24.04 with GNOME

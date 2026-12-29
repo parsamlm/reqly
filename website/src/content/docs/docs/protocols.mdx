@@ -13,12 +13,12 @@ The **Raw** tab writes HTTP/2 requests the way HTTP/1.1 does, so they're easy to
 
 ## WebSocket
 
-A WebSocket connection shows in the list as a request with status 101. Select it, and open the **Messages** tab (⌘6 on the Mac, Ctrl+6 on Windows):
+A WebSocket connection shows in the list as a request with status 101. Select it, and open the **Messages** tab (⌘6 on the Mac, Ctrl+6 on Windows and Linux):
 
 - ↑ marks the messages the app sent, and ↓ the messages from the server.
 - Each row shows the message's kind (**Text**, **Binary**, **Close**, **Ping** or **Pong**), a preview, its size, and when it went, counted from the start of the connection.
 - **Filter messages** finds text in messages, and **All**, **Sent** and **Received** show one direction or both.
-- Select a message to see all of it. On the Mac, you can also right-click it and choose **Copy Message**. On Windows, select the text you want, and copy it.
+- Select a message to see all of it. On the Mac, you can also right-click it and choose **Copy Message**. On Windows, select the text you want, and copy it. On Linux, you can also right-click it and choose **Copy Message**, or press Ctrl+C.
 
 Reqly keeps up to 1 MB of each message. For `wss://` connections, it shows the messages when it decrypts the host.
 
@@ -39,6 +39,12 @@ Reqly decodes gRPC bodies, gRPC-Web and Connect included, and Protobuf bodies. I
 
 1. Open Settings: click the gear button at the right end of the title bar, or press Ctrl+,. Then choose **Protobuf**.
 2. Click **Add files** to choose `.proto` files, or **Add folder** for a folder that holds them. Add the folders with the files that others import, too.
+
+</TabItem>
+<TabItem label="Linux">
+
+1. Open **Main Menu › Settings** (Ctrl+,). The main menu is the ☰ button at the top of the sidebar. Then choose **Protobuf**.
+2. Beside **.proto Files**, click **+** (**Add Files…**) to choose `.proto` files, or the folder button (**Add Folder…**) for a folder that holds them. Add the folders with the files that others import, too.
 
 </TabItem>
 </Tabs>

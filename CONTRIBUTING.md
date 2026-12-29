@@ -4,7 +4,7 @@ Thank you for helping. Reports, ideas and changes are all welcome.
 
 ## Reporting a problem
 
-[Open an issue](https://github.com/parsamlm/reqly/issues/new/choose) that says what you did, what you expected, and what happened instead, with the versions of Reqly and of macOS or Windows. After a crash, Reqly offers to open an issue for you with the crash report filled in, which you can read and edit first.
+[Open an issue](https://github.com/parsamlm/reqly/issues/new/choose) that says what you did, what you expected, and what happened instead, with the versions of Reqly and of macOS, Windows or your Linux distribution, and on Linux, your desktop. After a crash, Reqly offers to open an issue for you with the crash report filled in, which you can read and edit first.
 
 Report security problems privately instead, as [SECURITY.md](SECURITY.md) says.
 

@@ -20,6 +20,11 @@ Open **Rules › Show Rules** (⌥⌘R), select **Scripts**, and click **+**. Or
 Open **Rules › Show rules** (Ctrl+Alt+R), select **Scripts**, and click **Add rule**. Or right-click a request, and choose **Add rule › Script…**.
 
 </TabItem>
+<TabItem label="Linux">
+
+Click the **Rules** button above the list, choose **Show Rules** (Ctrl+Alt+R), select **Scripts**, and click **+** (**Add Rule**). Or right-click a request, and choose **Add Rule › Script…**.
+
+</TabItem>
 </Tabs>
 
 Then:
@@ -28,11 +33,11 @@ Then:
 2. Write the script, or start from one in **Examples**.
 3. Click **Save**.
 
-Reqly checks the script as you type. On the Mac, it takes you to the line with a problem. On Windows, click **Show the line** to go there. The question-mark button shows a short reference.
+Reqly checks the script as you type. On the Mac, it takes you to the line with a problem. On Windows, click **Show the line** to go there, and on Linux, **Show the Line**. The question-mark button, on Linux the **Script Reference** button, shows a short reference.
 
 ## Try it first
 
-Under **Try it on**, pick a request captured earlier, and click **Try It** on the Mac, or **Try it** on Windows. Reqly runs the script on it, and shows what it would change and what it logs. Nothing is sent.
+Under **Try it on**, pick a request captured earlier, and click **Try It** on the Mac and Linux, or **Try it** on Windows. Reqly runs the script on it, and shows what it would change and what it logs. Nothing is sent.
 
 ## Write a script
 
@@ -156,7 +161,7 @@ An object kept for each script from one run to the next, while Reqly runs. It ho
 
 ### console
 
-`console.log`, `info`, `debug`, `warn` and `error` write to the request's Overview, under **Script output**, up to 1,000 lines a run.
+`console.log`, `info`, `debug`, `warn` and `error` write to the request's Overview, under **Script output**, up to 1,000 lines a run. On Linux, the Overview shows the first six lines of each run.
 
 ### Everything else
 
